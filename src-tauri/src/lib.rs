@@ -3,16 +3,29 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use amber_core::audio_export::{self, AudioExportPlan, AudioExportReport, AudioExportRequest, ExportPreset, ExportProgress, FfmpegInfo, ItemOutcome};
 use amber_core::models::*;
 use amber_core::scanner::{self};
 use amber_core::{covers, lyrics, Amber, EngineEvent, EventCallback};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct ExportJobSlot {
+    req: AudioExportRequest,
+    plan: AudioExportPlan,
+    outcomes: Vec<Option<ItemOutcome>>,
+    cancel: Arc<AtomicBool>,
+    running: bool,
+    report: Option<AudioExportReport>,
+}
 
 pub struct AppState {
     pub amber: Arc<Amber>,
     pub scanning: Arc<AtomicBool>,
+    pub export_jobs: Arc<Mutex<HashMap<String, ExportJobSlot>>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -398,6 +411,278 @@ fn open_folder_path(path: &std::path::Path) -> std::io::Result<()> {
     std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
 }
 
+// ---------------------------------------------------------------------------- audio export
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ExportProgressEvent {
+    job_id: String,
+    #[serde(flatten)]
+    progress: ExportProgress,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ExportDoneEvent {
+    job_id: String,
+    report: AudioExportReport,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ExportStartResult {
+    job_id: String,
+}
+
+fn next_export_job_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!("exp-{}-{}", amber_core::db::now_ms(), SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
+#[tauri::command]
+async fn export_audio_preview(state: State<'_, AppState>, req: AudioExportRequest) -> CmdResult<amber_core::audio_export::AudioExportPreview> {
+    let db = state.amber.db.lock().unwrap();
+    let plan = audio_export::plan_audio_export(&db, &req).map_err(e2s)?;
+    Ok(plan.preview())
+}
+
+#[tauri::command]
+async fn export_audio_start(app: AppHandle, state: State<'_, AppState>, req: AudioExportRequest) -> CmdResult<ExportStartResult> {
+    let plan = {
+        let db = state.amber.db.lock().unwrap();
+        audio_export::plan_audio_export(&db, &req).map_err(e2s)?
+    };
+    audio_export::validate_for_start(&plan, &req).map_err(e2s)?;
+    audio_export::ensure_target_dir(&plan.target_dir).map_err(e2s)?;
+
+    let job_id = next_export_job_id();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut jobs = state.export_jobs.lock().unwrap();
+        if jobs.values().any(|j| j.running) {
+            return Err("已有导出任务正在进行，请等待完成或取消。".into());
+        }
+        if jobs.len() > 12 {
+            let mut finished: Vec<String> = jobs.iter().filter(|(_, j)| !j.running).map(|(k, _)| k.clone()).collect();
+            finished.sort();
+            let remove_n = jobs.len().saturating_sub(8).min(finished.len());
+            for id in finished.into_iter().take(remove_n) {
+                jobs.remove(&id);
+            }
+        }
+        let mut outcomes: Vec<Option<ItemOutcome>> = vec![None; plan.entries.len()];
+        for e in &plan.entries {
+            if e.skip {
+                outcomes[e.index] = Some(ItemOutcome::skipped(e, e.skip_reason.as_deref().unwrap_or("已跳过")));
+            }
+        }
+        jobs.insert(
+            job_id.clone(),
+            ExportJobSlot { req: req.clone(), plan, outcomes, cancel: cancel.clone(), running: true, report: None },
+        );
+    }
+    spawn_export_worker(app, state.amber.clone(), state.export_jobs.clone(), job_id.clone(), Vec::new());
+    Ok(ExportStartResult { job_id })
+}
+
+#[tauri::command]
+fn export_audio_cancel(state: State<'_, AppState>, job_id: String) -> CmdResult<()> {
+    let jobs = state.export_jobs.lock().unwrap();
+    let Some(job) = jobs.get(&job_id) else {
+        return Err("导出任务不存在或已结束".into());
+    };
+    job.cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn export_audio_retry(app: AppHandle, state: State<'_, AppState>, job_id: String) -> CmdResult<()> {
+    let indices: Vec<usize> = {
+        let mut jobs = state.export_jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(&job_id) else {
+            return Err("导出任务不存在".into());
+        };
+        if job.running {
+            return Err("导出任务正在进行中".into());
+        }
+        let mut idx: Vec<usize> = job
+            .outcomes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| match o {
+                Some(o) if o.status == "failed" || o.status == "cancelled" => Some(i),
+                None => Some(i),
+                _ => None,
+            })
+            .filter(|&i| job.plan.entries.get(i).map(|e| !e.skip).unwrap_or(false))
+            .collect();
+        if idx.is_empty() {
+            return Err("没有需要重试的曲目".into());
+        }
+        for i in &idx {
+            job.outcomes[*i] = None;
+        }
+        idx.sort_unstable();
+        job.running = true;
+        job.cancel = Arc::new(AtomicBool::new(false));
+        job.report = None;
+        idx
+    };
+    spawn_export_worker(app, state.amber.clone(), state.export_jobs.clone(), job_id, indices);
+    Ok(())
+}
+
+fn spawn_export_worker(
+    app: AppHandle,
+    amber: Arc<Amber>,
+    jobs: Arc<Mutex<HashMap<String, ExportJobSlot>>>,
+    job_id: String,
+    only: Vec<usize>,
+) {
+    let spawn_res = std::thread::Builder::new().name("amber-export".into()).spawn(move || {
+        let (req, plan, cancel, indices) = {
+            let guard = match jobs.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let Some(job) = guard.get(&job_id) else { return };
+            let idx: Vec<usize> = if only.is_empty() {
+                job.plan.entries.iter().filter(|e| !e.skip).map(|e| e.index).collect()
+            } else {
+                only.clone()
+            };
+            (job.req.clone(), job.plan.clone(), job.cancel.clone(), idx)
+        };
+        let covers_dir = {
+            let db = match amber.db.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            db.covers_dir.clone()
+        };
+        let started = Instant::now();
+        let app_cb = app.clone();
+        let jid_cb = job_id.clone();
+        let cb = move |p: ExportProgress| {
+            let _ = app_cb.emit("export:progress", ExportProgressEvent { job_id: jid_cb.clone(), progress: p });
+        };
+        let results = audio_export::execute_entries(&plan, &req, &covers_dir, &indices, &cb, &cancel);
+        {
+            let mut guard = match jobs.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some(job) = guard.get_mut(&job_id) {
+                for o in &results {
+                    if let Some(slot) = job.outcomes.get_mut(o.index) {
+                        *slot = Some(o.clone());
+                    }
+                }
+                for e in &plan.entries {
+                    if job.outcomes[e.index].is_none() {
+                        job.outcomes[e.index] = Some(if e.skip {
+                            ItemOutcome::skipped(e, e.skip_reason.as_deref().unwrap_or("已跳过"))
+                        } else {
+                            ItemOutcome::cancelled(e)
+                        });
+                    }
+                }
+            }
+        }
+        let outcomes_all: Vec<ItemOutcome> = {
+            let guard = match jobs.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard
+                .get(&job_id)
+                .map(|job| job.outcomes.iter().flatten().cloned().collect())
+                .unwrap_or_default()
+        };
+        let lyrics_cache: HashMap<i64, String> = {
+            let ok_ids: Vec<i64> = outcomes_all.iter().filter(|o| o.status == "ok").map(|o| o.track_id).collect();
+            let mut m = HashMap::new();
+            if let Ok(db) = amber.db.lock() {
+                for id in ok_ids {
+                    if let Ok(Some((_, payload, _))) = db.get_lyrics_cache(id) {
+                        m.insert(id, payload);
+                    }
+                }
+            }
+            m
+        };
+        let _ = app.emit(
+            "export:progress",
+            ExportProgressEvent {
+                job_id: job_id.clone(),
+                progress: ExportProgress {
+                    phase: "sidecars".into(),
+                    done: outcomes_all.len(),
+                    total: plan.entries.len(),
+                    bytes_done: 0,
+                    bytes_total: 0,
+                    ..Default::default()
+                },
+            },
+        );
+        let sidecars = audio_export::finalize_sidecars(&covers_dir, &plan, &req, &outcomes_all, &lyrics_cache);
+        let elapsed = started.elapsed().as_millis() as u64;
+        let report = audio_export::build_report(&job_id, &plan, &req, &outcomes_all, &sidecars, elapsed);
+        {
+            let mut guard = match jobs.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some(job) = guard.get_mut(&job_id) {
+                job.running = false;
+                job.report = Some(report.clone());
+            }
+        }
+        let _ = app.emit("export:done", ExportDoneEvent { job_id: job_id.clone(), report });
+    });
+    if let Err(e) = spawn_res {
+        eprintln!("spawn export worker failed: {e}");
+    }
+}
+
+#[tauri::command]
+async fn export_list_disks() -> Vec<amber_core::audio_export::DiskInfo> {
+    tauri::async_runtime::spawn_blocking(audio_export::list_disks).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn export_ffmpeg_info(custom: Option<String>) -> FfmpegInfo {
+    tauri::async_runtime::spawn_blocking(move || audio_export::ffmpeg_probe(custom.as_deref())).await.unwrap_or(FfmpegInfo {
+        found: false,
+        path: None,
+        version: String::new(),
+        encoders: Vec::new(),
+    })
+}
+
+#[tauri::command]
+async fn export_presets(state: State<'_, AppState>) -> CmdResult<Vec<ExportPreset>> {
+    let db = state.amber.db.lock().unwrap();
+    Ok(audio_export::all_presets(&db))
+}
+
+#[tauri::command]
+async fn export_save_preset(state: State<'_, AppState>, preset: ExportPreset) -> CmdResult<Vec<ExportPreset>> {
+    let db = state.amber.db.lock().unwrap();
+    audio_export::save_preset(&db, &preset).map_err(e2s)
+}
+
+#[tauri::command]
+async fn export_delete_preset(state: State<'_, AppState>, id: String) -> CmdResult<Vec<ExportPreset>> {
+    let db = state.amber.db.lock().unwrap();
+    audio_export::delete_preset(&db, &id).map_err(e2s)
+}
+
+#[tauri::command]
+fn export_suggest_dir() -> String {
+    audio_export::suggest_export_dir()
+}
+
 // ---------------------------------------------------------------------------- player
 
 #[tauri::command]
@@ -669,6 +954,7 @@ pub fn run() {
             app.manage(AppState {
                 amber: Arc::new(amber),
                 scanning: Arc::new(AtomicBool::new(false)),
+                export_jobs: Arc::new(Mutex::new(HashMap::new())),
             });
             Ok(())
         })
@@ -710,6 +996,16 @@ pub fn run() {
             relink_playlist_apply,
             remove_pending_item,
             reveal_path,
+            export_audio_preview,
+            export_audio_start,
+            export_audio_cancel,
+            export_audio_retry,
+            export_list_disks,
+            export_ffmpeg_info,
+            export_presets,
+            export_save_preset,
+            export_delete_preset,
+            export_suggest_dir,
             player_play_tracks,
             player_play_next,
             reveal_in_folder,

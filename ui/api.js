@@ -58,6 +58,18 @@ export const api = {
   removePendingItem: (pendingId) => call('remove_pending_item', { pendingId }),
   revealPath: (path) => call('reveal_path', { path }),
 
+  // audio export (bit-perfect copy / transcode / sidecars)
+  previewAudioExport: (req) => call('export_audio_preview', { req }),
+  startAudioExport: (req) => call('export_audio_start', { req }),
+  cancelAudioExport: (jobId) => call('export_audio_cancel', { jobId }),
+  retryAudioExport: (jobId) => call('export_audio_retry', { jobId }),
+  exportDisks: () => call('export_list_disks'),
+  exportFfmpegInfo: (custom) => call('export_ffmpeg_info', { custom: custom || null }),
+  exportPresets: () => call('export_presets'),
+  exportSavePreset: (preset) => call('export_save_preset', { preset }),
+  exportDeletePreset: (id) => call('export_delete_preset', { id }),
+  exportSuggestDir: () => call('export_suggest_dir'),
+
   // player
   playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
   playNext: (trackId) => call('player_play_next', { trackId }),
@@ -124,6 +136,19 @@ export const api = {
       return typeof r === 'string' ? r : null;
     } catch (e) {
       console.error('savePlaylistFile failed', e);
+      return null;
+    }
+  },
+  pickFfmpegFile: async () => {
+    try {
+      const r = await window.__TAURI__.dialog.open({
+        directory: false,
+        multiple: false,
+        title: '选择 ffmpeg 可执行文件',
+      });
+      return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+    } catch (e) {
+      console.error('pickFfmpegFile failed', e);
       return null;
     }
   },

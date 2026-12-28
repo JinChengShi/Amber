@@ -719,6 +719,7 @@ async function viewAlbum(params) {
         <div class="hero-actions">
           <button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button>
           <button class="btn soft" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}">${icon('plus', 16)} 添加到歌单</button>
+          <button class="btn soft" data-action="export-audio-route" title="导出这张专辑的音频文件（Ctrl+E）">${icon('export', 16)} 导出音频…</button>
         </div>
       </div>
     </section>
@@ -760,6 +761,7 @@ async function viewArtist(params) {
         <div class="hero-actions">
           <button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button>
           <button class="btn soft" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}">${icon('plus', 16)} 添加到歌单</button>
+          <button class="btn soft" data-action="export-audio-route" title="导出这位艺人的音频文件（Ctrl+E）">${icon('export', 16)} 导出音频…</button>
         </div>
       </div>
     </section>
@@ -817,6 +819,7 @@ async function viewSongs(params) {
       <div class="toolbar-left">
         <button class="btn primary sm" data-action="play-ctx" data-ctx="${esc(ctxKey)}"${tracks.length ? '' : ' hidden'}>${icon('play', 15)} 播放全部</button>
         <button class="btn soft sm" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}"${tracks.length ? '' : ' hidden'}>${icon('plus', 15)} 添加到歌单</button>
+        <button class="btn soft sm" data-action="export-audio-route" title="导出当前列表的音频文件（Ctrl+E）"${tracks.length ? '' : ' hidden'}>${icon('export', 15)} 导出音频…</button>
         ${genre ? `<span class="chip amber">${icon('tag', 12)} ${esc(genre)} <button class="text-btn" data-action="open-genres" style="color:inherit;text-decoration:none;margin-left:2px" title="清除流派筛选">×</button></span>` : ''}
       </div>
       <div class="toolbar-right">
@@ -900,7 +903,8 @@ async function viewPlaylist(params) {
         <div class="hero-meta"><span>${p.trackCount} 首${pending.length ? ` + ${pending.length} 待定位` : ''}</span><span class="sep">·</span><span>${fmtTotal(p.durationMs)}</span><span class="sep">·</span><span>更新于 ${esc(fmtDate(p.updatedAt))}</span></div>
         <div class="hero-actions">
           ${tracks.length ? `<button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button>` : ''}
-          <button class="btn soft" data-action="export-playlist" data-id="${p.id}" data-name="${esc(p.name)}" title="导出歌单列表 (Ctrl+E)">${icon('export', 16)} 导出歌单</button>
+          ${tracks.length ? `<button class="btn soft" data-action="export-audio-pl" data-id="${p.id}" data-name="${esc(p.name)}" title="导出歌单里的音频文件到指定目录（Ctrl+E）">${icon('export', 16)} 导出音频…</button>` : ''}
+          <button class="btn soft" data-action="export-playlist" data-id="${p.id}" data-name="${esc(p.name)}" title="仅导出歌单列表（M3U8 / JSON / CSV…）">${icon('list', 16)} 导出列表…</button>
           <button class="btn soft" data-action="rename-playlist" data-id="${p.id}" data-name="${esc(p.name)}">${icon('edit', 16)} 重命名</button>
           <button class="btn danger" data-action="delete-playlist" data-id="${p.id}" data-name="${esc(p.name)}">${icon('trash', 16)} 删除歌单</button>
         </div>
@@ -939,7 +943,7 @@ async function viewAutoList(kind) {
         <div class="eyebrow">${cfg.eyebrow}</div>
         <h1 class="display" style="font-size:36px">${cfg.title}</h1>
         <div class="hero-meta"><span>${tracks.length} 首</span>${tracks.length ? `<span class="sep">·</span><span>${fmtTotal(total)}</span>` : ''}</div>
-        ${tracks.length ? `<div class="hero-actions"><button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button></div>` : ''}
+        ${tracks.length ? `<div class="hero-actions"><button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button><button class="btn soft" data-action="export-audio-route" title="导出这个列表的音频文件（Ctrl+E）">${icon('export', 16)} 导出音频…</button></div>` : ''}
       </div>
     </div>`;
   if (!tracks.length) {
@@ -1954,7 +1958,8 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
   const html = `${head}${playing}${addTo}${sep}
     ${item('like', allLiked ? 'heartFilled' : 'heart', likeLabel)}
     ${item('info', 'info', '查看歌曲信息')}
-    ${item('export-sel', 'export', multi ? `导出所选 ${ids.length} 首为歌单列表…` : '导出为歌单列表…')}
+    ${item('export-audio', 'export', multi ? `导出所选 ${ids.length} 首音频文件…` : '导出音频文件…')}
+    ${item('export-sel', 'list', multi ? `导出所选 ${ids.length} 首为歌单列表…` : '导出为歌单列表…')}
     ${playlistId != null ? `${sep}${item('remove-pl', 'x', multi ? `从歌单中移除所选（${ids.length} 首）` : '从歌单中移除')}` : ''}
     ${sep}${item('reveal', 'folder', '打开文件所在目录')}`;
 
@@ -2019,6 +2024,12 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
         }
         case 'info':
           await openTrackInfo(trackId);
+          break;
+        case 'export-audio':
+          await openAudioExportWizard({
+            trackIds: ids,
+            name: multi ? `所选 ${ids.length} 首` : '所选歌曲',
+          });
           break;
         case 'export-sel':
           await openExportModal({
@@ -2223,6 +2234,1022 @@ function showExportResult(res) {
       },
     }
   );
+}
+
+// ---------------------------------------------------------------------------- audio export wizard
+
+
+// ---------------------------------------------------------------------------- audio export wizard
+
+const EXPORT_DEFAULT_CFG = {
+  mode: 'original',
+  template: 'playlist',
+  customTemplate: '{artist} - {title}',
+  sidecars: { lrc: true, cover: true, playlist: true, report: false, coverMaxPx: 1000 },
+  conflict: 'rename',
+  verify: true,
+  skipOversizeFat32: false,
+  transcode: { format: 'mp3', bitrateKbps: 320, mp3Vbr: false, flacLevel: 5, sampleRate: 'keep', bitDepth: 16, concurrency: 0 },
+  presetId: 'portable',
+  targetDir: '',
+};
+
+const EXPORT_TC_FORMATS = [
+  ['mp3', 'MP3', '兼容性最好（车机 / 便携播放器）'],
+  ['aac', 'AAC（M4A）', '同码率音质更优，苹果 / 安卓通用'],
+  ['flac', 'FLAC', '无损压缩，体积约为 WAV 的六成'],
+  ['opus', 'Opus', '小体积高音质（不内嵌封面，建议同时导出 cover.jpg）'],
+  ['wav', 'WAV', '无压缩 PCM，适合编辑 / 刻录'],
+];
+
+const EXPORT_TPLS = [
+  ['playlist', '① 歌单文件夹', '<歌单名>/<序号>-<曲名>.<ext>'],
+  ['artist_album', '② 艺人 / 专辑', '<艺人>/<专辑>/<碟号>-<曲目> <曲名>.<ext>'],
+  ['flat', '③ 平铺', '<曲名>.<ext>，全部放在同一目录'],
+  ['custom', '④ 自定义', '使用下方变量自由组合目录与文件名'],
+];
+
+function exportBitrateOptions(fmt) {
+  if (fmt === 'mp3') return [320, 256, 192, 128];
+  if (fmt === 'aac') return [256, 192, 128];
+  if (fmt === 'opus') return [160, 128, 96, 64];
+  return [];
+}
+
+function loadExportCfg() {
+  const cfg = JSON.parse(JSON.stringify(EXPORT_DEFAULT_CFG));
+  try {
+    const raw = S.settings.export_last;
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') {
+        for (const k of ['mode', 'template', 'customTemplate', 'conflict', 'presetId', 'targetDir']) {
+          if (typeof saved[k] === 'string') cfg[k] = saved[k];
+        }
+        for (const k of ['verify', 'skipOversizeFat32']) {
+          if (typeof saved[k] === 'boolean') cfg[k] = saved[k];
+        }
+        if (saved.sidecars && typeof saved.sidecars === 'object') Object.assign(cfg.sidecars, saved.sidecars);
+        if (saved.transcode && typeof saved.transcode === 'object') Object.assign(cfg.transcode, saved.transcode);
+      }
+    }
+  } catch {}
+  if (!['original', 'transcode'].includes(cfg.mode)) cfg.mode = 'original';
+  if (!['playlist', 'artist_album', 'flat', 'custom'].includes(cfg.template)) cfg.template = 'playlist';
+  if (!['rename', 'skip', 'overwrite'].includes(cfg.conflict)) cfg.conflict = 'rename';
+  if (!EXPORT_TC_FORMATS.some(([id]) => id === cfg.transcode.format)) cfg.transcode.format = 'mp3';
+  return cfg;
+}
+
+async function openAudioExportWizard(opts = {}) {
+  let { playlistId = null, trackIds = null, name = '', tracks: preloaded = null, pendingCount = 0 } = opts;
+  let tracks = [];
+  let title = name || '歌单';
+  try {
+    if (preloaded && preloaded.length) {
+      tracks = preloaded;
+      trackIds = tracks.map((t) => t.id);
+      title = name || '所选歌曲';
+    } else if (playlistId != null) {
+      const detail = await api.playlistDetail(Number(playlistId));
+      if (!detail) {
+        toast('歌单不存在', 'err');
+        return;
+      }
+      tracks = detail.tracks || [];
+      pendingCount = (detail.pending || []).length;
+      title = detail.playlist.name;
+      playlistId = detail.playlist.id;
+    } else if (trackIds && trackIds.length) {
+      const all = await Promise.all(trackIds.map((id) => api.getTrack(id).catch(() => null)));
+      tracks = all.filter(Boolean);
+      title = name || '所选歌曲';
+      trackIds = tracks.map((t) => t.id);
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+    return;
+  }
+  if (!tracks.length) {
+    toast('没有可以导出的曲目', 'info');
+    return;
+  }
+
+  const cfg = loadExportCfg();
+  let presets = [];
+  let disks = [];
+  try {
+    presets = await api.exportPresets();
+  } catch {}
+  try {
+    disks = await api.exportDisks();
+  } catch {}
+  if (!cfg.targetDir) {
+    try {
+      cfg.targetDir = await api.exportSuggestDir();
+    } catch {
+      cfg.targetDir = '';
+    }
+  }
+
+  const totalMs = tracks.reduce((s, t) => s + (t.durationMs || 0), 0);
+  const totalSize = tracks.reduce((s, t) => s + (t.fileSize || 0), 0);
+  const modeCards = [
+    ['original', '原样导出音频文件（默认）', '字节级拷贝，不解码不转码，保留原扩展名、标签与内嵌封面；可选 SHA-256 逐文件校验。'],
+    ['transcode', '转码导出', '转成 MP3 / AAC / FLAC / Opus / WAV，适合车机、便携播放器或节省空间（需要 ffmpeg）。'],
+  ]
+    .map(
+      ([v, t, d]) => `<label class="fmt-card">
+        <input type="radio" name="expMode" value="${v}">
+        <span class="fmt-body"><b>${t}</b><span>${d}</span></span>
+      </label>`
+    )
+    .join('');
+  const tplCards = EXPORT_TPLS.map(
+    ([v, t, d]) => `<label class="fmt-card tpl-card">
+      <input type="radio" name="expTpl" value="${v}">
+      <span class="fmt-body"><b>${t}</b><span>${esc(d)}</span></span>
+    </label>`
+  ).join('');
+  const tcFormatOptions = EXPORT_TC_FORMATS.map(([v, t, d]) => `<option value="${v}">${t} — ${d}</option>`).join('');
+  const concOptions = [0, 1, 2, 3, 4, 6, 8]
+    .map((n) => `<option value="${n}">${n === 0 ? '自动（CPU−1，最多 4）' : `${n} 个并发`}</option>`)
+    .join('');
+  const flacOptions = Array.from({ length: 9 }, (_, i) => `<option value="${i}">${i}${i === 5 ? '（默认）' : i === 0 ? '（最快）' : i === 8 ? '（最小）' : ''}</option>`).join('');
+
+  const html = `<h2 data-role="hdr">导出音频</h2>
+    <div class="exp-steps" data-role="steps">
+      <span class="exp-step" data-step="1"><i>1</i>内容与方式</span>
+      <span class="exp-step-sep"></span>
+      <span class="exp-step" data-step="2"><i>2</i>位置与结构</span>
+      <span class="exp-step-sep"></span>
+      <span class="exp-step" data-step="3"><i>3</i>导出</span>
+    </div>
+    <p class="modal-desc" data-role="desc"></p>
+
+    <section data-panel="1">
+      <div class="exp-summary">
+        <div class="exp-sum-title">《${esc(title)}》</div>
+        <div class="exp-sum-meta">${tracks.length} 首 · ${fmtTotal(totalMs)} · ${fmtBytes(totalSize)}${pendingCount ? ` · ${pendingCount} 首待定位不导出` : ''}</div>
+      </div>
+      <div class="exp-label">导出方式</div>
+      <div class="fmt-grid">${modeCards}</div>
+      <div class="exp-warn">${icon('info', 15)} 导出只读取源文件，不会移动、删除或修改你的曲库文件；全过程不联网。</div>
+      <div class="modal-foot exp-foot">
+        <button class="btn ghost" data-dismiss>取消</button>
+        <button class="btn ghost" data-role="only-list">仅导出歌单列表…</button>
+        <button class="btn primary" data-role="next-2">下一步 ${icon('chevronRight', 15)}</button>
+      </div>
+    </section>
+
+    <section data-panel="2" hidden>
+      <div class="exp-preset-row">
+        <span class="exp-label" style="margin:0">预设</span>
+        <select class="select" data-role="preset" aria-label="导出预设"></select>
+        <button class="btn soft sm" type="button" data-role="preset-save">${icon('plus', 13)} 保存为预设…</button>
+        <button class="btn ghost sm" type="button" data-role="preset-delete" title="删除自定义预设">${icon('trash', 13)}</button>
+      </div>
+
+      <div class="exp-section">
+        <div class="exp-label">目标文件夹</div>
+        <div class="exp-row">
+          <input class="input" data-role="target" placeholder="选择导出到哪个文件夹" autocomplete="off" spellcheck="false">
+          <button class="btn soft" type="button" data-role="pick-target">选择…</button>
+        </div>
+        <div class="exp-device-row">
+          <select class="select" data-role="device" aria-label="磁盘与可移动设备"></select>
+          <span class="exp-disk" data-role="disk-info"></span>
+        </div>
+        <div class="exp-hint">可直接输入或选择任意文件夹；上方也可快速切换到 U 盘 / SD 卡（导出到 Amber导出 子目录）。</div>
+      </div>
+
+      <div class="exp-section">
+        <div class="exp-label">输出结构</div>
+        <div class="exp-tpl-grid">${tplCards}</div>
+        <input class="input exp-custom-tpl" data-role="custom-tpl" placeholder="例如：{artist}/{album}/{track:02} {title}" autocomplete="off" spellcheck="false">
+        <div class="exp-hint">可用变量：<code>{playlist}</code> <code>{artist}</code> <code>{album}</code> <code>{album_artist}</code> <code>{disc}</code> <code>{track}</code> <code>{title}</code> <code>{year}</code> <code>{genre}</code> <code>{index}</code> <code>{ext}</code>；数字可写 <code>{track:02}</code> 补零。非法字符会自动替换，路径过长时间自动截断。</div>
+      </div>
+
+      <div class="exp-section">
+        <div class="exp-label">附带文件</div>
+        <div class="exp-checks">
+          <label class="exp-check"><input type="checkbox" data-role="sc-lrc"> 同名歌词 .lrc</label>
+          <label class="exp-check"><input type="checkbox" data-role="sc-cover"> 封面 cover.jpg（专辑目录只放一份）</label>
+          <label class="exp-check"><input type="checkbox" data-role="sc-playlist"> 歌单 playlist.m3u8</label>
+          <label class="exp-check"><input type="checkbox" data-role="sc-report"> 导出报告 export-report.txt</label>
+          <label class="exp-check exp-px" data-role="cover-px-wrap">封面最长边 <input class="input sm-input" type="number" min="200" max="3000" step="100" data-role="cover-px"> px</label>
+        </div>
+      </div>
+
+      <div class="exp-section">
+        <div class="exp-label">同名文件与校验</div>
+        <div class="exp-row">
+          <select class="select" data-role="conflict">
+            <option value="rename">自动重命名（追加 (1)，推荐）</option>
+            <option value="skip">跳过已存在的文件</option>
+            <option value="overwrite">覆盖已存在的文件</option>
+          </select>
+        </div>
+        <label class="exp-check exp-danger-check" data-role="ow-confirm-wrap" hidden><input type="checkbox" data-role="ow-confirm"> 我确认覆盖已存在的同名文件（覆盖后原文件不可恢复）</label>
+        <div class="exp-checks" style="margin-top:2px">
+          <label class="exp-check" data-role="verify-wrap"><input type="checkbox" data-role="verify"> 校验 SHA-256（原样导出；关闭可提速，仍会校验文件大小）</label>
+          <label class="exp-check"><input type="checkbox" data-role="fat-skip"> 目标为 FAT32 且单个输出文件超过 4 GB 时跳过</label>
+        </div>
+      </div>
+
+      <div class="exp-section exp-tc" data-role="tc-panel" hidden>
+        <div class="exp-label">转码设置</div>
+        <div class="exp-ffmpeg" data-role="ffmpeg-row"></div>
+        <div class="exp-tc-grid">
+          <div><div class="exp-sublabel">格式</div><select class="select" data-role="tc-format">${tcFormatOptions}</select></div>
+          <div data-role="tc-br-wrap"><div class="exp-sublabel">码率</div><select class="select" data-role="tc-bitrate"></select></div>
+          <div data-role="tc-flac-wrap" hidden><div class="exp-sublabel">FLAC 压缩级别</div><select class="select" data-role="tc-flac-level">${flacOptions}</select></div>
+          <div><div class="exp-sublabel">采样率</div><select class="select" data-role="tc-sr"><option value="keep">保持原采样率</option><option value="44100">44.1 kHz</option><option value="48000">48 kHz</option></select></div>
+          <div data-role="tc-depth-wrap" hidden><div class="exp-sublabel">位深</div><select class="select" data-role="tc-depth"><option value="16">16 bit</option><option value="24">24 bit</option></select></div>
+          <div><div class="exp-sublabel">并发数</div><select class="select" data-role="tc-conc">${concOptions}</select></div>
+        </div>
+        <label class="exp-check" data-role="tc-vbr-wrap"><input type="checkbox" data-role="tc-vbr"> MP3 使用 VBR 可变码率（同档位音质更稳）</label>
+        <div class="exp-hint" data-role="tc-hint"></div>
+      </div>
+
+      <div class="exp-preview" data-role="preview"></div>
+
+      <div class="modal-foot exp-foot">
+        <button class="btn ghost" type="button" data-role="back-1">上一步</button>
+        <button class="btn ghost" data-dismiss>取消</button>
+        <button class="btn primary" type="button" data-role="start" disabled>${icon('export', 15)} 开始导出</button>
+      </div>
+    </section>
+
+    <section data-panel="3" hidden>
+      <div data-role="run-view">
+        <div class="exp-run-head"><b data-role="run-phase">准备中…</b><span data-role="run-ratio"></span></div>
+        <div class="exp-progress"><i data-role="run-fill"></i></div>
+        <div class="exp-run-file" data-role="run-file"></div>
+        <div class="exp-run-stats" data-role="run-stats"></div>
+        <div class="exp-foot exp-run-foot">
+          <button class="btn ghost" type="button" data-role="run-cancel">${icon('x', 15)} 取消导出</button>
+          <span class="exp-hint" data-role="run-note">取消会在当前文件处理完成后停止，不会留下半截文件。</span>
+        </div>
+      </div>
+      <div data-role="report-view" hidden></div>
+    </section>`;
+
+  let closed = false;
+  let step = 1;
+  let preview = null;
+  let previewTimer = null;
+  let previewSeq = 0;
+  let jobId = null;
+  let running = false;
+  let earlyProgress = [];
+  let earlyDone = null;
+  let unlisteners = [];
+  let onKey = null;
+  let modalRef = null;
+
+  openModal(html, {
+    className: 'modal-xl exp-wizard',
+    dismissable: false,
+    onMount(modal, close) {
+      modalRef = modal;
+      const $ = (role) => modal.querySelector(`[data-role="${role}"]`);
+      const panel = (n) => modal.querySelector(`[data-panel="${n}"]`);
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(previewTimer);
+        for (const fn of unlisteners) {
+          try {
+            fn();
+          } catch {}
+        }
+        unlisteners = [];
+        if (onKey) document.removeEventListener('keydown', onKey, true);
+      };
+      const closeWizard = () => {
+        cleanup();
+        close();
+      };
+
+      onKey = (e) => {
+        if (e.key !== 'Escape' || !modal.isConnected) return;
+        const top = document.querySelector('#layer .modal-backdrop:last-child .modal');
+        if (top !== modal) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (running) {
+          toast('正在导出中，请等待完成或点击“取消导出”', 'info', 2000);
+        } else {
+          closeWizard();
+        }
+      };
+      document.addEventListener('keydown', onKey, true);
+
+      modal.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => cleanup()));
+
+      const setDesc = () => {
+        $('desc').textContent =
+          step === 1
+            ? `《${title}》· ${tracks.length} 首${pendingCount ? `（另有 ${pendingCount} 首待定位）` : ''}。先确认导出方式，下一步设置目标文件夹与结构。`
+            : step === 2
+              ? '设置目标位置、输出结构与附带文件；下方会实时预览路径、空间与提示。'
+              : '导出进行中，可随时取消；完成后可重试失败或未完成的曲目。';
+      };
+      const showStep = (n) => {
+        step = n;
+        [1, 2, 3].forEach((i) => {
+          panel(i).hidden = i !== n;
+          modal.querySelector(`.exp-step[data-step="${i}"]`).classList.toggle('on', i === n);
+        });
+        setDesc();
+      };
+
+      // ---------------- form <-> config
+      const readForm = () => {
+        const modeEl = modal.querySelector('input[name="expMode"]:checked');
+        if (modeEl) cfg.mode = modeEl.value;
+        cfg.template = modal.querySelector('input[name="expTpl"]:checked')?.value || 'playlist';
+        cfg.customTemplate = $('custom-tpl').value;
+        cfg.targetDir = $('target').value.trim();
+        cfg.sidecars.lrc = $('sc-lrc').checked;
+        cfg.sidecars.cover = $('sc-cover').checked;
+        cfg.sidecars.playlist = $('sc-playlist').checked;
+        cfg.sidecars.report = $('sc-report').checked;
+        const px = Number($('cover-px').value);
+        cfg.sidecars.coverMaxPx = Number.isFinite(px) && px > 0 ? Math.max(200, Math.min(3000, Math.round(px))) : 1000;
+        cfg.conflict = $('conflict').value;
+        cfg.verify = $('verify').checked;
+        cfg.skipOversizeFat32 = $('fat-skip').checked;
+        cfg.transcode.format = $('tc-format').value;
+        const bv = $('tc-bitrate').value;
+        if (bv) cfg.transcode.bitrateKbps = Number(bv);
+        cfg.transcode.mp3Vbr = $('tc-vbr').checked;
+        cfg.transcode.flacLevel = Number($('tc-flac-level').value);
+        cfg.transcode.sampleRate = $('tc-sr').value;
+        cfg.transcode.bitDepth = Number($('tc-depth').value);
+        cfg.transcode.concurrency = Number($('tc-conc').value);
+      };
+
+      const writeForm = () => {
+        modal.querySelectorAll('input[name="expMode"]').forEach((r) => {
+          r.checked = r.value === cfg.mode;
+        });
+        modal.querySelectorAll('input[name="expTpl"]').forEach((r) => {
+          r.checked = r.value === cfg.template;
+        });
+        $('custom-tpl').value = cfg.customTemplate || '';
+        $('target').value = cfg.targetDir || '';
+        $('sc-lrc').checked = !!cfg.sidecars.lrc;
+        $('sc-cover').checked = !!cfg.sidecars.cover;
+        $('sc-playlist').checked = !!cfg.sidecars.playlist;
+        $('sc-report').checked = !!cfg.sidecars.report;
+        $('cover-px').value = cfg.sidecars.coverMaxPx || 1000;
+        $('conflict').value = cfg.conflict;
+        $('verify').checked = !!cfg.verify;
+        $('fat-skip').checked = !!cfg.skipOversizeFat32;
+        $('tc-format').value = cfg.transcode.format;
+        $('tc-flac-level').value = String(cfg.transcode.flacLevel);
+        $('tc-sr').value = cfg.transcode.sampleRate;
+        $('tc-depth').value = String(cfg.transcode.bitDepth);
+        $('tc-conc').value = String(cfg.transcode.concurrency);
+        $('tc-vbr').checked = !!cfg.transcode.mp3Vbr;
+        renderPresetOptions();
+      };
+
+      const refillBitrates = (fmt, preferred) => {
+        const sel = $('tc-bitrate');
+        const opts = exportBitrateOptions(fmt);
+        sel.innerHTML = opts.map((v) => `<option value="${v}">${v} kbps</option>`).join('');
+        let want = Number(preferred);
+        if (!opts.includes(want)) want = opts[0] || 0;
+        sel.value = want ? String(want) : '';
+        return want;
+      };
+
+      const syncUI = () => {
+        const isTc = cfg.mode === 'transcode';
+        $('tc-panel').hidden = !isTc;
+        $('verify-wrap').hidden = isTc;
+        $('custom-tpl').hidden = cfg.template !== 'custom';
+        $('ow-confirm-wrap').hidden = cfg.conflict !== 'overwrite';
+        if (cfg.conflict !== 'overwrite') $('ow-confirm').checked = false;
+        $('cover-px-wrap').hidden = !cfg.sidecars.cover;
+        const fmt = cfg.transcode.format;
+        const brOpts = exportBitrateOptions(fmt);
+        $('tc-br-wrap').hidden = brOpts.length === 0;
+        $('tc-flac-wrap').hidden = fmt !== 'flac';
+        $('tc-depth-wrap').hidden = !(fmt === 'flac' || fmt === 'wav');
+        $('tc-vbr-wrap').hidden = !isTc || fmt !== 'mp3';
+        if (brOpts.length) {
+          const cur = Number(cfg.transcode.bitrateKbps);
+          $('tc-bitrate').value = String(brOpts.includes(cur) ? cur : brOpts[0]);
+        }
+        $('tc-hint').textContent =
+          fmt === 'opus'
+            ? 'Opus 不内嵌封面；建议同时勾选“封面 cover.jpg”。'
+            : fmt === 'wav'
+              ? 'WAV 不内嵌封面，标签支持有限；适合编辑 / 刻录，体积较大。'
+              : fmt === 'flac'
+                ? 'FLAC 无损压缩，会写入标签与内嵌封面（封面来自文件内嵌图或曲库封面缓存）。'
+                : '标签与内嵌封面会写入输出文件。';
+      };
+
+      const renderPresetOptions = () => {
+        const sel = $('preset');
+        const cur = presets.find((p) => p.id === cfg.presetId);
+        sel.innerHTML =
+          (cur ? '' : '<option value="">自定义设置</option>') +
+          presets.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.builtin ? '' : '（我的）'}</option>`).join('');
+        sel.value = cur ? cur.id : '';
+        const del = $('preset-delete');
+        del.disabled = !(cur && !cur.builtin);
+        del.title = cur && !cur.builtin ? '删除这个自定义预设' : '内置预设不能删除；可修改后“保存为预设”创建自定义副本';
+      };
+
+      const applyPreset = (p) => {
+        cfg.presetId = p.id;
+        cfg.mode = p.mode === 'transcode' ? 'transcode' : 'original';
+        cfg.template = ['playlist', 'artist_album', 'flat', 'custom'].includes(p.template) ? p.template : 'playlist';
+        cfg.customTemplate = p.customTemplate || '';
+        if (p.sidecars) Object.assign(cfg.sidecars, p.sidecars);
+        if (p.transcode) Object.assign(cfg.transcode, p.transcode);
+        cfg.conflict = ['rename', 'skip', 'overwrite'].includes(p.conflict) ? p.conflict : 'rename';
+        cfg.verify = !!p.verify;
+        cfg.skipOversizeFat32 = !!p.skipOversizeFat32;
+        cfg.transcode.bitrateKbps = refillBitrates(cfg.transcode.format, cfg.transcode.bitrateKbps);
+        writeForm();
+        syncUI();
+        schedulePreview();
+      };
+
+      const presetFromCfg = (id, name) => ({
+        id,
+        name,
+        builtin: false,
+        mode: cfg.mode,
+        template: cfg.template,
+        customTemplate: cfg.customTemplate || '',
+        transcode: { ...cfg.transcode },
+        sidecars: { ...cfg.sidecars },
+        conflict: cfg.conflict,
+        verify: cfg.verify,
+        skipOversizeFat32: cfg.skipOversizeFat32,
+      });
+
+      const renderDevices = () => {
+        const sel = $('device');
+        const opts = ['<option value="">' + (disks.length ? '切换到磁盘 / 可移动设备…' : '没有检测到磁盘信息') + '</option>'].concat(
+          disks.map((d) => {
+            const label = `${d.removable ? '可移动 · ' : ''}${d.mount}${d.name ? ` ${d.name}` : ''} · ${d.fileSystem || '未知文件系统'} · 可用 ${fmtBytes(d.availableBytes || 0)}`;
+            return `<option value="${esc(d.mount)}">${esc(label)}</option>`;
+          })
+        );
+        sel.innerHTML = opts.join('');
+        sel.disabled = !disks.length;
+        sel.onchange = () => {
+          const mount = sel.value;
+          if (!mount) return;
+          const isWin = mount.includes('\\');
+          const sep = isWin ? '\\' : '/';
+          const base = mount.replace(/[\\/]+$/, '');
+          cfg.targetDir = `${base}${sep}Amber导出`;
+          $('target').value = cfg.targetDir;
+          sel.value = '';
+          runPreview();
+        };
+      };
+
+      // ---------------- ffmpeg row
+      const renderFfmpeg = (info) => {
+        const row = $('ffmpeg-row');
+        if (!info) {
+          row.innerHTML = '';
+          return;
+        }
+        if (info.found) {
+          row.innerHTML = `<span class="exp-ffmpeg-ok">${icon('check', 14)} ffmpeg 已就绪</span><span class="exp-ffmpeg-path" title="${esc(info.path || '')}">${esc(info.path || '')}</span><button class="btn ghost sm" type="button" data-role="pick-ffmpeg">更改…</button>`;
+        } else {
+          row.innerHTML = `<span class="exp-bad">${icon('info', 14)} 未检测到 ffmpeg，暂时无法转码。</span><button class="btn soft sm" type="button" data-role="pick-ffmpeg">选择 ffmpeg…</button>`;
+        }
+        row.querySelector('[data-role="pick-ffmpeg"]')?.addEventListener('click', async () => {
+          const picked = await api.pickFfmpegFile();
+          if (!picked) return;
+          const val = picked.trim();
+          try {
+            await api.setSetting('ffmpeg_path', val);
+            S.settings.ffmpeg_path = val;
+            toast('已保存 ffmpeg 路径', 'ok');
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+          await runPreview();
+        });
+      };
+
+      // ---------------- preview
+      const buildReq = (forStart = false) => {
+        readForm();
+        const custom = (cfg.customTemplate || '').trim();
+        const req = {
+          playlistId: playlistId != null ? playlistId : null,
+          trackIds: playlistId == null ? trackIds : null,
+          name: title,
+          targetDir: cfg.targetDir,
+          mode: cfg.mode,
+          template: cfg.template,
+          customTemplate: cfg.template === 'custom' ? custom : null,
+          transcode: { ...cfg.transcode },
+          sidecars: { ...cfg.sidecars },
+          conflict: cfg.conflict,
+          verify: cfg.verify,
+          skipOversizeFat32: cfg.skipOversizeFat32,
+          allowOverwrite: cfg.conflict === 'overwrite' && $('ow-confirm').checked,
+          ffmpegPath: (S.settings.ffmpeg_path || '').trim() || null,
+        };
+        return req;
+      };
+
+      const updateStartState = () => {
+        const btn = $('start');
+        if (!preview) {
+          btn.disabled = true;
+          btn.title = '';
+          return;
+        }
+        const owOk = !preview.requiresOverwriteConfirm;
+        const tcBlocked = preview.mode === 'transcode' && !(preview.ffmpeg && preview.ffmpeg.found);
+        const reasons = [];
+        if (!preview.exportable) reasons.push('没有可导出的曲目');
+        if (!preview.targetWritable) reasons.push('目标文件夹不可写');
+        if (!preview.enoughSpace) reasons.push('目标磁盘剩余空间不足');
+        if (tcBlocked) reasons.push('未检测到可用的 ffmpeg');
+        if (!owOk) reasons.push('请先勾选确认覆盖同名文件');
+        btn.disabled = reasons.length > 0;
+        btn.title = reasons.join('；');
+      };
+
+      const renderPreview = (p) => {
+        const host = $('preview');
+        const samples = (p.samples || [])
+          .map((e) => {
+            const tag = e.skip ? `<em class="skip">${esc(e.skipReason || '跳过')}</em>` : e.note ? `<em>${esc(e.note)}</em>` : '';
+            return `<div class="exp-sample${e.skip ? ' is-skip' : ''}">${icon('fileText', 14)}<span class="exp-sample-path" title="${esc(e.absPath)}">${esc(e.relPath)}</span>${tag}</div>`;
+          })
+          .join('');
+        const more = p.total > (p.samples || []).length ? `<div class="exp-more">… 其余 ${p.total - (p.samples || []).length} 首</div>` : '';
+        const warns = (p.warnings || []).map((w) => `<div class="exp-warn">${icon('info', 15)} ${esc(w)}</div>`).join('');
+        const space = p.freeBytes != null ? `<span class="${p.enoughSpace ? '' : 'exp-bad'}">目标可用 ${fmtBytes(p.freeBytes)}${p.targetFs ? `（${esc(p.targetFs)}）` : ''}</span>` : '';
+        host.innerHTML = `<div class="exp-preview-head">
+            <span>将导出 <b>${p.exportable}</b> 首${p.skipped ? `，跳过 ${p.skipped} 首` : ''}</span>
+            <span>预计 <b>${fmtBytes(p.totalBytes || 0)}</b></span>
+            <span>${fmtTotal(p.totalDurationMs)}</span>
+            ${space}
+          </div>
+          ${samples ? `<div class="exp-samples">${samples}${more}</div>` : ''}
+          ${warns}`;
+        const diskEl = $('disk-info');
+        diskEl.textContent = p.freeBytes != null ? `${p.targetFs || '未知文件系统'} · 可用 ${fmtBytes(p.freeBytes)}` : '';
+        diskEl.classList.toggle('exp-bad', !p.enoughSpace);
+        renderFfmpeg(p.mode === 'transcode' ? p.ffmpeg : null);
+        updateStartState();
+      };
+
+      const runPreview = async () => {
+        if (closed || !modal.isConnected) return;
+        const req = buildReq();
+        $('start').disabled = true;
+        if (!req.targetDir) {
+          preview = null;
+          $('preview').innerHTML = `<div class="exp-empty">${icon('folder', 16)} 请选择目标文件夹后查看预览。</div>`;
+          $('disk-info').textContent = '';
+          updateStartState();
+          return;
+        }
+        const seq = ++previewSeq;
+        const host = $('preview');
+        host.classList.add('is-loading');
+        if (!preview) host.innerHTML = spinner('正在计算导出预览…');
+        try {
+          const p = await api.previewAudioExport(req);
+          if (seq !== previewSeq || closed) return;
+          preview = p;
+          renderPreview(p);
+        } catch (e) {
+          if (seq !== previewSeq || closed) return;
+          preview = null;
+          host.innerHTML = `<div class="exp-warn">${icon('info', 15)} ${esc(e.message || String(e))}</div>`;
+          $('disk-info').textContent = '';
+          updateStartState();
+        } finally {
+          if (seq === previewSeq && !closed) host.classList.remove('is-loading');
+        }
+      };
+
+      const schedulePreview = () => {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(runPreview, 320);
+      };
+
+      // ---------------- events
+      modal.querySelectorAll('input[name="expMode"]').forEach((r) =>
+        r.addEventListener('change', () => {
+          readForm();
+          syncUI();
+          schedulePreview();
+        })
+      );
+
+      modal.querySelector('[data-panel="2"]').addEventListener('input', (e) => {
+        if (e.target.matches('.input')) {
+          readForm();
+          syncUI();
+          schedulePreview();
+        }
+      });
+
+      modal.querySelector('[data-panel="2"]').addEventListener('change', (e) => {
+        const t = e.target;
+        if (t === $('preset')) {
+          const p = presets.find((x) => x.id === t.value);
+          if (p) applyPreset(p);
+          else {
+            cfg.presetId = '';
+            renderPresetOptions();
+          }
+          return;
+        }
+        if (t.dataset.role === 'device') return;
+        if (t.dataset.role === 'tc-format') {
+          cfg.transcode.format = t.value;
+          cfg.transcode.bitrateKbps = refillBitrates(t.value, 0);
+          readForm();
+          if (cfg.presetId) cfg.presetId = '';
+          syncUI();
+          schedulePreview();
+          return;
+        }
+        readForm();
+        if (cfg.presetId) cfg.presetId = '';
+        renderPresetOptions();
+        syncUI();
+        schedulePreview();
+      });
+
+      $('pick-target').addEventListener('click', async () => {
+        const dir = await api.pickFolder('选择导出目标文件夹');
+        if (!dir) return;
+        $('target').value = dir;
+        readForm();
+        runPreview();
+      });
+
+      $('preset-save').addEventListener('click', async () => {
+        readForm();
+        const current = presets.find((p) => p.id === cfg.presetId && !p.builtin);
+        const defaultName = current ? current.name : '';
+        const name = await promptDialog({
+          title: '保存为导出预设',
+          desc: '预设会保存方式、结构、附带文件、冲突策略与转码参数（不含目标文件夹）。',
+          value: defaultName,
+          placeholder: '例如：我的车载 U 盘',
+          okText: '保存',
+          maxLength: 40,
+        });
+        if (!name) return;
+        const id = current ? current.id : `user-${Date.now()}`;
+        try {
+          presets = await api.exportSavePreset(presetFromCfg(id, name));
+          const saved = presets.find((p) => p.name === name && !p.builtin) || presets.find((p) => p.id === id);
+          if (saved) cfg.presetId = saved.id;
+          renderPresetOptions();
+          toast(`已保存预设「${name}」`, 'ok');
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      });
+
+      $('preset-delete').addEventListener('click', async () => {
+        const cur = presets.find((p) => p.id === cfg.presetId && !p.builtin);
+        if (!cur) return;
+        const ok = await confirmDialog({ title: `删除预设「${cur.name}」？`, desc: '只删除预设，不影响音频或曲库。', okText: '删除', danger: true });
+        if (!ok) return;
+        try {
+          presets = await api.exportDeletePreset(cur.id);
+          cfg.presetId = '';
+          renderPresetOptions();
+          toast('预设已删除', 'info');
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      });
+
+      $('next-2').addEventListener('click', () => {
+        readForm();
+        if (cfg.template === 'custom' && !(cfg.customTemplate || '').trim()) {
+          toast('请填写自定义命名模板', 'info');
+          return;
+        }
+        showStep(2);
+        runPreview();
+      });
+      $('back-1').addEventListener('click', () => {
+        if (running) return;
+        showStep(1);
+      });
+      $('only-list').addEventListener('click', () => {
+        closeWizard();
+        openExportModal({ playlistId, trackIds, name: title });
+      });
+
+      // ---------------- run & report
+      const resetRunUI = () => {
+        $('run-phase').textContent = '准备中…';
+        $('run-fill').style.width = '0%';
+        $('run-ratio').textContent = '';
+        $('run-file').textContent = '';
+        $('run-stats').textContent = '';
+        const cancelBtn = $('run-cancel');
+        cancelBtn.disabled = false;
+        cancelBtn.innerHTML = `${icon('x', 15)} 取消导出`;
+        $('run-note').textContent = '取消会在当前文件处理完成后停止，不会留下半截文件。';
+      };
+
+      const updateRun = (p) => {
+        const ph = p.phase || '';
+        const labelMap = { copying: '正在拷贝音频', transcoding: '正在转码', verifying: '正在校验 SHA-256', sidecars: '正在写入附带文件', done: '即将完成' };
+        $('run-phase').textContent = p.cancelled ? `${labelMap[ph] || '处理中'} · 正在取消` : labelMap[ph] || '处理中';
+        const totalB = p.bytesTotal || 0;
+        let ratio = 0;
+        if (ph === 'sidecars') ratio = 1;
+        else if (totalB > 0) {
+          const cur = ph === 'copying' || ph === 'transcoding' ? Math.min(totalB, (p.bytesDone || 0) + (p.currentBytes || 0)) : Math.min(totalB, p.bytesDone || 0);
+          ratio = cur / totalB;
+        } else if (p.total > 0) {
+          ratio = (p.done || 0) / p.total;
+        }
+        ratio = Math.max(0, Math.min(1, ratio));
+        $('run-fill').style.width = `${Math.round(ratio * 100)}%`;
+        $('run-ratio').textContent = `${Math.round(ratio * 100)}% · ${p.done || 0}/${p.total || 0}`;
+        const curFile = p.currentFile ? `${p.currentFile}${p.currentTotal ? `（${fmtBytes(p.currentBytes || 0)} / ${fmtBytes(p.currentTotal)}）` : ''}` : '';
+        $('run-file').textContent = curFile;
+        const eta = !p.cancelled && p.etaSecs > 2 ? `剩余约 ${fmtTime(p.etaSecs * 1000)}` : '';
+        $('run-stats').textContent = `成功 ${p.ok || 0} · 跳过 ${p.skipped || 0} · 失败 ${p.failed || 0}${p.speedBps > 0 ? ` · ${fmtBytes(p.speedBps)}/s` : ''}${eta ? ` · ${eta}` : ''}`;
+        if (p.cancelled) {
+          $('run-note').textContent = '正在取消：当前文件完成后停止，不会留下半截文件…';
+          $('run-cancel').disabled = true;
+          $('run-cancel').innerHTML = '正在取消…';
+        }
+      };
+
+      const outcomeRow = (o, kind) => {
+        const ic = kind === 'failed' ? 'info' : 'fileText';
+        const who = o.artist ? `${o.artist} - ${o.title}` : o.title;
+        return `<div class="exp-outcome ${kind}">${icon(ic, 14)}<div><b>${esc(who)}</b><span>${esc(o.error || '')}${o.error ? ' · ' : ''}${esc(o.relPath || '')}</span></div></div>`;
+      };
+
+      const outcomeList = (list, kind) =>
+        list.slice(0, 200).map((o) => outcomeRow(o, kind)).join('') +
+        (list.length > 200 ? `<div class="exp-more">… 其余 ${list.length - 200} 项见 export-report.txt</div>` : '');
+
+      const renderReport = (r) => {
+        const outcomes = r.outcomes || [];
+        const failed = outcomes.filter((o) => o.status === 'failed');
+        const skipped = outcomes.filter((o) => o.status === 'skipped');
+        const cancelledList = outcomes.filter((o) => o.status === 'cancelled');
+        const retryCount = failed.length + cancelledList.length;
+        const title = r.cancelled ? '导出已取消' : failed.length ? '导出完成（部分失败）' : '导出完成';
+        const cls = r.cancelled ? 'warn' : failed.length ? 'bad' : 'ok';
+        const verified = r.verifyEnabled ? `SHA-256 通过 ${r.verifiedOk} 首${r.verifiedFailed ? `，失败 ${r.verifiedFailed} 首` : ''}` : '';
+        const side = r.sidecars || {};
+        const sideBits = [];
+        if (side.lrcWritten) sideBits.push(`歌词 ${side.lrcWritten} 个`);
+        if (side.coversWritten) sideBits.push(`封面 ${side.coversWritten} 张`);
+        if (side.playlistPath) sideBits.push('playlist.m3u8');
+        if (side.reportPath) sideBits.push('export-report.txt');
+        const elapsed = r.elapsedMs >= 1000 ? `${(r.elapsedMs / 1000).toFixed(1)} 秒` : `${r.elapsedMs || 0} 毫秒`;
+        const warns = (r.warnings || []).map((w) => `<div class="exp-warn">${icon('info', 15)} ${esc(w)}</div>`).join('');
+        const failedHtml = failed.length
+          ? `<div class="exp-out-block"><div class="exp-out-title">失败 ${failed.length} 首</div><div class="exp-out-list">${outcomeList(failed, 'failed')}</div></div>`
+          : '';
+        const cancelledHtml = cancelledList.length
+          ? `<div class="exp-out-block"><div class="exp-out-title">未完成 ${cancelledList.length} 首（可重试）</div><div class="exp-out-list">${outcomeList(cancelledList, 'cancelled')}</div></div>`
+          : '';
+        const skippedHtml = skipped.length
+          ? `<details class="exp-out-details"><summary>查看跳过 / 源文件缺失的 ${skipped.length} 首</summary><div class="exp-out-list">${outcomeList(skipped, 'skipped')}</div></details>`
+          : '';
+        const report = $('report-view');
+        $('desc').textContent = r.cancelled
+          ? '导出已取消：可重试未完成的曲目，或打开目标文件夹查看已导出的文件。'
+          : failed.length
+            ? '导出结束：部分曲目失败，可查看原因并重试，或打开目标文件夹查看已导出的文件。'
+            : '导出已完成，可打开目标文件夹查看结果。';
+        report.innerHTML = `<div class="exp-report">
+          <div class="exp-report-head ${cls}">
+            <span class="exp-report-ic">${failed.length === 0 && !r.cancelled ? icon('check', 26) : icon('info', 26)}</span>
+            <div>
+              <b>${title}</b>
+              <span>《${esc(r.name)}》· 成功 ${r.okCount} 首${r.skipped ? ` · 跳过 ${r.skipped} 首` : ''}${r.failed ? ` · 失败 ${r.failed} 首` : ''}${r.unfinished ? ` · 未完成 ${r.unfinished} 首` : ''}</span>
+            </div>
+          </div>
+          <div class="exp-report-grid">
+            <div><span>方式</span><b>${esc(r.transcodeSummary || '')}</b></div>
+            <div><span>写入大小</span><b>${fmtBytes(r.bytes || 0)}</b></div>
+            <div><span>耗时</span><b>${esc(elapsed)}</b></div>
+            ${verified ? `<div><span>校验</span><b>${esc(verified)}</b></div>` : ''}
+            ${sideBits.length ? `<div><span>附带文件</span><b>${esc(sideBits.join(' · '))}</b></div>` : ''}
+          </div>
+          <div class="exp-result-path">${icon('folder', 15)} <span>${esc(r.targetDir)}</span></div>
+          ${warns}
+          ${failedHtml}${cancelledHtml}${skippedHtml}
+          <div class="modal-foot exp-foot">
+            <button class="btn ghost" type="button" data-role="report-close">完成</button>
+            ${retryCount ? `<button class="btn soft" type="button" data-role="report-retry">${icon('refresh', 15)} 重试未完成（${retryCount} 首）</button>` : ''}
+            <button class="btn primary" type="button" data-role="report-open">${icon('folder', 15)} 打开目标文件夹</button>
+          </div>
+        </div>`;
+        $('run-view').hidden = true;
+        report.hidden = false;
+        report.querySelector('[data-role="report-close"]')?.addEventListener('click', closeWizard);
+        report.querySelector('[data-role="report-open"]')?.addEventListener('click', async () => {
+          try {
+            await api.revealPath(r.targetDir);
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+        });
+        report.querySelector('[data-role="report-retry"]')?.addEventListener('click', async () => {
+          if (running) return;
+          try {
+            report.hidden = true;
+            $('run-view').hidden = false;
+            resetRunUI();
+            running = true;
+            await api.retryAudioExport(jobId);
+          } catch (e) {
+            running = false;
+            $('run-view').hidden = true;
+            report.hidden = false;
+            toast(e.message, 'err');
+          }
+        });
+      };
+
+      const onProgress = (e) => {
+        const p = e.payload;
+        if (!p) return;
+        if (!jobId) {
+          if (running) earlyProgress.push(p);
+          return;
+        }
+        if (p.jobId !== jobId) return;
+        updateRun(p);
+      };
+      const onDone = (e) => {
+        const p = e.payload;
+        if (!p) return;
+        if (!jobId) {
+          if (running) earlyDone = p;
+          return;
+        }
+        if (p.jobId !== jobId) return;
+        running = false;
+        renderReport(p.report);
+      };
+      (async () => {
+        try {
+          unlisteners.push(await api.listen('export:progress', onProgress));
+          unlisteners.push(await api.listen('export:done', onDone));
+        } catch {}
+      })();
+
+      $('run-cancel').addEventListener('click', async () => {
+        if (!jobId || !running) return;
+        $('run-cancel').disabled = true;
+        $('run-cancel').innerHTML = '正在取消…';
+        $('run-note').textContent = '正在取消：当前文件完成后停止，不会留下半截文件…';
+        try {
+          await api.cancelAudioExport(jobId);
+        } catch (e) {
+          if (running) toast(e.message, 'err');
+        }
+      });
+
+      $('start').addEventListener('click', async () => {
+        if (running || !preview) return;
+        readForm();
+        if (cfg.template === 'custom' && !(cfg.customTemplate || '').trim()) {
+          toast('请填写自定义命名模板', 'info');
+          return;
+        }
+        const req = buildReq(true);
+        // Persist settings for next time (without the overwrite confirmation).
+        const toSave = JSON.parse(JSON.stringify(cfg));
+        delete toSave.allowOverwrite;
+        running = true;
+        try {
+          await api.setSetting('export_last', JSON.stringify(toSave));
+          S.settings.export_last = JSON.stringify(toSave);
+        } catch {}
+        showStep(3);
+        $('report-view').hidden = true;
+        $('run-view').hidden = false;
+        resetRunUI();
+        jobId = null;
+        earlyProgress = [];
+        earlyDone = null;
+        try {
+          const res = await api.startAudioExport(req);
+          jobId = res.jobId;
+          const buffered = earlyProgress.filter((p) => p.jobId === jobId);
+          earlyProgress = [];
+          for (const p of buffered) updateRun(p);
+          if (earlyDone && earlyDone.jobId === jobId) {
+            const done = earlyDone;
+            earlyDone = null;
+            running = false;
+            renderReport(done.report);
+          } else {
+            earlyDone = null;
+          }
+        } catch (e) {
+          running = false;
+          earlyProgress = [];
+          earlyDone = null;
+          toast(e.message, 'err');
+          showStep(2);
+          runPreview();
+        }
+      });
+
+      // ---------------- init
+      refillBitrates(cfg.transcode.format, cfg.transcode.bitrateKbps);
+      writeForm();
+      syncUI();
+      renderDevices();
+      setDesc();
+      showStep(1);
+      runPreview();
+    },
+    onClose() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(previewTimer);
+      for (const fn of unlisteners) {
+        try {
+          fn();
+        } catch {}
+      }
+      unlisteners = [];
+      if (onKey) document.removeEventListener('keydown', onKey, true);
+    },
+  });
+}
+
+async function openAudioExportForRoute(quiet = false) {
+  const v = S.route.view;
+  const p = S.route.params || {};
+  try {
+    if (v === 'playlist') return await openAudioExportWizard({ playlistId: Number(p.id) });
+    if (v === 'album') {
+      const tracks = await api.albumTracks(p.album || '', p.artist);
+      if (!tracks.length) {
+        if (!quiet) toast('这张专辑没有可以导出的曲目', 'info');
+        return;
+      }
+      return await openAudioExportWizard({ tracks, name: p.album || '专辑' });
+    }
+    if (v === 'artist') {
+      const tracks = await api.artistTracks(p.name || '', 'album');
+      if (!tracks.length) {
+        if (!quiet) toast('这位艺人没有可以导出的曲目', 'info');
+        return;
+      }
+      return await openAudioExportWizard({ tracks, name: p.name || '艺人' });
+    }
+    if (v === 'songs') {
+      const tracks = S.songs.tracks || [];
+      if (!tracks.length) {
+        if (!quiet) toast('当前列表没有可以导出的曲目', 'info');
+        return;
+      }
+      const filter = (S.songs.filter || '').trim();
+      return await openAudioExportWizard({ tracks, name: `${p.genre || '全部歌曲'}${filter ? `（${filter}）` : ''}` });
+    }
+    if (v === 'liked' || v === 'recent' || v === 'top') {
+      const tracks = v === 'liked' ? await api.liked() : v === 'recent' ? await api.recent(80) : await api.top(80);
+      if (!tracks.length) {
+        if (!quiet) toast('这个列表没有可以导出的曲目', 'info');
+        return;
+      }
+      const name = v === 'liked' ? '已喜欢' : v === 'recent' ? '最近播放' : '最常播放';
+      return await openAudioExportWizard({ tracks, name });
+    }
+    if (!quiet) toast('当前页面没有可导出的歌曲列表；可在歌曲、专辑、艺人或歌单页导出音频', 'info');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
 }
 
 async function openExportModal(opts = {}) {
@@ -3187,9 +4214,9 @@ function bindGlobalEvents() {
       return;
     }
     if (mod && e.key.toLowerCase() === 'e') {
-      if (!editing && !hasOpenModal() && S.route.view === 'playlist') {
+      if (!editing && !hasOpenModal()) {
         e.preventDefault();
-        openExportModal({ playlistId: Number(S.route.params.id) });
+        openAudioExportForRoute(true);
       }
       return;
     }
@@ -3414,6 +4441,12 @@ async function handleAction(action, el, e) {
         break;
       case 'import-playlist':
         await openImportFlow();
+        break;
+      case 'export-audio-pl':
+        await openAudioExportWizard({ playlistId: Number(d.id), name: d.name });
+        break;
+      case 'export-audio-route':
+        await openAudioExportForRoute(false);
         break;
       case 'export-playlist':
         await openExportModal({ playlistId: Number(d.id), name: d.name });

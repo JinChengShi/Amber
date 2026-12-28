@@ -3636,3 +3636,545 @@ body.reduce-motion .eq i {
   font-size: 12.5px;
   color: var(--text2);
 }
+
+
+/* ---------------------------------------------------------------- audio export wizard */
+
+.modal.exp-wizard {
+  width: min(900px, 100%);
+  overflow: hidden;
+}
+.exp-wizard .exp-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 10px;
+}
+.exp-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text3);
+  white-space: nowrap;
+  transition: color 0.16s;
+}
+.exp-step i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  background: rgba(16, 12, 10, 0.4);
+  color: var(--text3);
+}
+.exp-step.on {
+  color: var(--amber-hover);
+}
+.exp-step.on i {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #241a12;
+  font-weight: 700;
+}
+.exp-step-sep {
+  flex: 1;
+  height: 1px;
+  background: var(--line-soft);
+  min-width: 12px;
+}
+.exp-wizard section[data-panel] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+.exp-wizard section[data-panel][hidden] {
+  display: none;
+}
+.exp-wizard .exp-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  align-items: center;
+  padding: 12px 0 2px;
+  margin-top: 14px;
+  background: linear-gradient(180deg, rgba(36, 28, 25, 0), #241c19 38%);
+}
+.exp-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(16, 12, 10, 0.35);
+  margin-bottom: 14px;
+}
+.exp-sum-title {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.exp-sum-meta {
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.exp-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.exp-preset-row .select {
+  flex: 1;
+  min-width: 160px;
+  height: 34px;
+}
+.exp-preset-row .btn {
+  height: 30px;
+}
+.exp-device-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.exp-device-row .select {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 12px;
+}
+.exp-disk {
+  font-size: 11.5px;
+  color: var(--text3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.exp-disk.exp-bad {
+  color: var(--danger);
+}
+.exp-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.tpl-card {
+  padding: 8px 10px;
+}
+.exp-custom-tpl {
+  margin-top: 7px;
+}
+.exp-custom-tpl[hidden] {
+  display: none;
+}
+.exp-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 16px;
+}
+.exp-checks .exp-check {
+  margin: 2px 0 6px;
+}
+.exp-px {
+  gap: 5px;
+}
+.exp-px[hidden] {
+  display: none;
+}
+.sm-input {
+  width: 72px !important;
+  height: 28px;
+  padding: 3px 7px !important;
+  font-size: 12px !important;
+  text-align: right;
+}
+.exp-danger-check {
+  display: flex;
+  width: 100%;
+  color: var(--amber-hover);
+  background: rgba(232, 163, 61, 0.08);
+  border: 1px solid rgba(232, 163, 61, 0.22);
+  border-radius: 9px;
+  padding: 6px 10px;
+  margin: 6px 0 4px;
+}
+.exp-danger-check[hidden] {
+  display: none;
+}
+.exp-tc {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(16, 12, 10, 0.28);
+  padding: 12px;
+}
+.exp-tc[hidden] {
+  display: none;
+}
+.exp-ffmpeg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 10px;
+  min-height: 24px;
+}
+.exp-ffmpeg-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ok);
+  flex: none;
+}
+.exp-ffmpeg-path {
+  color: var(--text3);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 80px;
+  direction: rtl;
+  text-align: left;
+}
+.exp-bad {
+  color: var(--danger);
+}
+.exp-ffmpeg .exp-bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 160px;
+}
+.exp-tc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.exp-tc-grid > div[hidden] {
+  display: none;
+}
+.exp-sublabel {
+  font-size: 11.5px;
+  color: var(--text2);
+  margin-bottom: 4px;
+}
+.exp-tc-grid .select {
+  width: 100%;
+  height: 32px;
+  font-size: 12px;
+}
+.exp-tc .exp-check {
+  margin: 10px 0 0;
+}
+.exp-tc .exp-check[hidden] {
+  display: none;
+}
+.exp-tc .exp-hint {
+  margin-top: 8px;
+}
+.exp-preview {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(16, 12, 10, 0.3);
+  padding: 10px 12px;
+  min-height: 56px;
+  transition: opacity 0.15s;
+}
+.exp-preview.is-loading {
+  opacity: 0.65;
+}
+.exp-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.exp-preview-head b {
+  color: var(--text);
+}
+.exp-samples {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.exp-sample {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text2);
+  min-width: 0;
+}
+.exp-sample .ic {
+  color: var(--text3);
+  flex: none;
+}
+.exp-sample-path {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.exp-sample em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--amber-hover);
+  flex: none;
+}
+.exp-sample.is-skip .exp-sample-path {
+  text-decoration: line-through;
+  color: var(--text3);
+}
+.exp-sample.is-skip em,
+.exp-sample em.skip {
+  color: var(--text3);
+}
+.exp-more {
+  font-size: 11.5px;
+  color: var(--text3);
+  margin-top: 2px;
+}
+.exp-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text2);
+  padding: 6px 0;
+}
+.exp-preview .exp-warn {
+  margin: 8px 0 0;
+}
+.exp-run-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 14px;
+}
+.exp-run-head b {
+  font-weight: 600;
+  color: var(--text);
+}
+.exp-run-head span {
+  color: var(--text2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.exp-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(242, 233, 222, 0.08);
+  overflow: hidden;
+  margin: 12px 0;
+}
+.exp-progress i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--amber-press), var(--amber-hover));
+  transition: width 0.25s ease;
+}
+.exp-run-file {
+  font-size: 12.5px;
+  color: var(--text);
+  min-height: 21px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.exp-run-stats {
+  font-size: 12px;
+  color: var(--text2);
+  margin-top: 6px;
+  min-height: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.exp-run-foot {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.exp-run-foot .exp-hint {
+  margin: 0;
+  flex: 1;
+  min-width: 160px;
+}
+.exp-report-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(16, 12, 10, 0.35);
+  margin-top: 6px;
+}
+.exp-report-head.ok {
+  border-color: rgba(127, 176, 105, 0.4);
+  background: rgba(127, 176, 105, 0.08);
+}
+.exp-report-head.warn {
+  border-color: rgba(232, 163, 61, 0.4);
+  background: rgba(232, 163, 61, 0.08);
+}
+.exp-report-head.bad {
+  border-color: rgba(217, 86, 74, 0.4);
+  background: rgba(217, 86, 74, 0.08);
+}
+.exp-report-ic {
+  display: inline-flex;
+  flex: none;
+  color: var(--amber);
+}
+.exp-report-head.ok .exp-report-ic {
+  color: var(--ok);
+}
+.exp-report-head.bad .exp-report-ic {
+  color: var(--danger);
+}
+.exp-report-head b {
+  display: block;
+  font-size: 15px;
+  color: var(--text);
+}
+.exp-report-head span {
+  display: block;
+  font-size: 12px;
+  color: var(--text2);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.exp-report-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.exp-report-grid > div {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: rgba(16, 12, 10, 0.25);
+  min-width: 0;
+}
+.exp-report-grid span {
+  display: block;
+  font-size: 11px;
+  color: var(--text3);
+  margin-bottom: 2px;
+}
+.exp-report-grid b {
+  display: block;
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.exp-report-grid + .exp-result-path {
+  margin-top: 2px;
+}
+.exp-out-block {
+  margin-top: 10px;
+}
+.exp-out-title {
+  font-size: 12px;
+  color: var(--text2);
+  margin-bottom: 6px;
+}
+.exp-out-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 180px;
+  overflow: auto;
+  padding-right: 2px;
+}
+.exp-outcome {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(16, 12, 10, 0.3);
+  border: 1px solid var(--line-soft);
+}
+.exp-outcome > .ic {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text3);
+}
+.exp-outcome > div {
+  min-width: 0;
+}
+.exp-outcome b {
+  display: block;
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.exp-outcome span {
+  display: block;
+  color: var(--text3);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.exp-outcome.failed {
+  border-color: rgba(217, 86, 74, 0.25);
+}
+.exp-outcome.failed > .ic {
+  color: var(--danger);
+}
+.exp-outcome.cancelled {
+  border-color: rgba(232, 163, 61, 0.22);
+}
+.exp-outcome.cancelled > .ic {
+  color: var(--amber);
+}
+.exp-out-details {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.exp-out-details summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+.exp-out-details .exp-out-list {
+  margin-top: 6px;
+}
+@media (max-width: 680px) {
+  .exp-tpl-grid,
+  .exp-tc-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -4,6 +4,7 @@
 //! CLI or remote-control service can reuse the same engine.
 
 pub mod artists;
+pub mod audio_export;
 pub mod covers;
 pub mod credits;
 pub mod db;
