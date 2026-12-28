@@ -51,6 +51,8 @@ export const api = {
 
   // player
   playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
+  playNext: (trackId) => call('player_play_next', { trackId }),
+  revealInFolder: (trackId) => call('reveal_in_folder', { trackId }),
   toggle: () => call('player_toggle'),
   pause: () => call('player_pause'),
   resume: () => call('player_resume'),

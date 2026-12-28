@@ -337,6 +337,61 @@ async fn player_play_tracks(state: State<'_, AppState>, track_ids: Vec<i64>, sta
 fn player_toggle(state: State<'_, AppState>) {
     state.amber.engine.toggle();
 }
+
+#[tauri::command]
+async fn player_play_next(state: State<'_, AppState>, track_id: i64) -> CmdResult<()> {
+    let playable = {
+        let db = state.amber.db.lock().unwrap();
+        db.playables_for_ids(&[track_id]).map_err(e2s)?.pop()
+    };
+    let Some(track) = playable else {
+        return Err("曲目已不在曲库中".into());
+    };
+    state.amber.engine.play_next(track);
+    Ok(())
+}
+
+/// Shows the track's file in the system file manager (Explorer / Finder).
+#[tauri::command]
+async fn reveal_in_folder(state: State<'_, AppState>, track_id: i64) -> CmdResult<()> {
+    let path = {
+        let db = state.amber.db.lock().unwrap();
+        db.track_by_id(track_id).map_err(e2s)?.map(|t| t.path)
+    };
+    let Some(path) = path else {
+        return Err("曲目已不在曲库中".into());
+    };
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err("文件已不存在，可能被移动或删除了".into());
+    }
+    reveal_path(p).map_err(|e| format!("无法打开文件所在目录：{e}"))
+}
+
+#[cfg(target_os = "windows")]
+fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // Explorer needs `/select,"<path>"` un-escaped in one raw argument so paths with spaces work.
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(path);
+    std::process::Command::new("xdg-open").arg(dir).spawn().map(|_| ())
+}
 #[tauri::command]
 fn player_pause(state: State<'_, AppState>) {
     state.amber.engine.pause();
@@ -565,6 +620,8 @@ pub fn run() {
             remove_from_playlist,
             reorder_playlist,
             player_play_tracks,
+            player_play_next,
+            reveal_in_folder,
             player_toggle,
             player_pause,
             player_resume,

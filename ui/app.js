@@ -643,7 +643,7 @@ function trackTableHTML(tracks, opts = {}) {
       const idx = startIndex + i;
       const liked = S.liked.has(t.id);
       const cover = opts.showCover ? coverHTML(t.coverKey, t.album || t.title, 'xs') : '';
-      return `<tr data-action="play-row" data-ctx="${esc(ctx)}" data-index="${idx}" data-track-id="${t.id}" class="${t.missing ? 'missing-row' : ''}">
+      return `<tr data-action="play-row" data-ctx="${esc(ctx)}" data-index="${idx}" data-track-id="${t.id}"${playlistId != null ? ` data-pl="${playlistId}"` : ''} class="${t.missing ? 'missing-row' : ''}">
         <td class="col-idx"><span class="t-idx-num">${idx + 1}</span><span class="t-idx-eq">${eqHTML()}</span></td>
         <td class="col-title"><div class="t-title-cell">${cover}<div class="t-texts"><div class="t-title">${esc(t.title)}</div><div class="t-sub">${esc(t.artist)}</div></div></div></td>
         ${showAlbum ? `<td class="col-album">${esc(t.album)}</td>` : ''}
@@ -1525,9 +1525,10 @@ function renderQueuePanel() {
   if (!queueOpen) return;
   const q = S.queue || { items: [], index: 0 };
   const total = q.items.reduce((s, t) => s + (t.durationMs || 0), 0);
+  addCtx('queue', q.items);
   const rows = q.items
     .map(
-      (t, i) => `<button class="q-row ${i === q.index ? 'current' : ''}" data-action="play-index" data-index="${i}">
+      (t, i) => `<button class="q-row ${i === q.index ? 'current' : ''}" data-action="play-index" data-index="${i}" data-ctx="queue" data-track-id="${t.id}">
         <span class="q-idx">${i === q.index ? eqHTML() : i + 1}</span>
         ${coverHTML(t.coverKey, t.album || t.title, 'sm')}
         <div class="q-main"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${esc(t.artist)}</div></div>
@@ -1589,6 +1590,7 @@ function openSearch() {
         const res = await api.search(q, 30);
         if (my !== token || !wrap.isConnected) return;
         last = res;
+        addCtx('search', (res.tracks || []).slice(0, 8));
         resultsEl.innerHTML = searchResultsHTML(res, q);
         hydrateCovers(wrap);
         hydrateArtistAvatars(wrap);
@@ -1649,7 +1651,7 @@ function searchResultsHTML(res, q) {
     html += t
       .slice(0, 8)
       .map(
-        (tr, i) => `<button class="sr-row" data-sr="track" data-i="${i}">
+        (tr, i) => `<button class="sr-row" data-sr="track" data-i="${i}" data-ctx="search" data-index="${i}" data-track-id="${tr.id}">
           ${coverHTML(tr.coverKey, tr.album || tr.title, 'xs')}
           <div class="sr-main"><div class="sr-name">${esc(tr.title)}</div><div class="sr-sub">${esc(tr.artist)} · ${esc(tr.album)}</div></div>
           <span class="sr-kind">${fmtTime(tr.durationMs)}</span>
@@ -1682,6 +1684,185 @@ function searchResultsHTML(res, q) {
       .join('');
   }
   return html;
+}
+
+// ---------------------------------------------------------------------------- track context menu
+
+let ctxMenuEl = null;
+
+function closeCtxMenu() {
+  if (ctxMenuEl) {
+    ctxMenuEl.remove();
+    ctxMenuEl = null;
+  }
+}
+
+async function openTrackInfo(trackId) {
+  let t;
+  try {
+    t = await api.getTrack(trackId);
+  } catch (e) {
+    toast(e.message, 'err');
+    return;
+  }
+  if (!t) {
+    toast('曲目已不在曲库中', 'err');
+    return;
+  }
+  const tech = [fmtSpec(t), t.bitrate ? `${t.bitrate} kbps` : '', t.channels ? `${t.channels} 声道` : ''].filter(Boolean).join(' · ');
+  const lyrics = t.hasLyrics ? SOURCE_LABELS[t.lyricsSource] || '本地歌词' : '本地未找到（播放时可按需在线查询）';
+  const rows = [
+    ['标题', esc(t.title || '—')],
+    ['艺人', esc(t.artist || '—')],
+    ['专辑', esc(t.album && t.album !== '未知专辑' ? t.album : '—')],
+  ];
+  if (t.albumArtist && t.albumArtist !== t.artist) rows.push(['专辑艺人', esc(t.albumArtist)]);
+  if (t.year) rows.push(['年份', String(t.year)]);
+  if (t.trackNo) rows.push(['曲目', `${t.discNo ? `碟 ${t.discNo} · ` : ''}第 ${t.trackNo} 首`]);
+  if (t.genre && t.genre !== '未知流派') rows.push(['流派', esc(t.genre)]);
+  rows.push(['时长', t.durationMs > 0 ? fmtTime(t.durationMs) : '—']);
+  rows.push(['格式', esc(tech || '—')]);
+  rows.push(['文件大小', fmtBytes(t.fileSize)]);
+  rows.push(['播放次数', `${t.playCount || 0} 次`]);
+  rows.push(['歌词', esc(lyrics)]);
+  rows.push(['文件路径', esc(t.path), 'mono']);
+  const wrap = openModal(
+    `<div class="ti-head">
+       ${coverHTML(t.coverKey, t.album || t.title, 'sm')}
+       <div class="ti-main">
+         <h2>${esc(t.title || '未知歌曲')}</h2>
+         <div class="ti-sub">${esc(t.artist || '未知艺人')}${t.album ? ` · ${esc(t.album)}` : ''}</div>
+       </div>
+     </div>
+     <div class="kv info-kv">${rows
+       .map(([k, v, cls]) => `<div class="k">${k}</div><div class="v ${cls || ''}">${v}</div>`)
+       .join('')}</div>
+     <div class="modal-foot">
+       <button class="btn ghost" data-dismiss>关闭</button>
+       <button class="btn soft" data-role="reveal">${icon('folder', 15)} 打开所在目录</button>
+     </div>`,
+    {
+      onMount(modal) {
+        modal.querySelector('[data-role="reveal"]').addEventListener('click', async () => {
+          try {
+            await api.revealInFolder(t.id);
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+        });
+      },
+    }
+  );
+  hydrateCovers(wrap);
+}
+
+function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = null, x = 0, y = 0 }) {
+  closeCtxMenu();
+  const liked = S.liked.has(trackId);
+  const item = (cm, ic, label) =>
+    `<button class="ctx-item" role="menuitem" data-cm="${cm}">${icon(ic, 16)}<span class="ctx-label">${label}</span></button>`;
+  const sep = '<div class="ctx-sep" role="separator"></div>';
+  const subRows = S.playlists
+    .map(
+      (p) => `<button class="ctx-item" role="menuitem" data-cm="addto-pick" data-pid="${p.id}" data-name="${esc(p.name)}">
+        ${icon('queue', 15)}<span class="ctx-label">${esc(p.name)}</span><span class="ctx-count">${p.trackCount}</span>
+      </button>`
+    )
+    .join('');
+  const addTo = `<div class="ctx-item has-sub" role="menuitem" aria-haspopup="menu" data-cm="addto">
+      ${icon('plus', 16)}<span class="ctx-label">添加到歌单</span><span class="ctx-more">${icon('chevronRight', 14)}</span>
+      <div class="ctx-sub" role="menu">
+        ${subRows || '<div class="ctx-empty">还没有歌单</div>'}
+        ${subRows ? sep : ''}
+        <button class="ctx-item" role="menuitem" data-cm="addto-new">${icon('plus', 15)}<span class="ctx-label">新建歌单并添加…</span></button>
+      </div>
+    </div>`;
+  const playing = ctxKey ? item('play', 'play', '播放') + item('play-next', 'next', '下一首播放') : '';
+  const html = `${playing}${addTo}${sep}
+    ${item('like', liked ? 'heartFilled' : 'heart', liked ? '取消喜欢' : '喜欢')}
+    ${item('info', 'info', '查看歌曲信息')}
+    ${playlistId != null ? `${sep}${item('remove-pl', 'x', '从歌单中移除')}` : ''}
+    ${sep}${item('reveal', 'folder', '打开文件所在目录')}`;
+
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu';
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = html;
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  menu.style.visibility = 'hidden';
+  document.body.appendChild(menu);
+  ctxMenuEl = menu;
+
+  const r = menu.getBoundingClientRect();
+  let left = x;
+  let top = y;
+  if (left + r.width > window.innerWidth - 8) left = Math.max(8, x - r.width);
+  if (top + r.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - r.height - 8);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.style.visibility = '';
+  const hasSub = menu.querySelector('.ctx-item.has-sub');
+  if (hasSub) {
+    const sr = hasSub.getBoundingClientRect();
+    if (sr.right + 224 > window.innerWidth - 8) hasSub.classList.add('flip');
+    if (sr.top + 300 > window.innerHeight - 8) hasSub.classList.add('up');
+  }
+
+  menu.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-cm]');
+    if (!btn || !menu.contains(btn)) return;
+    const act = btn.dataset.cm;
+    if (act === 'addto') {
+      hasSub?.classList.toggle('open');
+      return;
+    }
+    const pid = btn.dataset.pid ? Number(btn.dataset.pid) : null;
+    const pname = btn.dataset.name || '';
+    closeCtxMenu();
+    try {
+      switch (act) {
+        case 'play':
+          if (ctxKey) playContext(ctxKey, index);
+          break;
+        case 'play-next':
+          await api.playNext(trackId);
+          toast('已添加到下一首播放', 'ok', 2200);
+          if (queueOpen) {
+            S.queue = await api.playerQueue();
+            renderQueuePanel();
+          }
+          break;
+        case 'addto-pick': {
+          const n = await api.addToPlaylist(pid, [trackId]);
+          toast(n ? `已添加到《${pname}》` : `《${pname}》里已经有这首歌了`, n ? 'ok' : 'info');
+          await refreshLibraryLight();
+          break;
+        }
+        case 'addto-new':
+          openAddToPlaylist([trackId]);
+          break;
+        case 'like':
+          await toggleLike(trackId);
+          break;
+        case 'info':
+          await openTrackInfo(trackId);
+          break;
+        case 'remove-pl': {
+          await api.removeFromPlaylist(playlistId, trackId);
+          await refreshLibraryLight();
+          toast('已从歌单移除（文件与收藏不受影响）', 'info', 2000);
+          render();
+          break;
+        }
+        case 'reveal':
+          await api.revealInFolder(trackId);
+          break;
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------- modals: playlists & lyrics
@@ -2092,7 +2273,40 @@ let seekDrag = null;
 function bindGlobalEvents() {
   window.addEventListener('popstate', onPopState);
 
+  // Never show the WebView's built-in browser menu (back / refresh / print / inspect) inside the app.
+  window.addEventListener('contextmenu', (e) => {
+    if (e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]')) {
+      closeCtxMenu();
+      return; // keep the native editing menu for text fields
+    }
+    e.preventDefault();
+    const row = e.target.closest && e.target.closest('tr[data-track-id], .sr-row[data-track-id], .q-row[data-track-id]');
+    if (!row) {
+      closeCtxMenu();
+      return;
+    }
+    openTrackContextMenu({
+      trackId: Number(row.dataset.trackId),
+      ctxKey: row.dataset.ctx || null,
+      index: Number(row.dataset.index || 0),
+      playlistId: row.dataset.pl ? Number(row.dataset.pl) : null,
+      x: e.clientX,
+      y: e.clientY,
+    });
+  });
+
+  window.addEventListener(
+    'scroll',
+    (e) => {
+      if (ctxMenuEl && !(e.target instanceof Element && e.target.closest('.ctx-menu'))) closeCtxMenu();
+    },
+    true
+  );
+  window.addEventListener('resize', () => closeCtxMenu());
+  window.addEventListener('blur', () => closeCtxMenu());
+
   document.addEventListener('click', (e) => {
+    if (ctxMenuEl && !e.target.closest('.ctx-menu')) closeCtxMenu();
     if (S.modeMenuOpen && !e.target.closest('.mode-wrap')) {
       S.modeMenuOpen = false;
       renderPlaybar();
@@ -2156,6 +2370,10 @@ function bindGlobalEvents() {
     const t = e.target;
     const editing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     if (e.key === 'Escape') {
+      if (ctxMenuEl) {
+        closeCtxMenu();
+        return;
+      }
       if (S.modeMenuOpen) {
         S.modeMenuOpen = false;
         renderPlaybar();

@@ -28,6 +28,8 @@ pub enum PlayerCommand {
     ToggleShuffle,
     SetMode { repeat: RepeatMode, shuffle: bool },
     PlayIndex(usize),
+    /// Inserts a track right after the current one (plays immediately when the queue is empty).
+    PlayNext(PlayableTrack),
     Stop,
     Shutdown,
 }
@@ -133,6 +135,9 @@ impl AudioEngine {
     }
     pub fn play_index(&self, index: usize) {
         self.send(PlayerCommand::PlayIndex(index));
+    }
+    pub fn play_next(&self, track: PlayableTrack) {
+        self.send(PlayerCommand::PlayNext(track));
     }
     pub fn stop(&self) {
         self.send(PlayerCommand::Stop);
@@ -626,6 +631,32 @@ impl Inner {
                         }
                     }
                     self.start_index(idx, snapshot, queue_snap, events);
+                }
+            }
+            PlayerCommand::PlayNext(track) => {
+                if self.queue.is_empty() {
+                    self.queue.push(track);
+                    self.order = if self.shuffle {
+                        self.shuffled_order(1, Some(0))
+                    } else {
+                        vec![0]
+                    };
+                    self.pos = 0;
+                    self.start_index(0, snapshot, queue_snap, events);
+                } else if self.shuffle {
+                    let new_idx = self.queue.len();
+                    self.queue.push(track);
+                    let at = (self.pos + 1).min(self.order.len());
+                    self.order.insert(at, new_idx);
+                    self.publish(snapshot, queue_snap);
+                    events(EngineEvent::StateChanged);
+                } else {
+                    let at = (self.index + 1).min(self.queue.len());
+                    self.queue.insert(at, track);
+                    self.order = (0..self.queue.len()).collect();
+                    self.pos = self.index;
+                    self.publish(snapshot, queue_snap);
+                    events(EngineEvent::StateChanged);
                 }
             }
             PlayerCommand::Stop => self.stop_playback(snapshot, queue_snap, events),
