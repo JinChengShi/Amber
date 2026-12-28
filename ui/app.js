@@ -928,7 +928,7 @@ function viewPro() {
   const roadmap = [
     ['本地曲库与索引', '增量扫描、SQLite 索引、搜索、歌单与收藏', true, '已完成'],
     ['共享输出', 'WASAPI / CoreAudio 默认设备，经音频引擎重采样', true, '已完成'],
-    ['多源歌词', '本地 .lrc / .krc + 酷狗 / 网易云 / LRCLIB 在线查找', true, '已完成'],
+    ['多源歌词', '本地 .lrc / .krc + QQ 音乐 / 酷狗 / 网易云 / LRCLIB 在线查找', true, '已完成'],
     ['独占输出', 'WASAPI Exclusive / CoreAudio Hog Mode，bit-perfect', false, 'M1 · G2'],
     ['采样率跟随', '文件采样率与输出设备一致时不做重采样，规格徽标如实显示', false, 'M1 · G2'],
     ['ASIO', '专业声卡低延迟输出（Windows）', false, 'P1'],
@@ -990,7 +990,7 @@ function viewSettings() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">播放时自动在线查找缺失歌词</div>
-          <div class="sr-desc">仅当本地（内嵌、同目录 .lrc / .krc）没有歌词时，依次向 酷狗 → 网易云音乐 → LRCLIB 查询。只发送曲名、艺人、专辑、时长；不发送音频文件、账号、Cookie 或设备标识。结果只保存在本机缓存，不改源文件。<br/>酷狗与网易云音乐为非官方接口，可能随时失效或调整；适配层可单独停用。LRCLIB 为公开接口。</div>
+          <div class="sr-desc">仅当本地（内嵌、同目录 .lrc / .krc）没有歌词时，同时向 QQ 音乐、酷狗、网易云音乐、LRCLIB 查询并采用最先匹配到的结果。只发送曲名、艺人、专辑、时长；不发送音频文件、账号、Cookie 或设备标识。结果只保存在本机缓存，不改源文件。<br/>QQ 音乐、酷狗与网易云音乐为非官方接口，可能随时失效或调整；适配层可单独停用。LRCLIB 为公开接口。</div>
         </div>
         <div class="sr-side"><button class="switch ${online ? 'on' : ''}" data-action="toggle-online" role="switch" aria-checked="${online}" aria-label="在线查找歌词"></button></div>
       </div>
@@ -1034,7 +1034,7 @@ function viewSettings() {
         <div class="k">核心引擎</div><div class="v">${esc(S.info.engine || 'Rust · rodio/symphonia · SQLite')}</div>
         <div class="k">数据位置</div><div class="v">系统应用数据目录（可在系统设置中查看与备份）</div>
         <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）</div>
-        <div class="k">歌词在线来源</div><div class="v">LRCLIB（公开接口）；酷狗、网易云音乐（非官方可移除适配层）</div>
+        <div class="k">歌词在线来源</div><div class="v">LRCLIB（公开接口）；QQ 音乐、酷狗、网易云音乐（非官方可移除适配层）</div>
         <div class="k">歌手照片来源</div><div class="v">QQ 音乐（仅按歌手名搜索，非官方可移除适配层，可在设置中关闭）</div>
       </div>
     </div>
@@ -1104,7 +1104,7 @@ function lyricsPanelHTML(track) {
       <button class="icon-btn" data-action="paste-lyrics" title="粘贴歌词">${icon('clipboard', 17)}</button>
     </div>`;
   if (loading && !hasLines) {
-    return `<div class="lyrics-panel">${head}<div class="lyrics-empty"><span class="spinner"></span><h3>正在找歌词…</h3><p>先查内嵌与同目录 .lrc / .krc，没有时再按 酷狗 → 网易云音乐 → LRCLIB 在线依次查找。</p></div></div>`;
+    return `<div class="lyrics-panel">${head}<div class="lyrics-empty"><span class="spinner"></span><h3>正在找歌词…</h3><p>先查内嵌与同目录 .lrc / .krc，没有时再同时向 QQ 音乐、酷狗、网易云音乐、LRCLIB 在线查找。</p></div></div>`;
   }
   if (!hasLines) {
     const msg = doc?.message || '可以手动找一次，或导入本地的 .lrc / .krc 文件、粘贴已有歌词。';
@@ -1895,7 +1895,7 @@ async function toggleOnlineLyricsFlow() {
   if (!currentlyOn) {
     const ok = await confirmDialog({
       title: '开启在线查找歌词？',
-      desc: '播放到本地（内嵌、同目录 .lrc / .krc）没有歌词的歌曲时，Amber 会在后台依次向 酷狗 → 网易云音乐 → LRCLIB 查询。只发送：曲名、艺人、专辑、时长；不发送音频文件、账号、Cookie 或设备标识。歌词只缓存在本机、不改源文件。酷狗与网易云音乐为非官方接口，可能随时失效，可随时在这里关闭。',
+      desc: '播放到本地（内嵌、同目录 .lrc / .krc）没有歌词的歌曲时，Amber 会在后台同时向 QQ 音乐、酷狗、网易云音乐、LRCLIB 查询并采用最先匹配到的结果。只发送：曲名、艺人、专辑、时长；不发送音频文件、账号、Cookie 或设备标识。歌词只缓存在本机、不改源文件。QQ 音乐、酷狗与网易云音乐为非官方接口，可能随时失效，可随时在这里关闭。',
       okText: '同意并开启',
     });
     if (!ok) return;
@@ -1989,7 +1989,7 @@ function showWelcome() {
           <input type="checkbox" id="welcomeOnline" checked />
           <div>
             <div class="wc-title">播放时自动在线查找缺失歌词</div>
-            <div class="wc-desc">只发送曲名、艺人、专辑、时长（不发送文件、账号或设备标识）。来源：酷狗 / 网易云音乐 / LRCLIB；酷狗与网易云为非官方接口。只写入本地缓存、不改源文件，可随时在设置中关闭。</div>
+            <div class="wc-desc">只发送曲名、艺人、专辑、时长（不发送文件、账号或设备标识）。来源：QQ 音乐 / 酷狗 / 网易云音乐 / LRCLIB；前三者为非官方接口。只写入本地缓存、不改源文件，可随时在设置中关闭。</div>
           </div>
         </label>
         <button class="welcome-later" data-action="welcome-skip">先不用，直接进入</button>

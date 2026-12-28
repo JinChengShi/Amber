@@ -1,10 +1,11 @@
 //! Lyrics: local sources (embedded / .lrc / .krc) and multi-source online lookup.
 //!
-//! Online sources are tried in order: Kugou → NetEase Cloud Music → LRCLIB.
-//! Only track metadata (title / artist / album / duration) is sent — never files, accounts or IDs.
+//! Online sources (Kugou, QQ Music, NetEase Cloud Music, LRCLIB) are queried in parallel and
+//! the first usable match wins. Only track metadata (title / artist / album / duration) is sent
+//! — never files, accounts or IDs.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
@@ -445,7 +446,7 @@ fn doc_from_text(track_id: i64, source: &str, text: &str) -> Option<LyricsDoc> {
     } else {
         plain_lines(text)
     };
-    if lines.is_empty() {
+    if lines.is_empty() || is_placeholder_lyric(&lines) {
         return None;
     }
     Some(LyricsDoc {
@@ -459,49 +460,210 @@ fn doc_from_text(track_id: i64, source: &str, text: &str) -> Option<LyricsDoc> {
     })
 }
 
-/// Picks the candidate whose duration is closest to the local track. Returns None if all are far off.
-fn best_candidate_index(durations_ms: &[i64], target_ms: i64) -> Option<usize> {
-    if durations_ms.is_empty() {
-        return None;
-    }
-    let best = durations_ms
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, d)| (*d - target_ms).abs())
-        .map(|(i, _)| i)?;
-    if target_ms > 0 {
-        let diff = (durations_ms[best] - target_ms).abs();
-        if diff > 8_000 {
-            return None;
+// ---- candidate matching
+
+/// Normalizes text for fuzzy comparison: lowercase letters / digits / CJK only.
+fn norm_text(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Removes bracketed qualifiers such as "(Live)", "（伴奏）" or "[Remastered]" from a title.
+fn base_title(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' | '（' | '[' | '【' | '{' => depth += 1,
+            ')' | '）' | ']' | '】' | '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
         }
     }
-    Some(best)
+    let trimmed = out.trim();
+    if depth > 0 || trimmed.is_empty() {
+        s.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn title_forms(s: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    for t in [norm_text(s), norm_text(&base_title(s))] {
+        if !t.is_empty() && !v.contains(&t) {
+            v.push(t);
+        }
+    }
+    v
+}
+
+/// 3 = exact (ignoring brackets/punctuation), 2 = one contains the other, 0 = unrelated.
+fn title_score(want: &str, cand: &str) -> i32 {
+    let w = title_forms(want);
+    let c = title_forms(cand);
+    if w.is_empty() || c.is_empty() {
+        return 0;
+    }
+    let mut best = 0;
+    for a in &w {
+        for b in &c {
+            if a == b {
+                return 3;
+            }
+            if a.contains(b.as_str()) || b.contains(a.as_str()) {
+                best = best.max(2);
+            }
+        }
+    }
+    best
+}
+
+fn artist_parts(s: &str) -> Vec<String> {
+    crate::credits::split_artists(s)
+        .iter()
+        .map(|p| norm_text(p))
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// 2 = one of the listed artists matches, 1 = partial/contained match, 0 = different artist.
+/// Returns 1 (neutral) when the track has no usable artist tag.
+fn artist_score(want: &str, cand: &str) -> i32 {
+    let want = want.trim();
+    if want.is_empty() || want == crate::db::UNKNOWN_ARTIST {
+        return 1;
+    }
+    let c = norm_text(cand);
+    if c.is_empty() {
+        return 0;
+    }
+    let wparts = artist_parts(want);
+    let cparts = artist_parts(cand);
+    if wparts.iter().any(|w| cparts.iter().any(|c| c == w)) {
+        return 2;
+    }
+    let w = norm_text(want);
+    if !w.is_empty() && (c.contains(&w) || w.contains(&c)) {
+        return 2;
+    }
+    if wparts
+        .iter()
+        .any(|w| cparts.iter().any(|c| c.contains(w.as_str()) || w.contains(c.as_str())))
+    {
+        return 1;
+    }
+    0
+}
+
+struct SearchCandidate {
+    title: String,
+    artist: String,
+    duration_ms: i64,
+    id: String,
+}
+
+/// Ranks search results for a track. Candidates must match the title and — when the local track
+/// has a known artist — the artist too (this filters out covers like "晴天 (原唱 周杰伦)" by an
+/// unrelated uploader). Close durations win; results far off in length are only used when
+/// nothing closer remains.
+fn rank_candidates(want_title: &str, want_artist: &str, target_ms: i64, cands: &[SearchCandidate]) -> Vec<usize> {
+    let mut scored: Vec<(i32, usize, i64)> = Vec::new();
+    for (i, c) in cands.iter().enumerate() {
+        let ts = title_score(want_title, &c.title);
+        if ts < 2 {
+            continue;
+        }
+        let ars = artist_score(want_artist, &c.artist);
+        if ars == 0 {
+            continue;
+        }
+        let diff = if target_ms > 0 && c.duration_ms > 0 {
+            (c.duration_ms - target_ms).abs()
+        } else {
+            0
+        };
+        let score = ts * 20 + ars * 12 - (diff / 1000).min(30) as i32;
+        scored.push((score, i, diff));
+    }
+    let mut strict: Vec<(i32, usize, i64)> = scored
+        .iter()
+        .copied()
+        .filter(|(_, _, diff)| target_ms <= 0 || *diff <= 10_000)
+        .collect();
+    if !strict.is_empty() {
+        strict.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+        return strict.into_iter().map(|(_, i, _)| i).collect();
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+    scored.into_iter().map(|(_, i, _)| i).collect()
+}
+
+/// Detects placeholder payloads such as "暂无歌词" or "此歌曲为没有填词的纯音乐，请您欣赏".
+fn is_placeholder_lyric(lines: &[LyricLine]) -> bool {
+    let compact: String = lines
+        .iter()
+        .flat_map(|l| l.text.chars())
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .collect::<String>()
+        .to_lowercase();
+    if compact.is_empty() {
+        return true;
+    }
+    if compact.contains("暂无歌词") || compact.contains("没有歌词") {
+        return true;
+    }
+    if compact.contains("纯音乐")
+        || compact.contains("没有填词")
+        || compact.contains("请您欣赏")
+        || compact.contains("instrumental")
+    {
+        return compact.chars().count() <= 40;
+    }
+    false
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 // ---- Kugou (unofficial, removable adapter)
 
-fn fetch_kugou(client: &reqwest::blocking::Client, title: &str, artist: &str, duration_ms: i64) -> Option<LyricsDoc> {
+fn fetch_kugou(client: &reqwest::blocking::Client, title: &str, artist: &str, _album: &str, duration_ms: i64) -> Option<LyricsDoc> {
     let keyword = format!("{artist} {title}").trim().to_string();
+    // The mobile CDN's TLS certificate is rejected on some networks (and breaks behind
+    // inspecting proxies), so this read-only search goes over plain HTTP.
     let search: Value = client
-        .get("https://mobilecdn.kugou.com/api/v3/search/song")
-        .query(&[("format", "json"), ("keyword", &keyword), ("page", "1"), ("pagesize", "6"), ("showtype", "1")])
+        .get("http://mobilecdn.kugou.com/api/v3/search/song")
+        .query(&[("format", "json"), ("keyword", &keyword), ("page", "1"), ("pagesize", "8"), ("showtype", "1")])
         .send()
         .ok()?
         .json()
         .ok()?;
     let infos = search.get("data")?.get("info")?.as_array()?;
-    if infos.is_empty() {
-        return None;
-    }
-    let mut durations: Vec<i64> = Vec::new();
-    for info in infos {
-        let d = info.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0;
-        durations.push(d as i64);
-    }
-    let idx = best_candidate_index(&durations, duration_ms).unwrap_or(0);
-    let info = infos.get(idx)?;
-    let hash = info.get("hash").and_then(|v| v.as_str())?;
-    let dur_s = if durations[idx] > 0 { durations[idx] / 1000 } else { duration_ms / 1000 };
+    let songs: Vec<SearchCandidate> = infos
+        .iter()
+        .filter_map(|it| {
+            Some(SearchCandidate {
+                title: it.get("songname").and_then(|v| v.as_str())?.to_string(),
+                artist: it.get("singername").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                duration_ms: (it.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0) as i64,
+                id: it.get("hash").and_then(|v| v.as_str())?.to_string(),
+            })
+        })
+        .collect();
+    let ranked_songs = rank_candidates(title, artist, duration_ms, &songs);
+    let &song_idx = ranked_songs.first()?;
+    let song = &songs[song_idx];
+    let dur_s = if song.duration_ms > 0 { song.duration_ms / 1000 } else { duration_ms / 1000 };
 
     let lyr_search: Value = client
         .get("https://lyrics.kugou.com/search")
@@ -511,104 +673,205 @@ fn fetch_kugou(client: &reqwest::blocking::Client, title: &str, artist: &str, du
             ("client", "pc".to_string()),
             ("keyword", keyword.clone()),
             ("duration", dur_s.to_string()),
-            ("hash", hash.to_string()),
+            ("hash", song.id.clone()),
         ])
         .send()
         .ok()?
         .json()
         .ok()?;
     let cands = lyr_search.get("candidates")?.as_array()?;
-    let cand = cands.first()?;
-    let id = cand.get("id")?.as_str()?;
-    let accesskey = cand.get("accesskey")?.as_str()?;
+    let lyric_cands: Vec<SearchCandidate> = cands
+        .iter()
+        .filter_map(|c| {
+            let id = c.get("id")?.as_str()?;
+            let accesskey = c.get("accesskey")?.as_str()?;
+            Some(SearchCandidate {
+                title: c.get("song").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                artist: c.get("singer").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                duration_ms: c.get("duration").and_then(|v| v.as_i64()).unwrap_or(0),
+                id: format!("{id}|{accesskey}"),
+            })
+        })
+        .collect();
+    let mut order = rank_candidates(title, artist, duration_ms, &lyric_cands);
+    if order.is_empty() {
+        order = (0..lyric_cands.len()).take(3).collect();
+    }
 
-    for fmt in ["krc", "lrc"] {
-        let resp = client
-            .get("https://lyrics.kugou.com/download")
-            .query(&[
-                ("ver", "1"),
-                ("client", "pc"),
-                ("id", id),
-                ("accesskey", accesskey),
-                ("fmt", fmt),
-                ("charset", "utf8"),
-            ])
-            .send()
-            .ok();
-        let Some(resp) = resp else { continue };
-        let Ok(json) = resp.json::<Value>() else { continue };
-        let Some(content) = json.get("content").and_then(|v| v.as_str()) else { continue };
-        if content.is_empty() {
-            continue;
-        }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(content.trim()) else { continue };
-        if bytes.starts_with(b"krc1") || fmt == "krc" {
-            let lines = decode_krc(&bytes).or_else(|_| decode_krc_base64(content));
-            if let Ok(lines) = lines {
-                if !lines.is_empty() {
-                    return Some(LyricsDoc {
-                        track_id: 0,
-                        source: "kugou".into(),
-                        kind: "synced".into(),
-                        lines,
-                        fetched_at: crate::db::now_ms(),
-                        message: None,
-                        online_attempted: true,
-                    });
+    for idx in order.into_iter().take(3) {
+        let Some((id, accesskey)) = lyric_cands[idx].id.split_once('|') else { continue };
+        for fmt in ["krc", "lrc"] {
+            let resp = client
+                .get("https://lyrics.kugou.com/download")
+                .query(&[
+                    ("ver", "1"),
+                    ("client", "pc"),
+                    ("id", id),
+                    ("accesskey", accesskey),
+                    ("fmt", fmt),
+                    ("charset", "utf8"),
+                ])
+                .send()
+                .ok();
+            let Some(resp) = resp else { continue };
+            let Ok(json) = resp.json::<Value>() else { continue };
+            let Some(content) = json.get("content").and_then(|v| v.as_str()) else { continue };
+            if content.is_empty() {
+                continue;
+            }
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(content.trim()) else { continue };
+            if bytes.starts_with(b"krc1") || fmt == "krc" {
+                let lines = decode_krc(&bytes).or_else(|_| decode_krc_base64(content));
+                if let Ok(lines) = lines {
+                    if !lines.is_empty() && !is_placeholder_lyric(&lines) {
+                        return Some(LyricsDoc {
+                            track_id: 0,
+                            source: "kugou".into(),
+                            kind: "synced".into(),
+                            lines,
+                            fetched_at: crate::db::now_ms(),
+                            message: None,
+                            online_attempted: true,
+                        });
+                    }
                 }
             }
+            let text = decode_text(&bytes);
+            if let Some(mut doc) = doc_from_text(0, "kugou", &text) {
+                doc.online_attempted = true;
+                return Some(doc);
+            }
         }
-        let text = decode_text(&bytes);
-        if let Some(mut doc) = doc_from_text(0, "kugou", &text) {
-            doc.online_attempted = true;
-            return Some(doc);
+    }
+    None
+}
+
+// ---- QQ Music (unofficial, removable adapter)
+
+fn fetch_qq(client: &reqwest::blocking::Client, title: &str, artist: &str, _album: &str, duration_ms: i64) -> Option<LyricsDoc> {
+    let keyword = format!("{artist} {title}").trim().to_string();
+    let search: Value = client
+        .get("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg")
+        .header("Referer", "https://y.qq.com/")
+        .query(&[
+            ("key", keyword.as_str()),
+            ("format", "json"),
+            ("inCharset", "utf8"),
+            ("outCharset", "utf-8"),
+            ("uin", "0"),
+            ("platform", "yqq"),
+            ("hostUin", "0"),
+            ("needNewCode", "0"),
+        ])
+        .send()
+        .ok()?
+        .json()
+        .ok()?;
+    if search.get("code").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
+        return None;
+    }
+    let items = search.pointer("/data/song/itemlist").and_then(|v| v.as_array())?;
+    let cands: Vec<SearchCandidate> = items
+        .iter()
+        .filter_map(|it| {
+            Some(SearchCandidate {
+                title: it.get("name").and_then(|v| v.as_str())?.to_string(),
+                artist: it.get("singer").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                duration_ms: 0,
+                id: it.get("mid").and_then(|v| v.as_str())?.to_string(),
+            })
+        })
+        .collect();
+    for idx in rank_candidates(title, artist, duration_ms, &cands).into_iter().take(3) {
+        let mid = &cands[idx].id;
+        let json: Value = match client
+            .get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+            .header("Referer", "https://y.qq.com/")
+            .query(&[("songmid", mid.as_str()), ("format", "json"), ("nobase64", "1"), ("g_tk", "5381")])
+            .send()
+            .ok()
+            .and_then(|r| r.json::<Value>().ok())
+        {
+            Some(v) => v,
+            None => continue,
+        };
+        if json.get("retcode").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
+            continue;
         }
+        let raw = json.get("lyric").and_then(|v| v.as_str()).unwrap_or("");
+        let text = decode_entities(raw);
+        let Some(mut doc) = doc_from_text(0, "qq", &text) else { continue };
+        if let Some(trans) = json.get("trans").and_then(|v| v.as_str()) {
+            let t = decode_entities(trans);
+            if !t.trim().is_empty() {
+                let tr = parse_lrc(&t);
+                merge_translation(&mut doc.lines, &tr);
+            }
+        }
+        return Some(doc);
     }
     None
 }
 
 // ---- NetEase Cloud Music (unofficial, removable adapter)
 
-fn fetch_netease(client: &reqwest::blocking::Client, title: &str, artist: &str, duration_ms: i64) -> Option<LyricsDoc> {
+fn fetch_netease(client: &reqwest::blocking::Client, title: &str, artist: &str, _album: &str, duration_ms: i64) -> Option<LyricsDoc> {
     let keyword = format!("{artist} {title}").trim().to_string();
     let search: Value = client
         .get("https://music.163.com/api/search/get/web")
         .header("Referer", "https://music.163.com/")
         .header("Cookie", "appver=2.0.2")
-        .query(&[("s", keyword.as_str()), ("type", "1"), ("offset", "0"), ("total", "true"), ("limit", "6")])
+        .query(&[("s", keyword.as_str()), ("type", "1"), ("offset", "0"), ("total", "true"), ("limit", "12")])
         .send()
         .ok()?
         .json()
         .ok()?;
-    let songs = search.get("result")?.get("songs")?.as_array()?;
-    if songs.is_empty() {
+    if search.get("code").and_then(|v| v.as_i64()).unwrap_or(0) != 200 {
         return None;
     }
-    let durations: Vec<i64> = songs
+    let songs = search.get("result")?.get("songs")?.as_array()?;
+    let cands: Vec<SearchCandidate> = songs
         .iter()
-        .map(|s| s.get("duration").and_then(|v| v.as_i64()).unwrap_or(0))
+        .filter_map(|s| {
+            let artists: Vec<&str> = s
+                .get("artists")?
+                .as_array()?
+                .iter()
+                .filter_map(|a| a.get("name").and_then(|v| v.as_str()))
+                .collect();
+            Some(SearchCandidate {
+                title: s.get("name")?.as_str()?.to_string(),
+                artist: artists.join(" / "),
+                duration_ms: s.get("duration").and_then(|v| v.as_i64()).unwrap_or(0),
+                id: s.get("id")?.as_i64()?.to_string(),
+            })
+        })
         .collect();
-    let idx = best_candidate_index(&durations, duration_ms).unwrap_or(0);
-    let id = songs.get(idx)?.get("id")?.as_i64()?;
-
-    let lyric: Value = client
-        .get("https://music.163.com/api/song/lyric")
-        .header("Referer", "https://music.163.com/")
-        .header("Cookie", "appver=2.0.2")
-        .query(&[("id", id.to_string()), ("lv", "-1".into()), ("kv", "-1".into()), ("tv", "-1".into())])
-        .send()
-        .ok()?
-        .json()
-        .ok()?;
-    let lrc = lyric.get("lrc")?.get("lyric")?.as_str()?;
-    let mut doc = doc_from_text(0, "netease", lrc)?;
-    if let Some(tlyric) = lyric.get("tlyric").and_then(|t| t.get("lyric")).and_then(|v| v.as_str()) {
-        if !tlyric.trim().is_empty() {
-            let trans = parse_lrc(tlyric);
-            merge_translation(&mut doc.lines, &trans);
+    for idx in rank_candidates(title, artist, duration_ms, &cands).into_iter().take(4) {
+        let id = &cands[idx].id;
+        let lyric: Value = match client
+            .get("https://music.163.com/api/song/lyric")
+            .header("Referer", "https://music.163.com/")
+            .header("Cookie", "appver=2.0.2")
+            .query(&[("id", id.as_str()), ("lv", "-1"), ("kv", "-1"), ("tv", "-1")])
+            .send()
+            .ok()
+            .and_then(|r| r.json::<Value>().ok())
+        {
+            Some(v) => v,
+            None => continue,
+        };
+        let Some(lrc) = lyric.get("lrc").and_then(|l| l.get("lyric")).and_then(|v| v.as_str()) else { continue };
+        let Some(mut doc) = doc_from_text(0, "netease", lrc) else { continue };
+        if let Some(tlyric) = lyric.get("tlyric").and_then(|t| t.get("lyric")).and_then(|v| v.as_str()) {
+            if !tlyric.trim().is_empty() {
+                let trans = parse_lrc(tlyric);
+                merge_translation(&mut doc.lines, &trans);
+            }
         }
+        return Some(doc);
     }
-    Some(doc)
+    None
 }
 
 // ---- LRCLIB (public API)
@@ -631,7 +894,7 @@ fn fetch_lrclib(client: &reqwest::blocking::Client, title: &str, artist: &str, a
     {
         if resp.status().is_success() {
             if let Ok(json) = resp.json::<Value>() {
-                if let Some(doc) = lrclib_doc(&json, title, duration_ms) {
+                if let Some(doc) = lrclib_doc(&json, title, artist) {
                     return Some(doc);
                 }
             }
@@ -650,8 +913,15 @@ fn fetch_lrclib(client: &reqwest::blocking::Client, title: &str, artist: &str, a
     }
     let arr = resp.json::<Value>().ok()?;
     let items = arr.as_array()?;
-    let mut best: Option<(i64, &Value)> = None;
+    let mut best: Option<(i32, &Value)> = None;
     for item in items {
+        let c_title = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+        let c_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+        let ts = title_score(title, c_title);
+        let ars = artist_score(artist, c_artist);
+        if ts < 2 || ars == 0 {
+            continue;
+        }
         let dur = (item.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0) as i64;
         let has_text = item.get("syncedLyrics").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false)
             || item.get("plainLyrics").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
@@ -659,18 +929,24 @@ fn fetch_lrclib(client: &reqwest::blocking::Client, title: &str, artist: &str, a
             continue;
         }
         let diff = if duration_ms > 0 && dur > 0 { (dur - duration_ms).abs() } else { 0 };
-        if diff > 5_000 {
+        if duration_ms > 0 && dur > 0 && diff > 10_000 {
             continue;
         }
-        if best.map(|(d, _)| diff < d).unwrap_or(true) {
-            best = Some((diff, item));
+        let score = ts * 20 + ars * 12 - (diff / 1000).min(30) as i32;
+        if best.map(|(s, _)| score > s).unwrap_or(true) {
+            best = Some((score, item));
         }
     }
     let (_, item) = best?;
-    lrclib_doc(item, title, duration_ms)
+    lrclib_doc(item, title, artist)
 }
 
-fn lrclib_doc(item: &Value, _title: &str, _duration_ms: i64) -> Option<LyricsDoc> {
+fn lrclib_doc(item: &Value, title: &str, artist: &str) -> Option<LyricsDoc> {
+    let c_title = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+    let c_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+    if title_score(title, c_title) < 2 || artist_score(artist, c_artist) == 0 {
+        return None;
+    }
     let synced = item.get("syncedLyrics").and_then(|v| v.as_str()).unwrap_or("").trim();
     let plain = item.get("plainLyrics").and_then(|v| v.as_str()).unwrap_or("").trim();
     if !synced.is_empty() {
@@ -682,50 +958,88 @@ fn lrclib_doc(item: &Value, _title: &str, _duration_ms: i64) -> Option<LyricsDoc
     None
 }
 
-/// Fetches lyrics online in source order (Kugou → NetEase → LRCLIB). Never fails hard; returns None
-/// when no source produced usable lyrics or the overall time budget (`ONLINE_BUDGET`) ran out.
+type SourceFn = fn(&reqwest::blocking::Client, &str, &str, &str, i64) -> Option<LyricsDoc>;
+
+/// Queries all online sources in parallel and returns the first usable match (preferring synced
+/// lyrics for a short grace period). Never fails hard; returns None when no source produced
+/// usable lyrics or the overall time budget (`ONLINE_BUDGET`) ran out.
 pub fn fetch_online_lyrics(title: &str, artist: &str, album: &str, duration_ms: i64) -> Option<LyricsDoc> {
     let title = title.trim().to_string();
-    let artist = artist.trim().to_string();
+    let artist = if artist.trim() == crate::db::UNKNOWN_ARTIST {
+        String::new()
+    } else {
+        artist.trim().to_string()
+    };
     let album = album.to_string();
     if title.is_empty() {
         return None;
     }
-    // Every HTTP call is blocking and bounded by its own timeout; run the whole sequence on a
-    // worker thread so the caller can stop waiting once the overall budget is exhausted.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new()
-        .name("amber-lyrics".into())
-        .spawn(move || {
-            let _ = tx.send(fetch_online_sequential(&title, &artist, &album, duration_ms));
-        });
-    rx.recv_timeout(ONLINE_BUDGET).ok().flatten()
-}
-
-fn fetch_online_sequential(title: &str, artist: &str, album: &str, duration_ms: i64) -> Option<LyricsDoc> {
-    let artist = if artist.trim() == crate::db::UNKNOWN_ARTIST { "" } else { artist.trim() };
-    let Ok(c) = client() else { return None };
-    let sources: [(&str, fn(&reqwest::blocking::Client, &str, &str, i64) -> Option<LyricsDoc>); 2] = [
+    let sources: [(&str, SourceFn); 4] = [
+        ("qq", fetch_qq),
         ("kugou", fetch_kugou),
         ("netease", fetch_netease),
+        ("lrclib", fetch_lrclib),
     ];
-    for (_, f) in sources {
-        if let Some(doc) = f(&c, title, artist, duration_ms) {
-            if !doc.lines.is_empty() {
-                return Some(doc);
+    let (tx, rx) = std::sync::mpsc::channel::<Option<LyricsDoc>>();
+    for (name, f) in sources {
+        let tx = tx.clone();
+        let (t, a, al) = (title.clone(), artist.clone(), album.clone());
+        let _ = std::thread::Builder::new()
+            .name(format!("amber-lyrics-{name}"))
+            .spawn(move || {
+                let result = match client() {
+                    Ok(c) => f(&c, &t, &a, &al, duration_ms),
+                    Err(_) => None,
+                };
+                let _ = tx.send(result);
+            });
+    }
+    drop(tx);
+    let deadline = Instant::now() + ONLINE_BUDGET;
+    let mut plain_fallback: Option<LyricsDoc> = None;
+    let mut plain_deadline: Option<Instant> = None;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let wait_until = plain_deadline.map(|d| d.min(deadline)).unwrap_or(deadline);
+        let remaining = wait_until.saturating_duration_since(now);
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(Some(doc)) if !doc.lines.is_empty() => {
+                let synced = doc.kind == "synced" && doc.lines.iter().any(|l| l.time_ms > 0);
+                if synced {
+                    return Some(doc);
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(doc);
+                    plain_deadline = Some(Instant::now() + Duration::from_millis(1500));
+                }
             }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if plain_fallback.is_some() {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    fetch_lrclib(&c, title, artist, album, duration_ms)
+    plain_fallback
 }
 
 /// Debug helper: returns which online source answered first, for the given track metadata.
 pub fn probe_online_sources(title: &str, artist: &str, duration_ms: i64) -> Vec<(String, bool, usize)> {
     let mut out = Vec::new();
     let Ok(c) = client() else { return out };
-    let r = fetch_kugou(&c, title, artist, duration_ms);
+    let r = fetch_qq(&c, title, artist, "", duration_ms);
+    out.push(("qq".into(), r.is_some(), r.map(|d| d.lines.len()).unwrap_or(0)));
+    let r = fetch_kugou(&c, title, artist, "", duration_ms);
     out.push(("kugou".into(), r.is_some(), r.map(|d| d.lines.len()).unwrap_or(0)));
-    let r = fetch_netease(&c, title, artist, duration_ms);
+    let r = fetch_netease(&c, title, artist, "", duration_ms);
     out.push(("netease".into(), r.is_some(), r.map(|d| d.lines.len()).unwrap_or(0)));
     let r = fetch_lrclib(&c, title, artist, "", duration_ms);
     out.push(("lrclib".into(), r.is_some(), r.map(|d| d.lines.len()).unwrap_or(0)));
@@ -780,5 +1094,72 @@ mod tests {
         assert_eq!(lines[0].text, "你好世界");
         assert_eq!(lines[0].time_ms, 1000);
         assert_eq!(lines[1].time_ms, 5000);
+    }
+
+    fn cand(title: &str, artist: &str, duration_ms: i64, id: &str) -> SearchCandidate {
+        SearchCandidate {
+            title: title.into(),
+            artist: artist.into(),
+            duration_ms,
+            id: id.into(),
+        }
+    }
+
+    #[test]
+    fn rejects_cover_uploads_and_keeps_original() {
+        let cands = vec![
+            cand("晴天 (原唱 周杰伦)", "RyaVocal", 270_738, "cover"),
+            cand("晴天", "周杰伦", 267_946, "original"),
+            cand("晴天 (Live)", "周杰伦", 249_000, "live"),
+        ];
+        let ranked = rank_candidates("晴天", "周杰伦", 269_000, &cands);
+        assert_eq!(ranked[0], 1);
+        assert!(!ranked.contains(&0), "cover by another uploader must be rejected");
+    }
+
+    #[test]
+    fn prefers_closest_duration_among_matching_versions() {
+        let cands = vec![
+            cand("十年", "陈奕迅", 306_000, "live"),
+            cand("十年", "陈奕迅", 205_423, "album"),
+            cand("十年 (Live)", "韩红 / 陈奕迅", 206_500, "live2"),
+        ];
+        let ranked = rank_candidates("十年", "陈奕迅", 205_000, &cands);
+        assert_eq!(ranked, vec![1, 2]);
+        // a collaboration credit still counts as the same artist
+        assert_eq!(artist_score("陈奕迅", "韩红 / 陈奕迅"), 2);
+    }
+
+    #[test]
+    fn handles_unknown_artist_and_name_variants() {
+        let cands = vec![
+            cand("晴天", "周杰伦", 269_000, "jay"),
+            cand("晴天", "路人", 269_000, "other"),
+        ];
+        // unknown artist: title match is enough, order of equally-scored results is preserved
+        let ranked = rank_candidates("晴天", crate::db::UNKNOWN_ARTIST, 269_000, &cands);
+        assert_eq!(ranked, vec![0, 1]);
+        // stage-name variants and bracketed suffixes still count as the same artist
+        assert!(artist_score("G.E.M.邓紫棋", "邓紫棋") >= 1);
+        assert_eq!(artist_score("周杰伦", "周杰伦 (Jay Chou)"), 2);
+        assert_eq!(artist_score("周杰伦", "RyaVocal"), 0);
+    }
+
+    #[test]
+    fn rejects_placeholder_lyrics() {
+        assert!(doc_from_text(0, "netease", "[00:00.00]暂无歌词").is_none());
+        assert!(doc_from_text(0, "netease", "此歌曲为没有填词的纯音乐，请您欣赏").is_none());
+        assert!(doc_from_text(0, "netease", "   ").is_none());
+        let doc = doc_from_text(0, "qq", "[00:01.00]故事的小黄花\n[00:05.00]从出生那年就飘着").unwrap();
+        assert_eq!(doc.kind, "synced");
+        assert_eq!(doc.lines.len(), 2);
+    }
+
+    #[test]
+    fn decodes_qq_html_entities() {
+        assert_eq!(
+            decode_entities("It&apos;s &amp; &quot;ok&quot; &lt;3"),
+            "It's & \"ok\" <3"
+        );
     }
 }

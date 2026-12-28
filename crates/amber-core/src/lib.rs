@@ -108,7 +108,7 @@ impl Amber {
         Ok(doc)
     }
 
-    /// Resolves an artist photo: cached mapping → (if enabled) online lookup via NetEase.
+    /// Resolves an artist photo: cached mapping → (if enabled) online lookup via QQ Music.
     /// Placeholder names such as "未知艺人" / "群星" are skipped. Failed lookups are cached
     /// negatively for 30 days so we do not re-query the network on every page visit.
     /// The DB lock is never held across network calls.
