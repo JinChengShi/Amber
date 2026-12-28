@@ -68,6 +68,7 @@ const S = {
   lyricsLoading: new Set(),
   activeLyricIndex: -1,
   dragPosMs: null,
+  modeMenuOpen: false,
   scan: null,
   pro: false,
   lastVolume: 0.8,
@@ -88,7 +89,19 @@ const SOURCE_LABELS = {
   none: '无歌词',
 };
 
-const REPEAT_LABEL = { off: '顺序播放', all: '列表循环', one: '单曲循环' };
+const PLAY_MODES = [
+  { id: 'order', label: '顺序播放', icon: 'order', desc: '按列表顺序播放，播完停止' },
+  { id: 'repeat_all', label: '列表循环', icon: 'repeat', desc: '播完最后一首后回到第一首' },
+  { id: 'repeat_one', label: '单曲循环', icon: 'repeat', desc: '不断重复当前这一首' },
+  { id: 'shuffle', label: '随机播放', icon: 'shuffle', desc: '随机打乱顺序播放' },
+];
+
+function currentPlayMode(p) {
+  if (p?.shuffle) return 'shuffle';
+  if (p?.repeat === 'one') return 'repeat_one';
+  if (p?.repeat === 'all') return 'repeat_all';
+  return 'order';
+}
 
 let pollingBusy = false;
 let queueOpen = false;
@@ -1285,7 +1298,17 @@ function renderPlaybar() {
   }
   const liked = S.liked.has(t.id);
   const playing = p.status === 'playing';
-  const repeatTitle = `循环：${REPEAT_LABEL[p.repeat] || '顺序播放'}`;
+  const mode = currentPlayMode(p);
+  const modeInfo = PLAY_MODES.find((m) => m.id === mode) || PLAY_MODES[0];
+  const modeMenu = S.modeMenuOpen
+    ? `<div class="mode-menu" role="menu" aria-label="播放模式">${PLAY_MODES.map(
+        (m) => `<button class="mm-item ${m.id === mode ? 'active' : ''}" data-action="set-mode" data-mode="${m.id}" role="menuitemradio" aria-checked="${m.id === mode}">
+          <span class="mm-ic">${icon(m.icon, 16)}${m.id === 'repeat_one' ? '<span class="rep-one">1</span>' : ''}</span>
+          <span class="mm-texts"><span class="mm-label">${m.label}</span><span class="mm-desc">${m.desc}</span></span>
+          ${m.id === mode ? `<span class="mm-check">${icon('check', 15)}</span>` : ''}
+        </button>`
+      ).join('')}</div>`
+    : '';
   pb.innerHTML = `<div class="pb-track">
       ${coverHTML(t.coverKey, t.album || t.title, 'sm')}
       <div class="pb-info" data-action="open-listen" title="打开聆听页">
@@ -1296,11 +1319,13 @@ function renderPlaybar() {
     </div>
     <div class="pb-center">
       <div class="pb-controls">
-        <button class="icon-btn ctrl ${p.shuffle ? 'active' : ''}" data-action="toggle-shuffle" title="随机播放">${icon('shuffle', 18)}</button>
         <button class="icon-btn ctrl" data-action="prev" title="上一首">${icon('prev', 20)}</button>
         <button class="pb-play" data-action="toggle" title="播放 / 暂停 (空格)">${icon(playing ? 'pause' : 'play', 20)}</button>
         <button class="icon-btn ctrl" data-action="next" title="下一首">${icon('next', 20)}</button>
-        <button class="icon-btn ctrl ${p.repeat !== 'off' ? 'active' : ''}" data-action="cycle-repeat" title="${repeatTitle}">${icon('repeat', 18)}${p.repeat === 'one' ? '<span class="rep-one">1</span>' : ''}</button>
+        <span class="mode-wrap">
+          <button class="icon-btn ctrl mode-btn ${mode !== 'order' ? 'active' : ''} ${S.modeMenuOpen ? 'open' : ''}" data-action="open-mode-menu" title="播放模式：${modeInfo.label}" aria-haspopup="menu" aria-expanded="${S.modeMenuOpen}">${icon(modeInfo.icon, 18)}${mode === 'repeat_one' ? '<span class="rep-one">1</span>' : ''}</button>
+          ${modeMenu}
+        </span>
       </div>
       <div class="pb-progress">
         <span class="time cur">${fmtTime(p.positionMs)}</span>
@@ -2068,6 +2093,10 @@ function bindGlobalEvents() {
   window.addEventListener('popstate', onPopState);
 
   document.addEventListener('click', (e) => {
+    if (S.modeMenuOpen && !e.target.closest('.mode-wrap')) {
+      S.modeMenuOpen = false;
+      renderPlaybar();
+    }
     const el = e.target.closest('[data-action]');
     if (!el) return;
     const action = el.dataset.action;
@@ -2127,6 +2156,11 @@ function bindGlobalEvents() {
     const t = e.target;
     const editing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     if (e.key === 'Escape') {
+      if (S.modeMenuOpen) {
+        S.modeMenuOpen = false;
+        renderPlaybar();
+        return;
+      }
       if ($('searchOverlay')) {
         closeSearch();
         return;
@@ -2247,14 +2281,22 @@ async function handleAction(action, el, e) {
         await api.prev();
         await refreshPlayer();
         break;
-      case 'toggle-shuffle':
-        await api.toggleShuffle();
-        await refreshPlayer();
+      case 'open-mode-menu':
+        S.modeMenuOpen = !S.modeMenuOpen;
+        renderPlaybar();
         break;
-      case 'cycle-repeat':
-        await api.cycleRepeat();
-        await refreshPlayer();
+      case 'set-mode': {
+        const mode = d.mode;
+        S.modeMenuOpen = false;
+        renderPlaybar();
+        try {
+          await api.setMode(mode);
+          await refreshPlayer();
+        } catch (err) {
+          toast(err.message, 'err');
+        }
         break;
+      }
       case 'toggle-mute': {
         const v = (S.player.volume ?? 0.8) > 0 ? 0 : S.lastVolume || 0.8;
         await api.setVolume(v);

@@ -26,6 +26,7 @@ pub enum PlayerCommand {
     SetVolume(f32),
     CycleRepeat,
     ToggleShuffle,
+    SetMode { repeat: RepeatMode, shuffle: bool },
     PlayIndex(usize),
     Stop,
     Shutdown,
@@ -125,6 +126,10 @@ impl AudioEngine {
     }
     pub fn toggle_shuffle(&self) {
         self.send(PlayerCommand::ToggleShuffle);
+    }
+    /// Sets the playback mode as one atomic change (used by the mode menu in the UI).
+    pub fn set_mode(&self, repeat: RepeatMode, shuffle: bool) {
+        self.send(PlayerCommand::SetMode { repeat, shuffle });
     }
     pub fn play_index(&self, index: usize) {
         self.send(PlayerCommand::PlayIndex(index));
@@ -590,6 +595,25 @@ impl Inner {
                 } else {
                     self.order = (0..self.queue.len()).collect();
                     self.pos = self.index;
+                }
+                self.publish(snapshot, queue_snap);
+                events(EngineEvent::StateChanged);
+            }
+            PlayerCommand::SetMode { repeat, shuffle } => {
+                let shuffle_changed = self.shuffle != shuffle;
+                self.repeat = repeat;
+                self.shuffle = shuffle;
+                if shuffle_changed {
+                    if self.queue.is_empty() {
+                        self.order.clear();
+                        self.pos = 0;
+                    } else if self.shuffle {
+                        self.order = self.shuffled_order(self.queue.len(), Some(self.index));
+                        self.pos = 0;
+                    } else {
+                        self.order = (0..self.queue.len()).collect();
+                        self.pos = self.index;
+                    }
                 }
                 self.publish(snapshot, queue_snap);
                 events(EngineEvent::StateChanged);

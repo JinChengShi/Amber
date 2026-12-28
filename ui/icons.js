@@ -5,6 +5,7 @@ const P = {
   pause: '<rect x="6.5" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.9" y="5" width="3.6" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
   prev: '<path d="M6 5v14" stroke-width="2"/><path d="M19.5 5.8v12.4a.6.6 0 0 1-.94.5L9.4 12.5a.6.6 0 0 1 0-1l9.16-6.2a.6.6 0 0 1 .94.5z" fill="currentColor" stroke="none"/>',
   next: '<path d="M18 5v14" stroke-width="2"/><path d="M4.5 5.8v12.4a.6.6 0 0 0 .94.5l9.16-6.2a.6.6 0 0 0 0-1L5.44 5.3a.6.6 0 0 0-.94.5z" fill="currentColor" stroke="none"/>',
+  order: '<path d="M4 6h12"/><path d="M4 12h12"/><path d="M4 18h7"/><path d="M14.5 15.5 18 19l-3.5 3.5"/>',
   shuffle: '<path d="M17 3.5h4v4"/><path d="M4 20 20.5 3.5"/><path d="M20.5 16.5v4h-4"/><path d="M14.8 14.8l5.7 5.7"/><path d="M4 4l4.8 4.8"/>',
   repeat: '<path d="M17 2.5l3.5 3.5L17 9.5"/><path d="M3.5 11.5V11a4 4 0 0 1 4-4h13"/><path d="M7 21.5 3.5 18 7 14.5"/><path d="M20.5 12.5V13a4 4 0 0 1-4 4h-13"/>',
   heart: '<path d="M12 20.3s-7.3-4.5-9.1-9C1.6 8 3.7 4.7 7 4.7c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.3 0 5.4 3.3 4.1 6.6-1.8 4.5-9.1 9-9.1 9z"/>',

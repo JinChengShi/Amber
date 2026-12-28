@@ -373,6 +373,19 @@ fn player_cycle_repeat(state: State<'_, AppState>) {
 fn player_toggle_shuffle(state: State<'_, AppState>) {
     state.amber.engine.toggle_shuffle();
 }
+/// mode: "order" | "repeat_all" | "repeat_one" | "shuffle".
+/// Shuffle keeps repeating so a shuffled queue never stops until the user picks another mode.
+#[tauri::command]
+fn player_set_mode(state: State<'_, AppState>, mode: String) {
+    let (repeat, shuffle) = match mode.as_str() {
+        "order" => (RepeatMode::Off, false),
+        "repeat_all" => (RepeatMode::All, false),
+        "repeat_one" => (RepeatMode::One, false),
+        "shuffle" => (RepeatMode::All, true),
+        _ => return,
+    };
+    state.amber.engine.set_mode(repeat, shuffle);
+}
 #[tauri::command]
 fn player_play_index(state: State<'_, AppState>, index: usize) {
     state.amber.engine.play_index(index);
@@ -561,6 +574,7 @@ pub fn run() {
             player_set_volume,
             player_cycle_repeat,
             player_toggle_shuffle,
+            player_set_mode,
             player_play_index,
             player_stop,
             player_state,
