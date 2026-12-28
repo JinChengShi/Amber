@@ -2464,6 +2464,14 @@ tr.playing .t-idx-eq {
   font-size: 13px;
   font-weight: 500;
 }
+.scan-hud .sh-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
 .scan-hud .sh-top .spinner {
   width: 14px;
   height: 14px;

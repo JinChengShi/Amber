@@ -1648,10 +1648,15 @@ function onScanProgress(p) {
   }
 }
 
+// 只就地更新数值与文本，不重建节点：重建会让进场动画和 spinner 动画重播，看起来一闪一闪。
+function setHudText(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
 function renderScanHud() {
-  const old = $('scanHud');
+  let el = $('scanHud');
   if (!S.scan) {
-    old?.remove();
+    el?.remove();
     return;
   }
   const p = S.scan;
@@ -1663,14 +1668,34 @@ function renderScanHud() {
   const fileName = p.current ? String(p.current).split(/[\\/]/).pop() : '';
   const showMessage = !!p.message && (done || err);
   const showFile = !showMessage && !done && fileName;
-  const html = `<div class="scan-hud ${empty ? 'warn' : err ? 'error' : ''}" id="scanHud" role="status">
-      <div class="sh-top">${done && !empty ? icon('check', 16) : err ? icon('info', 16) : '<span class="spinner"></span>'}<span>${title}</span><span style="flex:1"></span>${err ? `<button class="icon-btn" data-action="close-scan-hud" style="width:24px;height:24px" title="关闭">${icon('x', 14)}</button>` : ''}</div>
-      ${showMessage ? `<div class="sh-file wrap">${esc(p.message)}</div>` : showFile ? `<div class="sh-file">${esc(fileName)}</div>` : ''}
-      <div class="sh-bar"><div class="sh-fill" style="width:${pct}%"></div></div>
-      <div class="sh-stats"><span>${p.processed} / ${p.totalFound} 个文件</span><span>新增 ${p.added} · 更新 ${p.updated} · 跳过 ${p.skipped}</span></div>
-    </div>`;
-  if (old) old.outerHTML = html;
-  else $('layer').insertAdjacentHTML('beforeend', html);
+  const state = empty ? 'warn' : err ? 'error' : '';
+
+  if (!el) {
+    $('layer').insertAdjacentHTML('beforeend', `<div class="scan-hud" id="scanHud" role="status">
+      <div class="sh-top"><span class="sh-ic"></span><span class="sh-title"></span><span style="flex:1"></span><button class="icon-btn sh-close" data-action="close-scan-hud" style="width:24px;height:24px" title="关闭">${icon('x', 14)}</button></div>
+      <div class="sh-file"></div>
+      <div class="sh-bar"><div class="sh-fill"></div></div>
+      <div class="sh-stats"><span class="sh-left"></span><span class="sh-right"></span></div>
+    </div>`);
+    el = $('scanHud');
+  }
+  el.className = `scan-hud${state ? ' ' + state : ''}`;
+  const ic = el.querySelector('.sh-ic');
+  const icKey = done && !empty ? 'check' : err ? 'info' : 'spin';
+  if (ic.dataset.k !== icKey) {
+    ic.dataset.k = icKey;
+    ic.innerHTML = icKey === 'spin' ? '<span class="spinner"></span>' : icon(icKey, 16);
+  }
+  setHudText(el.querySelector('.sh-title'), title);
+  el.querySelector('.sh-close').style.display = err ? '' : 'none';
+  const fileEl = el.querySelector('.sh-file');
+  const fileText = showMessage ? p.message : showFile ? fileName : '';
+  setHudText(fileEl, fileText);
+  fileEl.classList.toggle('wrap', showMessage);
+  fileEl.style.display = fileText ? '' : 'none';
+  el.querySelector('.sh-fill').style.width = `${pct}%`;
+  setHudText(el.querySelector('.sh-left'), `${p.processed} / ${p.totalFound} 个文件`);
+  setHudText(el.querySelector('.sh-right'), `新增 ${p.added} · 更新 ${p.updated} · 跳过 ${p.skipped}`);
 }
 
 async function toggleOnlineLyricsFlow() {
