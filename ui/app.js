@@ -64,6 +64,8 @@ const S = {
   },
   queue: { items: [], index: 0, order: [], shuffle: false },
   contexts: {},
+  // 列表多选：ids 仅当前表格，anchor 为 Shift 连选的起点行号
+  selection: { ctx: null, ids: new Set(), anchor: -1 },
   lyricsCache: new Map(),
   lyricsLoading: new Set(),
   activeLyricIndex: -1,
@@ -643,7 +645,7 @@ function trackTableHTML(tracks, opts = {}) {
       const idx = startIndex + i;
       const liked = S.liked.has(t.id);
       const cover = opts.showCover ? coverHTML(t.coverKey, t.album || t.title, 'xs') : '';
-      return `<tr data-action="play-row" data-ctx="${esc(ctx)}" data-index="${idx}" data-track-id="${t.id}"${playlistId != null ? ` data-pl="${playlistId}"` : ''} class="${t.missing ? 'missing-row' : ''}">
+      return `<tr data-ctx="${esc(ctx)}" data-index="${idx}" data-track-id="${t.id}"${playlistId != null ? ` data-pl="${playlistId}"` : ''} class="${t.missing ? 'missing-row' : ''}" aria-selected="false">
         <td class="col-idx"><span class="t-idx-num">${idx + 1}</span><span class="t-idx-eq">${eqHTML()}</span></td>
         <td class="col-title"><div class="t-title-cell">${cover}<div class="t-texts"><div class="t-title">${esc(t.title)}</div><div class="t-sub">${esc(t.artist)}</div></div></div></td>
         ${showAlbum ? `<td class="col-album">${esc(t.album)}</td>` : ''}
@@ -657,10 +659,18 @@ function trackTableHTML(tracks, opts = {}) {
       </tr>`;
     })
     .join('');
-  return `<table class="track-table ${showAlbum ? '' : 'compact'}">
-    <thead><tr><th class="col-idx">#</th><th>标题</th>${showAlbum ? '<th class="col-album">专辑</th>' : ''}<th class="col-dur num">时长</th><th class="col-act"></th></tr></thead>
+  return `<div class="track-list">
+    <div class="sel-bar" data-sel-bar hidden>
+      <span class="sel-info">已选 <b data-sel-count>0</b> 首</span>
+      <button class="btn soft sm" data-action="sel-play">${icon('play', 14)} 播放所选</button>
+      <button class="btn soft sm" data-action="sel-next">${icon('next', 14)} 下一首播放</button>
+      <button class="btn soft sm" data-action="sel-add">${icon('plus', 14)} 添加到歌单</button>
+      <button class="text-btn sel-clear" data-action="sel-clear">取消选择</button>
+    </div>
+    <table class="track-table ${showAlbum ? '' : 'compact'}">
+    <thead><tr><th class="col-idx"><button type="button" class="sel-all" data-action="sel-all" title="全选 / 取消全选" aria-label="全选或取消全选" aria-pressed="false"><span class="sel-all-ic">${icon('check', 11)}</span></button></th><th>标题</th>${showAlbum ? '<th class="col-album">专辑</th>' : ''}<th class="col-dur num">时长</th><th class="col-act"></th></tr></thead>
     <tbody>${rows}</tbody>
-  </table>`;
+  </table></div>`;
 }
 
 // ---------------------------------------------------------------------------- views
@@ -1253,6 +1263,7 @@ async function render() {
     html = errorHTML(e);
   }
   if (token !== S.renderToken) return;
+  S.selection = { ctx: null, ids: new Set(), anchor: -1 };
   const host = $('view');
   host.innerHTML = `<div class="page">${html}</div>`;
   host.scrollTop = 0;
@@ -1275,6 +1286,131 @@ function markPlayingRows(trackId) {
   document.querySelectorAll('tr[data-track-id]').forEach((tr) => {
     tr.classList.toggle('playing', trackId != null && Number(tr.dataset.trackId) === trackId);
   });
+}
+
+// ---------------------------------------------------------------------------- list selection
+
+function tableRows() {
+  const t = document.querySelector('#view .track-table');
+  return t ? [...t.querySelectorAll('tbody tr[data-track-id]')] : [];
+}
+
+function clearSelection() {
+  S.selection = { ctx: null, ids: new Set(), anchor: -1 };
+  syncSelectionUI();
+}
+
+function selectedTrackIds() {
+  const sel = S.selection;
+  if (!sel.ctx || !sel.ids.size) return [];
+  const list = S.contexts[sel.ctx];
+  if (Array.isArray(list)) return list.filter((id) => sel.ids.has(id));
+  return tableRows()
+    .filter((tr) => sel.ids.has(Number(tr.dataset.trackId)))
+    .map((tr) => Number(tr.dataset.trackId));
+}
+
+function syncSelectionUI() {
+  const rows = tableRows();
+  const ctx = rows[0]?.dataset.ctx || '';
+  const ctxIds = S.contexts[ctx] || [];
+  const ids = S.selection.ids;
+  rows.forEach((tr) => {
+    const on = ids.has(Number(tr.dataset.trackId));
+    tr.classList.toggle('selected', on);
+    tr.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const count = ids.size;
+  const total = Math.max(ctxIds.length, rows.length);
+  const allBtn = document.querySelector('#view .sel-all');
+  if (allBtn) {
+    allBtn.classList.toggle('checked', total > 0 && count >= total);
+    allBtn.classList.toggle('partial', count > 0 && count < total);
+    allBtn.setAttribute('aria-pressed', total > 0 && count >= total ? 'true' : 'false');
+  }
+  const bar = document.querySelector('#view .sel-bar');
+  if (bar) {
+    bar.hidden = count === 0;
+    const num = bar.querySelector('[data-sel-count]');
+    if (num) num.textContent = String(count);
+  }
+}
+
+/** 单击：选中；Ctrl/Cmd+单击：加选/减选；Shift+单击：从上次点击处连选。 */
+function selectRowFromClick(row, e) {
+  const rows = tableRows();
+  const idx = rows.indexOf(row);
+  if (idx < 0) return;
+  const id = Number(row.dataset.trackId);
+  const ctx = row.dataset.ctx || '';
+  const sel = S.selection;
+  const sameCtx = sel.ctx === ctx && sel.ids.size > 0;
+  if (!sameCtx) {
+    sel.ids.clear();
+    sel.ctx = ctx;
+    sel.anchor = -1;
+  }
+  if (e.shiftKey && sel.anchor >= 0 && sel.anchor < rows.length) {
+    if (!(e.ctrlKey || e.metaKey)) sel.ids.clear();
+    const [a, b] = sel.anchor <= idx ? [sel.anchor, idx] : [idx, sel.anchor];
+    for (let i = a; i <= b; i++) sel.ids.add(Number(rows[i].dataset.trackId));
+  } else if (e.ctrlKey || e.metaKey) {
+    if (sel.ids.has(id)) sel.ids.delete(id);
+    else sel.ids.add(id);
+    sel.anchor = idx;
+    if (!sel.ids.size) sel.ctx = null;
+  } else {
+    sel.ids.clear();
+    sel.ids.add(id);
+    sel.anchor = idx;
+  }
+  syncSelectionUI();
+}
+
+function selectOnlyRow(row) {
+  const id = Number(row.dataset.trackId);
+  const rows = tableRows();
+  S.selection = { ctx: row.dataset.ctx || '', ids: new Set([id]), anchor: rows.indexOf(row) };
+  syncSelectionUI();
+}
+
+function selectAllRows(force) {
+  const rows = tableRows();
+  if (!rows.length) return;
+  const ctx = rows[0].dataset.ctx || '';
+  const ctxIds = S.contexts[ctx] || rows.map((tr) => Number(tr.dataset.trackId));
+  const ids = S.selection.ids;
+  const allSelected = ctxIds.length > 0 && ctxIds.every((id) => ids.has(id));
+  const want = force != null ? force : !allSelected;
+  S.selection = { ctx: want ? ctx : null, ids: new Set(want ? ctxIds : []), anchor: want ? rows.length - 1 : -1 };
+  syncSelectionUI();
+}
+
+async function addSelectedToNext(ids) {
+  for (let i = ids.length - 1; i >= 0; i--) {
+    await api.playNext(ids[i]);
+  }
+  toast(ids.length > 1 ? `已把选中的 ${ids.length} 首加入下一首播放` : '已添加到下一首播放', 'ok', 2200);
+  if (queueOpen) {
+    S.queue = await api.playerQueue();
+    renderQueuePanel();
+  }
+}
+
+async function toggleLikeMany(ids, want) {
+  let changed = 0;
+  for (const id of ids) {
+    if (S.liked.has(id) === want) continue;
+    const liked = await api.toggleFavorite(id);
+    if (liked) S.liked.add(id);
+    else S.liked.delete(id);
+    changed += 1;
+    syncLikeButtons(id);
+  }
+  renderSidebar();
+  if (S.route.view === 'liked') render();
+  else syncSelectionUI();
+  return changed;
 }
 
 // ---------------------------------------------------------------------------- playbar & transport
@@ -1461,32 +1597,39 @@ async function toggleLike(id) {
     const liked = await api.toggleFavorite(id);
     if (liked) S.liked.add(id);
     else S.liked.delete(id);
-    document.querySelectorAll(`tr [data-action="like"][data-id="${id}"]`).forEach((b) => {
-      b.classList.toggle('liked', liked);
-      b.innerHTML = icon(liked ? 'heartFilled' : 'heart', 16);
-      b.title = liked ? '取消喜欢' : '喜欢';
-    });
-    if (S.player.current?.id === id) {
-      const pbBtn = document.querySelector('.playbar [data-action="like-current"]');
-      if (pbBtn) {
-        pbBtn.classList.toggle('liked', liked);
-        pbBtn.innerHTML = icon(liked ? 'heartFilled' : 'heart', 18);
-        pbBtn.title = liked ? '取消喜欢' : '喜欢';
-      }
-      if (S.route.view === 'listen') {
-        const npBtn = document.querySelector('.np-actions [data-action="like-current"]');
-        if (npBtn) {
-          npBtn.classList.toggle('liked', liked);
-          npBtn.innerHTML = icon(liked ? 'heartFilled' : 'heart', 19);
-          npBtn.title = liked ? '取消喜欢' : '喜欢';
-        }
-        render(); // refresh the "已喜欢" chip and any list view
-      }
+    syncLikeButtons(id);
+    if (liked !== undefined && S.player.current?.id === id && S.route.view === 'listen') {
+      render(); // refresh the "已喜欢" chip and any list view
     }
     renderSidebar();
     if (S.route.view === 'liked') render();
   } catch (e) {
     toast(e.message, 'err');
+  }
+}
+
+function syncLikeButtons(id) {
+  const liked = S.liked.has(id);
+  document.querySelectorAll(`tr [data-action="like"][data-id="${id}"]`).forEach((b) => {
+    b.classList.toggle('liked', liked);
+    b.innerHTML = icon(liked ? 'heartFilled' : 'heart', 16);
+    b.title = liked ? '取消喜欢' : '喜欢';
+  });
+  if (S.player.current?.id === id) {
+    const pbBtn = document.querySelector('.playbar [data-action="like-current"]');
+    if (pbBtn) {
+      pbBtn.classList.toggle('liked', liked);
+      pbBtn.innerHTML = icon(liked ? 'heartFilled' : 'heart', 18);
+      pbBtn.title = liked ? '取消喜欢' : '喜欢';
+    }
+    if (S.route.view === 'listen') {
+      const npBtn = document.querySelector('.np-actions [data-action="like-current"]');
+      if (npBtn) {
+        npBtn.classList.toggle('liked', liked);
+        npBtn.innerHTML = icon(liked ? 'heartFilled' : 'heart', 19);
+        npBtn.title = liked ? '取消喜欢' : '喜欢';
+      }
+    }
   }
 }
 
@@ -1756,9 +1899,11 @@ async function openTrackInfo(trackId) {
   hydrateCovers(wrap);
 }
 
-function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = null, x = 0, y = 0 }) {
+function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = null, selectedIds = null, x = 0, y = 0 }) {
   closeCtxMenu();
-  const liked = S.liked.has(trackId);
+  const ids = selectedIds && selectedIds.length ? [...selectedIds] : [trackId];
+  const multi = ids.length > 1;
+  const allLiked = ids.every((id) => S.liked.has(id));
   const item = (cm, ic, label) =>
     `<button class="ctx-item" role="menuitem" data-cm="${cm}">${icon(ic, 16)}<span class="ctx-label">${label}</span></button>`;
   const sep = '<div class="ctx-sep" role="separator"></div>';
@@ -1770,18 +1915,22 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
     )
     .join('');
   const addTo = `<div class="ctx-item has-sub" role="menuitem" aria-haspopup="menu" data-cm="addto">
-      ${icon('plus', 16)}<span class="ctx-label">添加到歌单</span><span class="ctx-more">${icon('chevronRight', 14)}</span>
+      ${icon('plus', 16)}<span class="ctx-label">${multi ? '添加所选到歌单' : '添加到歌单'}</span><span class="ctx-more">${icon('chevronRight', 14)}</span>
       <div class="ctx-sub" role="menu">
         ${subRows || '<div class="ctx-empty">还没有歌单</div>'}
         ${subRows ? sep : ''}
         <button class="ctx-item" role="menuitem" data-cm="addto-new">${icon('plus', 15)}<span class="ctx-label">新建歌单并添加…</span></button>
       </div>
     </div>`;
-  const playing = ctxKey ? item('play', 'play', '播放') + item('play-next', 'next', '下一首播放') : '';
-  const html = `${playing}${addTo}${sep}
-    ${item('like', liked ? 'heartFilled' : 'heart', liked ? '取消喜欢' : '喜欢')}
+  const playing = ctxKey
+    ? item('play', 'play', multi ? '播放所选歌曲' : '播放') + item('play-next', 'next', multi ? '下一首播放所选' : '下一首播放')
+    : '';
+  const likeLabel = multi ? (allLiked ? '取消喜欢所选' : '喜欢所选') : allLiked ? '取消喜欢' : '喜欢';
+  const head = multi ? `<div class="ctx-head">已选 ${ids.length} 首</div>` : '';
+  const html = `${head}${playing}${addTo}${sep}
+    ${item('like', allLiked ? 'heartFilled' : 'heart', likeLabel)}
     ${item('info', 'info', '查看歌曲信息')}
-    ${playlistId != null ? `${sep}${item('remove-pl', 'x', '从歌单中移除')}` : ''}
+    ${playlistId != null ? `${sep}${item('remove-pl', 'x', multi ? `从歌单中移除所选（${ids.length} 首）` : '从歌单中移除')}` : ''}
     ${sep}${item('reveal', 'folder', '打开文件所在目录')}`;
 
   const menu = document.createElement('div');
@@ -1823,35 +1972,33 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
     try {
       switch (act) {
         case 'play':
-          if (ctxKey) playContext(ctxKey, index);
+          if (multi) playIds(ids, 0);
+          else if (ctxKey) playContext(ctxKey, index);
           break;
         case 'play-next':
-          await api.playNext(trackId);
-          toast('已添加到下一首播放', 'ok', 2200);
-          if (queueOpen) {
-            S.queue = await api.playerQueue();
-            renderQueuePanel();
-          }
+          await addSelectedToNext(ids);
           break;
         case 'addto-pick': {
-          const n = await api.addToPlaylist(pid, [trackId]);
-          toast(n ? `已添加到《${pname}》` : `《${pname}》里已经有这首歌了`, n ? 'ok' : 'info');
+          const n = await api.addToPlaylist(pid, ids);
+          toast(n ? `已添加 ${n} 首到《${pname}》` : `《${pname}》里已经有${multi ? '这些' : '这首'}歌了`, n ? 'ok' : 'info');
           await refreshLibraryLight();
           break;
         }
         case 'addto-new':
-          openAddToPlaylist([trackId]);
+          openAddToPlaylist(ids);
           break;
-        case 'like':
-          await toggleLike(trackId);
+        case 'like': {
+          const changed = await toggleLikeMany(ids, !allLiked);
+          if (multi) toast(allLiked ? `已取消喜欢 ${changed} 首` : `已喜欢 ${changed} 首`, 'ok', 2000);
           break;
+        }
         case 'info':
           await openTrackInfo(trackId);
           break;
         case 'remove-pl': {
-          await api.removeFromPlaylist(playlistId, trackId);
+          for (const id of ids) await api.removeFromPlaylist(playlistId, id);
           await refreshLibraryLight();
-          toast('已从歌单移除（文件与收藏不受影响）', 'info', 2000);
+          toast(multi ? `已从歌单移除 ${ids.length} 首（文件与收藏不受影响）` : '已从歌单移除（文件与收藏不受影响）', 'info', 2000);
           render();
           break;
         }
@@ -2285,11 +2432,21 @@ function bindGlobalEvents() {
       closeCtxMenu();
       return;
     }
+    const trackId = Number(row.dataset.trackId);
+    const inTable = row.matches('.track-table tbody tr[data-track-id]');
+    let selectedIds = [trackId];
+    if (inTable) {
+      const ctx = row.dataset.ctx || '';
+      if (S.selection.ctx !== ctx || !S.selection.ids.has(trackId)) selectOnlyRow(row);
+      selectedIds = selectedTrackIds();
+      if (!selectedIds.length) selectedIds = [trackId];
+    }
     openTrackContextMenu({
-      trackId: Number(row.dataset.trackId),
+      trackId,
       ctxKey: row.dataset.ctx || null,
       index: Number(row.dataset.index || 0),
       playlistId: row.dataset.pl ? Number(row.dataset.pl) : null,
+      selectedIds,
       x: e.clientX,
       y: e.clientY,
     });
@@ -2305,11 +2462,19 @@ function bindGlobalEvents() {
   window.addEventListener('resize', () => closeCtxMenu());
   window.addEventListener('blur', () => closeCtxMenu());
 
+  // Single click selects a row; double click plays it. Keyboard modifiers extend the selection.
+  const rowOf = (target) => (target && target.closest ? target.closest('#view .track-table tbody tr[data-track-id]') : null);
+  const fromRowControl = (target) => !!(target && target.closest && target.closest('button, a, input, select, textarea'));
   document.addEventListener('click', (e) => {
     if (ctxMenuEl && !e.target.closest('.ctx-menu')) closeCtxMenu();
     if (S.modeMenuOpen && !e.target.closest('.mode-wrap')) {
       S.modeMenuOpen = false;
       renderPlaybar();
+    }
+    const row = rowOf(e.target);
+    if (row && !fromRowControl(e.target)) {
+      selectRowFromClick(row, e);
+      return;
     }
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -2317,6 +2482,14 @@ function bindGlobalEvents() {
     // Clicks inside the search overlay are handled by its own listeners.
     if (el.closest('#searchOverlay')) return;
     handleAction(action, el, e);
+  });
+
+  document.addEventListener('dblclick', (e) => {
+    const row = rowOf(e.target);
+    if (!row || fromRowControl(e.target)) return;
+    const ctx = row.dataset.ctx;
+    if (!ctx) return;
+    playContext(ctx, Number(row.dataset.index || 0));
   });
 
   document.addEventListener('change', (e) => {
@@ -2391,6 +2564,10 @@ function bindGlobalEvents() {
         closeTopModal();
         return;
       }
+      if (S.selection.ids.size) {
+        clearSelection();
+        return;
+      }
       if (editing) t.blur();
       return;
     }
@@ -2411,6 +2588,13 @@ function bindGlobalEvents() {
       return;
     }
     if (editing || hasOpenModal()) return;
+    if (mod && e.key.toLowerCase() === 'a') {
+      if (tableRows().length) {
+        e.preventDefault();
+        selectAllRows(true);
+      }
+      return;
+    }
     if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault();
       api.toggle().catch(() => {});
@@ -2550,9 +2734,25 @@ async function handleAction(action, el, e) {
         toast(`已清空 ${n} 条歌词缓存`, 'ok');
         break;
       }
-      case 'play-row': {
-        const idx = Number(d.index);
-        playContext(d.ctx, idx);
+      case 'sel-all':
+        selectAllRows();
+        break;
+      case 'sel-clear':
+        clearSelection();
+        break;
+      case 'sel-play': {
+        const ids = selectedTrackIds();
+        if (ids.length) await playIds(ids, 0);
+        break;
+      }
+      case 'sel-next': {
+        const ids = selectedTrackIds();
+        if (ids.length) await addSelectedToNext(ids);
+        break;
+      }
+      case 'sel-add': {
+        const ids = selectedTrackIds();
+        if (ids.length) openAddToPlaylist(ids);
         break;
       }
       case 'play-ctx':
