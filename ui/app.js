@@ -1391,12 +1391,11 @@ async function applySnapshot(snap) {
   if (trackChanged) {
     S.activeLyricIndex = -1;
     if (snap.current) ensureLyrics(snap.current);
+    renderPlaybar();
+    updateSidebarOutput();
+    markPlayingRows(snap.current?.id);
     if (S.route.view === 'listen') {
       await render();
-    } else {
-      renderPlaybar();
-      updateSidebarOutput();
-      markPlayingRows(snap.current?.id);
     }
     if (queueOpen) refreshQueuePanel();
     if (snap.status === 'error' && snap.error) toast(snap.error, 'err', 4200);
