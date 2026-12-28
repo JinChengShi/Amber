@@ -75,7 +75,7 @@ const S = {
   pro: false,
   lastVolume: 0.8,
   renderToken: 0,
-  songs: { sort: 'title', desc: false, limit: 300, genre: null, tracks: [] },
+  songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [] },
 };
 
 const SOURCE_LABELS = {
@@ -206,22 +206,19 @@ async function refreshLibraryLight() {
 
 function nav(view, params = {}) {
   if (S.route.view === view && JSON.stringify(S.route.params) === JSON.stringify(params)) {
-    render();
-    return;
+    return render();
   }
   const state = { view, params };
   history.pushState(state, '', `#/${view}`);
   S.route = state;
   closeQueuePanel();
-  closeSearch();
-  render();
+  return render();
 }
 
 function onPopState(e) {
   const st = e.state;
   S.route = st && st.view ? st : parseHash();
   closeQueuePanel();
-  closeSearch();
   render();
 }
 
@@ -342,7 +339,7 @@ function renderTopbar() {
   $('topbar').innerHTML = `
     <div class="topbar-title"><h1>${esc(meta.title)}</h1><span class="topbar-sub">${esc(meta.sub || '')}</span></div>
     <div class="topbar-actions">
-      <button class="search-trigger" data-action="search" title="搜索曲库 (Ctrl+F)">${icon('search', 16)}<span>搜索曲库</span><kbd>Ctrl F</kbd></button>
+      <button class="search-trigger" data-action="search" title="在歌曲列表中筛选 (Ctrl+F)">${icon('search', 16)}<span>搜索曲库</span><kbd>Ctrl F</kbd></button>
       <button class="icon-btn ${S.pro ? 'on' : ''}" data-action="toggle-pro" title="${S.pro ? '退出专业模式' : '进入专业模式'}">${icon('wave', 19)}</button>
     </div>`;
 }
@@ -637,8 +634,16 @@ function addCtx(key, tracks) {
   return key;
 }
 
+function listFilterBoxHTML({ id = '', placeholder = '筛选当前列表：歌名、艺人或专辑', value = '' } = {}) {
+  return `<div class="filter-box">
+    <span class="filter-ic">${icon('search', 15)}</span>
+    <input${id ? ` id="${id}"` : ''} class="filter-input${id ? '' : ' list-filter-input'}" type="text" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off" spellcheck="false" aria-label="${esc(placeholder)}" />
+    <button type="button" class="filter-clear" data-action="${id ? 'songs-filter-clear' : 'list-filter-clear'}" title="清除筛选"${value ? '' : ' hidden'}>${icon('x', 14)}</button>
+  </div>`;
+}
+
 function trackTableHTML(tracks, opts = {}) {
-  const { ctx, showAlbum = true, startIndex = 0, playlistId = null, reorderable = false } = opts;
+  const { ctx, showAlbum = true, startIndex = 0, playlistId = null, reorderable = false, filterable = true } = opts;
   if (!tracks.length) return '';
   const rows = tracks
     .map((t, i) => {
@@ -659,7 +664,14 @@ function trackTableHTML(tracks, opts = {}) {
       </tr>`;
     })
     .join('');
+  const filterRow = filterable
+    ? `<div class="list-filter-row">${listFilterBoxHTML()} <span class="lf-count">共 ${tracks.length} 首</span></div>`
+    : '';
+  const filterEmpty = filterable
+    ? `<div class="list-filter-empty" hidden>${icon('search', 26)}<div class="lfe-title">没有匹配“<span data-filter-q></span>”的歌曲</div><div class="lfe-sub">试试更短的歌名、艺人或专辑片段。</div><button class="btn soft sm" data-action="list-filter-clear">${icon('x', 14)} 清除筛选</button></div>`
+    : '';
   return `<div class="track-list">
+    ${filterRow}
     <div class="sel-bar" data-sel-bar hidden>
       <span class="sel-info">已选 <b data-sel-count>0</b> 首</span>
       <button class="btn soft sm" data-action="sel-play">${icon('play', 14)} 播放所选</button>
@@ -670,7 +682,9 @@ function trackTableHTML(tracks, opts = {}) {
     <table class="track-table ${showAlbum ? '' : 'compact'}">
     <thead><tr><th class="col-idx"><button type="button" class="sel-all" data-action="sel-all" title="全选 / 取消全选" aria-label="全选或取消全选" aria-pressed="false"><span class="sel-all-ic">${icon('check', 11)}</span></button></th><th>标题</th>${showAlbum ? '<th class="col-album">专辑</th>' : ''}<th class="col-dur num">时长</th><th class="col-act"></th></tr></thead>
     <tbody>${rows}</tbody>
-  </table></div>`;
+  </table>
+    ${filterEmpty}
+  </div>`;
 }
 
 // ---------------------------------------------------------------------------- views
@@ -759,25 +773,44 @@ async function viewArtist(params) {
     ${trackTableHTML(tracks, { ctx: ctxKey, showAlbum: true })}`;
 }
 
+function songsEmptyFilterHTML(filter) {
+  return `<div class="list-filter-empty">${icon('search', 26)}<div class="lfe-title">没有匹配“${esc(filter)}”的歌曲</div><div class="lfe-sub">试试更短的关键词，或检查歌名 / 艺人 / 专辑中的写法。</div><button class="btn soft sm" data-action="songs-filter-clear">${icon('x', 14)} 清除筛选</button></div>`;
+}
+
+function songsBodyHTML(tracks, ctxKey, filter) {
+  if (!tracks.length) return songsEmptyFilterHTML(filter);
+  const shown = tracks.slice(0, S.songs.limit);
+  return `${trackTableHTML(shown, { ctx: ctxKey, showAlbum: true, filterable: false })}${
+    tracks.length > shown.length ? `<div class="load-more"><button class="btn soft" data-action="show-more-songs">加载更多（还有 ${tracks.length - shown.length} 首）</button></div>` : ''
+  }`;
+}
+
+function songsMetaText(tracks, filter) {
+  if (!tracks.length) return '0 首';
+  const total = tracks.reduce((s, t) => s + (t.durationMs || 0), 0);
+  return filter ? `筛选出 ${tracks.length} 首 · ${fmtTotal(total)}` : `${tracks.length} 首 · ${fmtTotal(total)}`;
+}
+
 async function viewSongs(params) {
   const genre = params.genre || null;
   if (genre !== S.songs.genre) {
     S.songs.genre = genre;
     S.songs.limit = 300;
+    S.songs.filter = '';
   }
+  const filter = S.songs.filter.trim();
   const q = { genre: genre || undefined, sort: S.songs.sort, descending: S.songs.desc, limit: 5000 };
+  if (filter) q.search = filter;
   const tracks = await api.tracks(q);
   S.songs.tracks = tracks;
   const ctxKey = genre ? `songs:genre:${genre}` : 'songs:all';
   addCtx(ctxKey, tracks);
-  if (!tracks.length) {
+  if (!tracks.length && !filter) {
     if (genre) {
       return `${backLink('返回流派')}${emptyState({ ic: 'tag', title: `“${genre}”下暂时没有歌曲`, text: '检查一下标签里的流派信息，或换个流派看看。', actions: `<button class="btn soft" data-action="nav" data-nav="genres">全部流派</button>` })}`;
     }
     return emptyLibraryHTML();
   }
-  const shown = tracks.slice(0, S.songs.limit);
-  const total = tracks.reduce((s, t) => s + (t.durationMs || 0), 0);
   const sortOptions = [
     ['title', '按标题'],
     ['artist', '按艺人'],
@@ -789,20 +822,20 @@ async function viewSongs(params) {
   ];
   return `<div class="toolbar">
       <div class="toolbar-left">
-        <button class="btn primary sm" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 15)} 播放全部</button>
-        <button class="btn soft sm" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}">${icon('plus', 15)} 添加到歌单</button>
+        <button class="btn primary sm" data-action="play-ctx" data-ctx="${esc(ctxKey)}"${tracks.length ? '' : ' hidden'}>${icon('play', 15)} 播放全部</button>
+        <button class="btn soft sm" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}"${tracks.length ? '' : ' hidden'}>${icon('plus', 15)} 添加到歌单</button>
         ${genre ? `<span class="chip amber">${icon('tag', 12)} ${esc(genre)} <button class="text-btn" data-action="open-genres" style="color:inherit;text-decoration:none;margin-left:2px" title="清除流派筛选">×</button></span>` : ''}
       </div>
       <div class="toolbar-right">
-        <span style="font-size:12px;color:var(--text3)">${tracks.length} 首 · ${fmtTotal(total)}</span>
+        ${listFilterBoxHTML({ id: 'songsFilterInput', placeholder: '筛选歌曲、艺人或专辑', value: S.songs.filter })}
+        <span id="songsCount" class="list-count">${songsMetaText(tracks, filter)}</span>
         <select class="select sort-select" aria-label="排序方式">
           ${sortOptions.map(([v, l]) => `<option value="${v}" ${S.songs.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
         <button class="icon-btn" data-action="toggle-sort-dir" title="${S.songs.desc ? '当前降序，点击切换升序' : '当前升序，点击切换降序'}">${icon(S.songs.desc ? 'down' : 'up', 16)}</button>
       </div>
     </div>
-    ${trackTableHTML(shown, { ctx: ctxKey, showAlbum: true })}
-    ${tracks.length > shown.length ? `<div class="load-more"><button class="btn soft" data-action="show-more-songs">加载更多（还有 ${tracks.length - shown.length} 首）</button></div>` : ''}`;
+    <div id="songsListBody">${songsBodyHTML(tracks, ctxKey, filter)}</div>`;
 }
 
 async function viewGenres() {
@@ -1292,11 +1325,15 @@ function markPlayingRows(trackId) {
 
 function tableRows() {
   const t = document.querySelector('#view .track-table');
-  return t ? [...t.querySelectorAll('tbody tr[data-track-id]')] : [];
+  return t ? [...t.querySelectorAll('tbody tr[data-track-id]:not([hidden])')] : [];
 }
 
 function clearSelection() {
   S.selection = { ctx: null, ids: new Set(), anchor: -1 };
+  document.querySelectorAll('#view .track-table tbody tr.selected').forEach((tr) => {
+    tr.classList.remove('selected');
+    tr.setAttribute('aria-selected', 'false');
+  });
   syncSelectionUI();
 }
 
@@ -1321,7 +1358,7 @@ function syncSelectionUI() {
     tr.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   const count = ids.size;
-  const total = Math.max(ctxIds.length, rows.length);
+  const total = domListFiltered() ? rows.length : Math.max(ctxIds.length, rows.length);
   const allBtn = document.querySelector('#view .sel-all');
   if (allBtn) {
     allBtn.classList.toggle('checked', total > 0 && count >= total);
@@ -1378,7 +1415,7 @@ function selectAllRows(force) {
   const rows = tableRows();
   if (!rows.length) return;
   const ctx = rows[0].dataset.ctx || '';
-  const ctxIds = S.contexts[ctx] || rows.map((tr) => Number(tr.dataset.trackId));
+  const ctxIds = domListFiltered() ? rows.map((tr) => Number(tr.dataset.trackId)) : S.contexts[ctx] || rows.map((tr) => Number(tr.dataset.trackId));
   const ids = S.selection.ids;
   const allSelected = ctxIds.length > 0 && ctxIds.every((id) => ids.has(id));
   const want = force != null ? force : !allSelected;
@@ -1690,143 +1727,113 @@ function renderQueuePanel() {
   markPlayingRows(S.player.current?.id);
 }
 
-// ---------------------------------------------------------------------------- search overlay
+// ---------------------------------------------------------------------------- inline list filter
 
-function closeSearch() {
-  $('searchOverlay')?.remove();
+let songsFilterTimer = null;
+let songsFetchSeq = 0;
+
+function songsCtxKey() {
+  return S.route.params.genre ? `songs:genre:${S.route.params.genre}` : 'songs:all';
 }
 
-function openSearch() {
-  if ($('searchOverlay')) {
-    $('searchInput')?.focus();
+/** 歌曲页筛选：状态存 S.songs.filter，延迟刷新表格，避免每次按键重建输入框。 */
+function setSongsFilter(value, { immediate = false } = {}) {
+  S.songs.filter = value;
+  const input = document.getElementById('songsFilterInput');
+  const clear = input?.closest('.filter-box')?.querySelector('.filter-clear');
+  if (clear) clear.hidden = !value;
+  clearTimeout(songsFilterTimer);
+  songsFilterTimer = null;
+  if (immediate) {
+    refreshSongsList();
+  } else {
+    songsFilterTimer = setTimeout(() => {
+      songsFilterTimer = null;
+      refreshSongsList();
+    }, 160);
+  }
+}
+
+async function refreshSongsList() {
+  if (S.route.view !== 'songs') return;
+  const seq = ++songsFetchSeq;
+  const filter = S.songs.filter.trim();
+  const genre = S.route.params.genre || null;
+  const ctxKey = songsCtxKey();
+  const q = { genre: genre || undefined, sort: S.songs.sort, descending: S.songs.desc, limit: 5000 };
+  if (filter) q.search = filter;
+  let tracks;
+  try {
+    tracks = await api.tracks(q);
+  } catch (e) {
+    if (seq === songsFetchSeq) toast(e.message, 'err');
     return;
   }
-  const wrap = document.createElement('div');
-  wrap.className = 'modal-backdrop';
-  wrap.id = 'searchOverlay';
-  wrap.innerHTML = `<div class="search-modal" role="dialog" aria-modal="true" aria-label="搜索曲库">
-      <div class="search-input-row">${icon('search', 20)}<input id="searchInput" placeholder="搜索歌曲、专辑、艺人…" autocomplete="off" spellcheck="false" /><kbd>Esc</kbd></div>
-      <div class="search-results" id="searchResults"><div class="search-hint">输入歌名、艺人或专辑开始搜索。<br/><kbd>Enter</kbd> 播放第一首结果 · <kbd>Esc</kbd> 关闭 · 支持中文、英文、日文与文件名中的任意片段。</div></div>
-    </div>`;
-  $('layer').appendChild(wrap);
-  wrap.addEventListener('mousedown', (e) => {
-    if (e.target === wrap) closeSearch();
-  });
-  const input = outlineInput(wrap);
-  const resultsEl = wrap.querySelector('#searchResults');
-  const hintHTML = resultsEl.innerHTML;
-  let token = 0;
-  let timer = null;
-  let last = null;
+  if (seq !== songsFetchSeq || S.route.view !== 'songs' || !document.getElementById('songsListBody')) return;
+  S.songs.tracks = tracks;
+  S.songs.limit = 300;
+  addCtx(ctxKey, tracks);
+  S.selection = { ctx: null, ids: new Set(), anchor: -1 };
+  const body = document.getElementById('songsListBody');
+  body.innerHTML = songsBodyHTML(tracks, ctxKey, filter);
+  const meta = document.getElementById('songsCount');
+  if (meta) meta.textContent = songsMetaText(tracks, filter);
+  const playBtn = document.querySelector('#view .toolbar [data-action="play-ctx"]');
+  if (playBtn) playBtn.hidden = !tracks.length;
+  const addBtn = document.querySelector('#view .toolbar [data-action="add-pl-many"]');
+  if (addBtn) {
+    addBtn.dataset.ids = tracks.map((t) => t.id).join(',');
+    addBtn.hidden = !tracks.length;
+  }
+  hydrateCovers(body);
+  markPlayingRows(S.player.current?.id);
+}
 
-  input.addEventListener('input', () => {
-    const q = input.value.trim();
-    clearTimeout(timer);
-    if (!q) {
-      last = null;
-      resultsEl.innerHTML = hintHTML;
+/** 侧栏“搜索曲库” / Ctrl+F：跳到歌曲列表并聚焦筛选框，不再弹出对话框。 */
+async function focusSongsFilter() {
+  if (S.route.view !== 'songs' || S.route.params.genre) await nav('songs');
+  for (let i = 0; i < 60; i++) {
+    const input = document.getElementById('songsFilterInput');
+    if (input) {
+      input.focus();
+      input.select();
       return;
     }
-    timer = setTimeout(async () => {
-      const my = ++token;
-      try {
-        const res = await api.search(q, 30);
-        if (my !== token || !wrap.isConnected) return;
-        last = res;
-        addCtx('search', (res.tracks || []).slice(0, 8));
-        resultsEl.innerHTML = searchResultsHTML(res, q);
-        hydrateCovers(wrap);
-        hydrateArtistAvatars(wrap);
-      } catch (e) {
-        resultsEl.innerHTML = `<div class="search-empty">搜索出错：${esc(e.message)}</div>`;
-      }
-    }, 150);
-  });
-
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      if (last && last.tracks.length) {
-        const ids = last.tracks.map((t) => t.id);
-        closeSearch();
-        playIds(ids, 0);
-      }
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      closeSearch();
-    }
-  });
-
-  wrap.addEventListener('click', (e) => {
-    const row = e.target.closest('[data-sr]');
-    if (!row || !last) return;
-    const type = row.dataset.sr;
-    if (type === 'track') {
-      const idx = Number(row.dataset.i);
-      const ids = last.tracks.map((t) => t.id);
-      closeSearch();
-      playIds(ids, idx);
-    } else if (type === 'album') {
-      closeSearch();
-      nav('album', { album: row.dataset.album, artist: row.dataset.artist });
-    } else if (type === 'artist') {
-      closeSearch();
-      nav('artist', { name: row.dataset.name });
-    }
-  });
-  input.focus();
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
 
-function outlineInput(wrap) {
-  return wrap.querySelector('#searchInput');
+/** 其余列表页的即时筛选：只隐藏不匹配的表格行，保留原始 data-index 与播放上下文。 */
+function domListFiltered() {
+  const input = document.querySelector('#view .track-list .list-filter-input');
+  return !!(input && input.value.trim());
 }
 
-function searchResultsHTML(res, q) {
-  const t = res.tracks || [];
-  const a = res.albums || [];
-  const ar = res.artists || [];
-  if (!t.length && !a.length && !ar.length) {
-    return `<div class="search-empty">没有找到“${esc(q)}”相关的结果。<br/>换个关键词试试，或确认对应文件夹已在设置中添加并扫描。</div>`;
+function applyDomFilter(input) {
+  const wrap = input.closest('.track-list');
+  if (!wrap) return;
+  const raw = input.value;
+  const q = raw.trim().toLowerCase();
+  const rows = [...wrap.querySelectorAll('tbody tr[data-track-id]')];
+  let visible = 0;
+  rows.forEach((tr) => {
+    const hay = [tr.querySelector('.t-title')?.textContent || '', tr.querySelector('.t-sub')?.textContent || '', tr.querySelector('.col-album')?.textContent || ''].join('\n').toLowerCase();
+    const on = !q || hay.includes(q);
+    tr.hidden = !on;
+    if (on) visible += 1;
+  });
+  const count = wrap.querySelector('.lf-count');
+  if (count) count.textContent = q ? `筛出 ${visible} / ${rows.length} 首` : `共 ${rows.length} 首`;
+  const clear = wrap.querySelector('.filter-clear');
+  if (clear) clear.hidden = !raw;
+  const empty = wrap.querySelector('.list-filter-empty');
+  if (empty) {
+    empty.hidden = !(q && visible === 0);
+    const qEl = empty.querySelector('[data-filter-q]');
+    if (qEl) qEl.textContent = raw.trim();
   }
-  let html = '';
-  if (t.length) {
-    html += `<div class="search-group-title">歌曲 · ${res.totalTracks || t.length}</div>`;
-    html += t
-      .slice(0, 8)
-      .map(
-        (tr, i) => `<button class="sr-row" data-sr="track" data-i="${i}" data-ctx="search" data-index="${i}" data-track-id="${tr.id}">
-          ${coverHTML(tr.coverKey, tr.album || tr.title, 'xs')}
-          <div class="sr-main"><div class="sr-name">${esc(tr.title)}</div><div class="sr-sub">${esc(tr.artist)} · ${esc(tr.album)}</div></div>
-          <span class="sr-kind">${fmtTime(tr.durationMs)}</span>
-        </button>`
-      )
-      .join('');
-  }
-  if (a.length) {
-    html += `<div class="search-group-title">专辑</div>`;
-    html += a
-      .map(
-        (al) => `<button class="sr-row" data-sr="album" data-album="${esc(al.album)}" data-artist="${esc(al.albumArtist)}">
-          ${coverHTML(al.coverKey, al.album, 'xs')}
-          <div class="sr-main"><div class="sr-name">${esc(al.album)}</div><div class="sr-sub">${esc(al.albumArtist)} · ${al.trackCount} 首</div></div>
-          <span class="sr-kind">${al.year || ''}</span>
-        </button>`
-      )
-      .join('');
-  }
-  if (ar.length) {
-    html += `<div class="search-group-title">艺人</div>`;
-    html += ar
-      .map(
-        (x) => `<button class="sr-row" data-sr="artist" data-name="${esc(x.name)}">
-          ${avatarHTML(x.name, S.artistImgs.get(x.name) || null)}
-          <div class="sr-main"><div class="sr-name">${esc(x.name)}</div><div class="sr-sub">${x.albumCount} 张专辑 · ${x.trackCount} 首</div></div>
-          <span class="sr-kind">艺人</span>
-        </button>`
-      )
-      .join('');
-  }
-  return html;
+  if (q && S.selection.ids.size) clearSelection();
+  else syncSelectionUI();
 }
 
 // ---------------------------------------------------------------------------- track context menu
@@ -2478,10 +2485,7 @@ function bindGlobalEvents() {
     }
     const el = e.target.closest('[data-action]');
     if (!el) return;
-    const action = el.dataset.action;
-    // Clicks inside the search overlay are handled by its own listeners.
-    if (el.closest('#searchOverlay')) return;
-    handleAction(action, el, e);
+    handleAction(el.dataset.action, el, e);
   });
 
   document.addEventListener('dblclick', (e) => {
@@ -2506,7 +2510,13 @@ function bindGlobalEvents() {
       e.target.style.setProperty('--vol', `${v * 100}%`);
       if (v > 0) S.lastVolume = v;
       api.setVolume(v).catch(() => {});
+      return;
     }
+    if (e.target.id === 'songsFilterInput') {
+      setSongsFilter(e.target.value);
+      return;
+    }
+    if (e.target.matches('.list-filter-input')) applyDomFilter(e.target);
   });
 
   // Seekbar dragging
@@ -2542,6 +2552,51 @@ function bindGlobalEvents() {
   document.addEventListener('keydown', (e) => {
     const t = e.target;
     const editing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+    // Filter boxes: Esc clears (then blurs), Enter plays from the first match.
+    if (t && e.key === 'Escape') {
+      if (t.id === 'songsFilterInput') {
+        e.preventDefault();
+        if (t.value) {
+          t.value = '';
+          setSongsFilter('', { immediate: true });
+        } else {
+          t.blur();
+        }
+        return;
+      }
+      if (t.classList && t.classList.contains('list-filter-input')) {
+        e.preventDefault();
+        if (t.value) {
+          t.value = '';
+          applyDomFilter(t);
+        } else {
+          t.blur();
+        }
+        return;
+      }
+    }
+    if (t && e.key === 'Enter') {
+      if (t.id === 'songsFilterInput') {
+        e.preventDefault();
+        const ctx = songsCtxKey();
+        const run = async () => {
+          if (songsFilterTimer) {
+            clearTimeout(songsFilterTimer);
+            songsFilterTimer = null;
+            await refreshSongsList();
+          }
+          if ((S.contexts[ctx] || []).length) playContext(ctx, 0);
+        };
+        run().catch(() => {});
+        return;
+      }
+      if (t.classList && t.classList.contains('list-filter-input')) {
+        e.preventDefault();
+        const row = t.closest('.track-list')?.querySelector('tbody tr[data-track-id]:not([hidden])');
+        if (row) playContext(row.dataset.ctx, Number(row.dataset.index || 0));
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       if (ctxMenuEl) {
         closeCtxMenu();
@@ -2550,10 +2605,6 @@ function bindGlobalEvents() {
       if (S.modeMenuOpen) {
         S.modeMenuOpen = false;
         renderPlaybar();
-        return;
-      }
-      if ($('searchOverlay')) {
-        closeSearch();
         return;
       }
       if (queueOpen) {
@@ -2574,7 +2625,7 @@ function bindGlobalEvents() {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
-      openSearch();
+      focusSongsFilter().catch(() => {});
       return;
     }
     if (mod && e.key.toLowerCase() === 'l') {
@@ -2669,8 +2720,26 @@ async function handleAction(action, el, e) {
         nav('pro');
         break;
       case 'search':
-        openSearch();
+        focusSongsFilter().catch(() => {});
         break;
+      case 'songs-filter-clear': {
+        const input = document.getElementById('songsFilterInput');
+        if (input) {
+          input.value = '';
+          setSongsFilter('', { immediate: true });
+          input.focus();
+        }
+        break;
+      }
+      case 'list-filter-clear': {
+        const input = el.closest('.track-list')?.querySelector('.list-filter-input');
+        if (input) {
+          input.value = '';
+          applyDomFilter(input);
+          input.focus();
+        }
+        break;
+      }
       case 'toggle':
         await api.toggle();
         await refreshPlayer();
