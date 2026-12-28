@@ -672,13 +672,6 @@ function trackTableHTML(tracks, opts = {}) {
     : '';
   return `<div class="track-list">
     ${filterRow}
-    <div class="sel-bar" data-sel-bar hidden>
-      <span class="sel-info">已选 <b data-sel-count>0</b> 首</span>
-      <button class="btn soft sm" data-action="sel-play">${icon('play', 14)} 播放所选</button>
-      <button class="btn soft sm" data-action="sel-next">${icon('next', 14)} 下一首播放</button>
-      <button class="btn soft sm" data-action="sel-add">${icon('plus', 14)} 添加到歌单</button>
-      <button class="text-btn sel-clear" data-action="sel-clear">取消选择</button>
-    </div>
     <table class="track-table ${showAlbum ? '' : 'compact'}">
     <thead><tr><th class="col-idx"><button type="button" class="sel-all" data-action="sel-all" title="全选 / 取消全选" aria-label="全选或取消全选" aria-pressed="false"><span class="sel-all-ic">${icon('check', 11)}</span></button></th><th>标题</th>${showAlbum ? '<th class="col-album">专辑</th>' : ''}<th class="col-dur num">时长</th><th class="col-act"></th></tr></thead>
     <tbody>${rows}</tbody>
@@ -1364,12 +1357,6 @@ function syncSelectionUI() {
     allBtn.classList.toggle('checked', total > 0 && count >= total);
     allBtn.classList.toggle('partial', count > 0 && count < total);
     allBtn.setAttribute('aria-pressed', total > 0 && count >= total ? 'true' : 'false');
-  }
-  const bar = document.querySelector('#view .sel-bar');
-  if (bar) {
-    bar.hidden = count === 0;
-    const num = bar.querySelector('[data-sel-count]');
-    if (num) num.textContent = String(count);
   }
 }
 
@@ -2806,24 +2793,6 @@ async function handleAction(action, el, e) {
       case 'sel-all':
         selectAllRows();
         break;
-      case 'sel-clear':
-        clearSelection();
-        break;
-      case 'sel-play': {
-        const ids = selectedTrackIds();
-        if (ids.length) await playIds(ids, 0);
-        break;
-      }
-      case 'sel-next': {
-        const ids = selectedTrackIds();
-        if (ids.length) await addSelectedToNext(ids);
-        break;
-      }
-      case 'sel-add': {
-        const ids = selectedTrackIds();
-        if (ids.length) openAddToPlaylist(ids);
-        break;
-      }
       case 'play-ctx':
         playContext(d.ctx, Number(d.start || 0));
         break;
