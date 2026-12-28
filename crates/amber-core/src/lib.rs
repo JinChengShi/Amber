@@ -3,6 +3,7 @@
 //! The core is UI-agnostic. The Tauri shell translates these APIs into commands/events, and a future
 //! CLI or remote-control service can reuse the same engine.
 
+pub mod artists;
 pub mod covers;
 pub mod db;
 pub mod lyrics;
@@ -104,6 +105,87 @@ impl Amber {
             "本地没有歌词".into()
         });
         Ok(doc)
+    }
+
+    /// Resolves an artist photo: cached mapping → (if enabled) online lookup via NetEase.
+    /// Placeholder names such as "未知艺人" / "群星" are skipped. Failed lookups are cached
+    /// negatively for 30 days so we do not re-query the network on every page visit.
+    /// The DB lock is never held across network calls.
+    pub fn resolve_artist_image(self_guard: &Mutex<Db>, artist: &str, allow_online: bool, force_refresh: bool) -> Result<ArtistImage> {
+        const NEGATIVE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
+        let name = artist.trim();
+        let empty = |online: bool, message: Option<String>| ArtistImage {
+            artist: name.to_string(),
+            key: None,
+            source: String::new(),
+            online_attempted: online,
+            retryable: false,
+            message,
+        };
+        if artists::should_skip(name) {
+            return Ok(empty(false, None));
+        }
+
+        let online_enabled = {
+            let db = self_guard.lock().unwrap();
+            if let Some((key, source, fetched_at)) = db.get_artist_image(name)? {
+                if !key.is_empty() && covers::is_valid_key(&key) && db.covers_dir.join(format!("{key}.img")).exists() {
+                    return Ok(ArtistImage {
+                        artist: name.to_string(),
+                        key: Some(key),
+                        source,
+                        online_attempted: false,
+                        retryable: false,
+                        message: None,
+                    });
+                }
+                // Negative cache hit (or stale key whose file vanished): only re-query when forced or expired.
+                if key.is_empty() && !force_refresh && db::now_ms() - fetched_at < NEGATIVE_TTL_MS {
+                    return Ok(empty(false, Some("没有找到匹配的歌手照片".into())));
+                }
+            }
+            db.get_setting("online_artist_images").ok().flatten().as_deref() != Some("0")
+        };
+
+        if !allow_online || !online_enabled {
+            return Ok(empty(false, None));
+        }
+
+        let fetched = artists::fetch_artist_photo(name);
+        let db = self_guard.lock().unwrap();
+        match fetched {
+            artists::LookupOutcome::Found(photo) => {
+                if let Some(key) = covers::store_cover(&db.covers_dir, &photo.bytes) {
+                    let _ = db.set_artist_image(name, &key, &photo.source);
+                    Ok(ArtistImage {
+                        artist: name.to_string(),
+                        key: Some(key),
+                        source: photo.source,
+                        online_attempted: true,
+                        retryable: false,
+                        message: None,
+                    })
+                } else {
+                    let _ = db.set_artist_image(name, "", "");
+                    Ok(empty(true, Some("歌手照片无法缓存".into())))
+                }
+            }
+            artists::LookupOutcome::Transient(msg) => {
+                // Rate limited / network hiccup: do NOT negative-cache so it can retry later.
+                Ok(ArtistImage {
+                    artist: name.to_string(),
+                    key: None,
+                    source: String::new(),
+                    online_attempted: true,
+                    retryable: true,
+                    message: Some(msg),
+                })
+            }
+            artists::LookupOutcome::NotFound => {
+                let _ = db.set_artist_image(name, "", "");
+                Ok(empty(true, Some("没有找到匹配的歌手照片".into())))
+            }
+        }
     }
 }
 
@@ -361,5 +443,46 @@ mod tests {
     fn engine_handle_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<AudioEngine>();
+    }
+
+    #[test]
+    fn artist_image_cache_and_placeholders() {
+        let dir = tmp_dir("artist-img");
+        let data = dir.join("data");
+        let events: EventCallback = Arc::new(|_e| {});
+        let amber = Amber::open(&data, events).unwrap();
+
+        // Placeholder names are skipped without touching the cache.
+        let skipped = Amber::resolve_artist_image(&amber.db, "未知艺人", true, false).unwrap();
+        assert!(skipped.key.is_none());
+        assert!(!skipped.online_attempted);
+
+        // Online flag off: nothing fetched, nothing negative-cached.
+        let none = Amber::resolve_artist_image(&amber.db, "某些歌手", false, false).unwrap();
+        assert!(none.key.is_none());
+        assert!(!none.online_attempted);
+        assert!(amber.db.lock().unwrap().get_artist_image("某些歌手").unwrap().is_none());
+
+        // Setting off: even with allow_online, no network call and no cache entry.
+        amber.db.lock().unwrap().set_setting("online_artist_images", "0").unwrap();
+        let off = Amber::resolve_artist_image(&amber.db, "某些歌手", true, false).unwrap();
+        assert!(off.key.is_none());
+        assert!(!off.online_attempted);
+        assert!(amber.db.lock().unwrap().get_artist_image("某些歌手").unwrap().is_none());
+
+        // A cached mapping is returned even with online disabled.
+        let key = {
+            let db = amber.db.lock().unwrap();
+            let key = covers::store_cover(&db.covers_dir, b"not-a-real-image").unwrap();
+            db.set_artist_image("缓存歌手", &key, "local").unwrap();
+            key
+        };
+        let cached = Amber::resolve_artist_image(&amber.db, "缓存歌手", false, false).unwrap();
+        assert_eq!(cached.key.as_deref(), Some(key.as_str()));
+        assert!(!cached.online_attempted);
+        let map = amber.db.lock().unwrap().all_artist_images().unwrap();
+        assert_eq!(map.get("缓存歌手").map(String::as_str), Some(key.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

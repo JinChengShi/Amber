@@ -28,6 +28,10 @@ export const api = {
   artistTracks: (artist, sort) => call('artist_tracks', { artist, sort }),
   search: (q, limit = 40) => call('search_library', { q, limit }),
   cover: (key) => call('cover_data', { key }),
+  coversDir: () => call('covers_dir'),
+  artistImages: () => call('list_artist_images'),
+  artistImage: (artist, allowOnline = true, forceRefresh = false) =>
+    call('get_artist_image', { artist, allowOnline, forceRefresh }),
 
   // favorites & history
   toggleFavorite: (trackId) => call('toggle_favorite', { trackId }),

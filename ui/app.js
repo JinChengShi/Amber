@@ -41,7 +41,14 @@ const S = {
   info: {},
   liked: new Set(),
   covers: new Map(),
-  coverPending: new Map(),
+  coversDir: '',
+  coverBase: '',
+  artistImgs: new Map(),
+  artistPending: new Map(),
+  artistQueue: [],
+  artistActive: 0,
+  artistPauseUntil: 0,
+  artistBackoff: 10000,
   player: {
     status: 'stopped',
     current: null,
@@ -94,6 +101,7 @@ const $ = (id) => document.getElementById(id);
 async function init() {
   bindGlobalEvents();
   await refreshLibraryData();
+  await initAssetBase();
   const [info, snap] = await Promise.all([api.info().catch(() => ({})), api.playerState().catch(() => null)]);
   S.info = info || {};
   if (snap) S.player = snap;
@@ -126,7 +134,7 @@ function applySettingsToBody() {
 // ---------------------------------------------------------------------------- data loading
 
 async function refreshLibraryData() {
-  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor] = await Promise.all([
+  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs] = await Promise.all([
     api.stats(),
     api.albums(),
     api.artists(),
@@ -135,6 +143,7 @@ async function refreshLibraryData() {
     api.settings(),
     api.liked(),
     api.doctor(),
+    api.artistImages().catch(() => ({})),
   ]);
   S.stats = stats;
   S.albums = albums;
@@ -144,6 +153,25 @@ async function refreshLibraryData() {
   S.settings = settings;
   S.doctor = doctor || {};
   S.liked = new Set(likedTracks.map((t) => t.id));
+  S.artistImgs = new Map(Object.entries(artistImgs || {}));
+}
+
+// 封面与歌手照片都存放在应用数据目录的 covers 文件夹里。用 Tauri asset 协议直接读取磁盘
+// 文件（并交给 WebView 缓存），不再通过 IPC 逐个传 base64——那样 6000+ 张封面会非常慢。
+async function initAssetBase() {
+  try {
+    S.coversDir = await api.coversDir();
+    const cvt = window.__TAURI__?.core?.convertFileSrc;
+    S.coverBase = cvt ? cvt(S.coversDir) : '';
+  } catch (e) {
+    console.warn('initAssetBase', e);
+    S.coverBase = '';
+  }
+}
+
+function coverUrl(key) {
+  if (!key || !S.coverBase || !/^[A-Za-z0-9]{1,64}$/.test(key)) return null;
+  return `${S.coverBase}${key}.img`;
 }
 
 async function refreshLibraryLight() {
@@ -306,38 +334,190 @@ function renderTopbar() {
 
 // ---------------------------------------------------------------------------- covers / ambient
 
-async function hydrateCovers(root = document) {
-  const els = [...root.querySelectorAll('[data-cover-key]')];
-  for (const el of els) {
-    const key = el.dataset.coverKey;
-    if (!key || el.dataset.coverLoaded === '1') continue;
-    let url = S.covers.get(key);
-    if (url === undefined) {
-      let pending = S.coverPending.get(key);
-      if (!pending) {
-        pending = api
-          .cover(key)
-          .then((u) => {
-            S.covers.set(key, u || null);
-            S.coverPending.delete(key);
-            return u || null;
-          })
-          .catch(() => {
-            S.covers.set(key, null);
-            S.coverPending.delete(key);
-            return null;
-          });
-        S.coverPending.set(key, pending);
-      }
-      url = await pending;
-    }
-    if (!url || !el.isConnected) continue;
-    el.dataset.coverLoaded = '1';
-    el.style.backgroundImage = `url("${url}")`;
-    el.classList.add('has-img');
-    el.classList.remove('ph');
-    el.querySelectorAll('.cover-glyph, .avatar span, span').forEach((g) => g.remove());
+// 封面懒加载：只给进入视口（含前后一屏余量）的元素挂载图片，避免一次渲染几千张封面。
+let coverIO = null;
+const coverTracked = new Set();
+
+function applyCover(el, key) {
+  if (!el || !el.isConnected || !key) return;
+  const url = S.covers.get(key) || coverUrl(key);
+  if (!url) return;
+  S.covers.set(key, url);
+  el.dataset.coverLoaded = '1';
+  el.style.backgroundImage = `url("${url}")`;
+  el.classList.add('has-img');
+  el.classList.remove('ph');
+  el.querySelectorAll('.cover-glyph, span').forEach((g) => g.remove());
+}
+
+function hydrateCovers(root = document) {
+  if (!coverIO) {
+    coverIO = new IntersectionObserver(
+      (entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          const el = en.target;
+          coverIO.unobserve(el);
+          coverTracked.delete(el);
+          if (el.dataset.coverKey) applyCover(el, el.dataset.coverKey);
+        }
+      },
+      { rootMargin: '600px 0px' }
+    );
   }
+  // 清理已从 DOM 移除的旧元素，避免反复切页后观察列表越积越多。
+  for (const el of coverTracked) {
+    if (!el.isConnected) {
+      coverIO.unobserve(el);
+      coverTracked.delete(el);
+    }
+  }
+  root.querySelectorAll('[data-cover-key]').forEach((el) => {
+    if (el.dataset.coverLoaded === '1' || coverTracked.has(el)) return;
+    coverTracked.add(el);
+    coverIO.observe(el);
+  });
+}
+
+// 歌手照片：本地有缓存直接显示；没有且开启了在线获取时，进入视口后按队列并发查找（最多 2 个），
+// 找到后缓存到本机并写回数据库，下次打开无需联网。
+const SKIP_ARTIST_NAMES = new Set([
+  '未知艺人',
+  '未知艺术家',
+  '未知歌手',
+  '未知',
+  '群星',
+  'Various Artists',
+  'Various',
+  'V.A.',
+  'VA',
+  'Unknown',
+  'Unknown Artist',
+]);
+
+function artistImagesEnabled() {
+  return S.settings.online_artist_images !== '0';
+}
+
+let artistIO = null;
+const artistTracked = new Set();
+
+function applyArtistImage(name, key) {
+  if (!key) return;
+  document.querySelectorAll('.avatar[data-artist-name]').forEach((el) => {
+    if (el.dataset.artistName === name) applyCover(el, key);
+  });
+}
+
+function requestArtistImage(name) {
+  if (!name || S.artistImgs.has(name) || S.artistPending.has(name)) return;
+  S.artistPending.set(name, true);
+  S.artistQueue.push({ name, tries: 0 });
+  pumpArtistQueue();
+}
+
+let artistPumpTimer = null;
+const ARTIST_GAP_MS = 1200;
+const ARTIST_BACKOFF_START_MS = 10000;
+const ARTIST_BACKOFF_MAX_MS = 120000;
+
+function scheduleArtistPump(ms) {
+  if (artistPumpTimer) return;
+  artistPumpTimer = setTimeout(() => {
+    artistPumpTimer = null;
+    pumpArtistQueue();
+  }, ms);
+}
+
+// 串行 + 间隔请求：歌手搜索接口对高频请求会限流，并发一高就可能返回“操作频繁”。
+// 被限流时不写入缓存并进入指数退避，恢复后自动继续。
+function pumpArtistQueue() {
+  if (S.artistActive >= 1 || !S.artistQueue.length) return;
+  const wait = Math.max(0, (S.artistPauseUntil || 0) - Date.now());
+  if (wait > 0) {
+    scheduleArtistPump(wait);
+    return;
+  }
+  const job = S.artistQueue.shift();
+  S.artistActive = 1;
+  api
+    .artistImage(job.name, true, false)
+    .then((res) => {
+      if (res?.retryable) {
+        job.tries = (job.tries || 0) + 1;
+        if (job.tries <= 3) S.artistQueue.unshift(job);
+        else S.artistPending.delete(job.name);
+        const backoff = S.artistBackoff || ARTIST_BACKOFF_START_MS;
+        S.artistPauseUntil = Date.now() + backoff;
+        S.artistBackoff = Math.min(ARTIST_BACKOFF_MAX_MS, backoff * 2);
+        return;
+      }
+      S.artistBackoff = ARTIST_BACKOFF_START_MS;
+      const key = res?.key || null;
+      S.artistImgs.set(job.name, key);
+      S.artistPending.delete(job.name);
+      if (key) {
+        applyArtistImage(job.name, key);
+      } else {
+        document.querySelectorAll('.avatar[data-artist-name]').forEach((el) => {
+          if (el.dataset.artistName === job.name) el.dataset.artistDone = '1';
+        });
+      }
+    })
+    .catch(() => {
+      // 网络 / IPC 失败不写入负缓存，下次进入页面还可以重试。
+      S.artistPending.delete(job.name);
+    })
+    .finally(() => {
+      S.artistActive = 0;
+      if (S.artistQueue.length) scheduleArtistPump(ARTIST_GAP_MS);
+    });
+}
+
+function hydrateArtistAvatars(root = document) {
+  if (!artistIO) {
+    artistIO = new IntersectionObserver(
+      (entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          const el = en.target;
+          artistIO.unobserve(el);
+          artistTracked.delete(el);
+          const name = el.dataset.artistName;
+          if (name) requestArtistImage(name);
+        }
+      },
+      { rootMargin: '200px 0px' }
+    );
+  }
+  for (const el of artistTracked) {
+    if (!el.isConnected) {
+      artistIO.unobserve(el);
+      artistTracked.delete(el);
+    }
+  }
+  // 已缓存的照片直接挂上（含模板里已带 data-cover-key 的）；其余进入视口后再按队列查找。
+  root.querySelectorAll('.avatar[data-artist-name]').forEach((el) => {
+    if (el.dataset.coverLoaded === '1' || el.dataset.artistDone === '1' || artistTracked.has(el)) return;
+    const name = el.dataset.artistName;
+    if (!name) return;
+    if (el.dataset.coverKey) {
+      applyCover(el, el.dataset.coverKey);
+      return;
+    }
+    if (S.artistImgs.has(name)) {
+      const key = S.artistImgs.get(name);
+      if (key) applyCover(el, key);
+      else el.dataset.artistDone = '1';
+      return;
+    }
+    if (!artistImagesEnabled() || SKIP_ARTIST_NAMES.has(name.trim())) {
+      el.dataset.artistDone = '1';
+      return;
+    }
+    artistTracked.add(el);
+    artistIO.observe(el);
+  });
 }
 
 function setAmbient(rgb) {
@@ -407,6 +587,8 @@ function sampleColor(url) {
       }
     };
     img.onerror = () => resolve(null);
+    // asset 协议会回传 Access-Control-Allow-Origin，带上 crossOrigin 后 canvas 仍可读取像素取色。
+    img.crossOrigin = 'anonymous';
     img.src = url;
   });
 }
@@ -520,7 +702,7 @@ function viewArtists() {
   return `<div class="artist-grid">${S.artists
     .map(
       (a) => `<button class="artist-card" data-action="open-artist" data-name="${esc(a.name)}">
-        ${avatarHTML(a.coverKey, a.name)}
+        ${avatarHTML(a.name, S.artistImgs.get(a.name) || null)}
         <div class="name">${esc(a.name)}</div>
         <div class="sub">${a.albumCount} 张专辑 · ${a.trackCount} 首</div>
       </button>`
@@ -538,10 +720,9 @@ async function viewArtist(params) {
   addCtx(ctxKey, tracks);
   const summary = S.artists.find((a) => a.name === name);
   const total = tracks.reduce((s, t) => s + (t.durationMs || 0), 0);
-  const cover = summary?.coverKey || tracks.find((t) => t.coverKey)?.coverKey || null;
   return `${backLink('返回艺人')}
     <section class="artist-hero">
-      ${avatarHTML(cover, name)}
+      ${avatarHTML(name, S.artistImgs.get(name) || null)}
       <div style="min-width:0">
         <div class="eyebrow">艺人</div>
         <h1 class="display">${esc(name)}</h1>
@@ -777,6 +958,7 @@ function viewPro() {
 function viewSettings() {
   const s = S.stats || {};
   const online = S.settings.online_lyrics_enabled === '1';
+  const artistPhotos = S.settings.online_artist_images !== '0';
   const reduce = S.settings.reduce_motion === '1';
   const out = S.player.output;
   const rootRows = S.roots.length
@@ -819,6 +1001,13 @@ function viewSettings() {
         </div>
         <div class="sr-side"><button class="btn soft sm" data-action="clear-lyrics-cache">清空歌词缓存</button></div>
       </div>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">自动获取歌手照片</div>
+          <div class="sr-desc">打开艺人列表或艺人页时，按歌手名向 QQ 音乐搜索并下载头像（只发送歌手名），压缩后缓存在本机；找不到匹配时保留首字母头像。关闭后不再发起新的查询，已经缓存的照片仍会显示。</div>
+        </div>
+        <div class="sr-side"><button class="switch ${artistPhotos ? 'on' : ''}" data-action="toggle-artist-images" role="switch" aria-checked="${artistPhotos}" aria-label="自动获取歌手照片"></button></div>
+      </div>
     </div>
 
     <div class="card">
@@ -839,13 +1028,14 @@ function viewSettings() {
 
     <div class="card">
       <h3>${icon('lock', 18)} 隐私与关于</h3>
-      <p class="card-desc">没有账号、没有广告、没有内购、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、或检查更新时。源文件除你确认的写回外不会被修改，永不删除音频文件。</p>
+      <p class="card-desc">没有账号、没有广告、没有内购、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、获取歌手照片或检查更新时。源文件除你确认的写回外不会被修改，永不删除音频文件。</p>
       <div class="kv">
         <div class="k">应用</div><div class="v">${esc(S.info.name || '琥珀 Amber')} v${esc(S.info.version || '0.1.0')}</div>
         <div class="k">核心引擎</div><div class="v">${esc(S.info.engine || 'Rust · rodio/symphonia · SQLite')}</div>
         <div class="k">数据位置</div><div class="v">系统应用数据目录（可在系统设置中查看与备份）</div>
         <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）</div>
         <div class="k">歌词在线来源</div><div class="v">LRCLIB（公开接口）；酷狗、网易云音乐（非官方可移除适配层）</div>
+        <div class="k">歌手照片来源</div><div class="v">QQ 音乐（仅按歌手名搜索，非官方可移除适配层，可在设置中关闭）</div>
       </div>
     </div>
   </div>`;
@@ -1054,7 +1244,8 @@ async function render() {
   host.innerHTML = `<div class="page">${html}</div>`;
   host.scrollTop = 0;
   S.activeLyricIndex = -1;
-  await hydrateCovers(host);
+  hydrateCovers(host);
+  hydrateArtistAvatars(host);
   if (token !== S.renderToken) return;
   markPlayingRows(S.player.current?.id);
   if (view === 'listen') {
@@ -1376,6 +1567,7 @@ function openSearch() {
         last = res;
         resultsEl.innerHTML = searchResultsHTML(res, q);
         hydrateCovers(wrap);
+        hydrateArtistAvatars(wrap);
       } catch (e) {
         resultsEl.innerHTML = `<div class="search-empty">搜索出错：${esc(e.message)}</div>`;
       }
@@ -1458,7 +1650,7 @@ function searchResultsHTML(res, q) {
     html += ar
       .map(
         (x) => `<button class="sr-row" data-sr="artist" data-name="${esc(x.name)}">
-          ${avatarHTML(x.coverKey, x.name)}
+          ${avatarHTML(x.name, S.artistImgs.get(x.name) || null)}
           <div class="sr-main"><div class="sr-name">${esc(x.name)}</div><div class="sr-sub">${x.albumCount} 张专辑 · ${x.trackCount} 首</div></div>
           <span class="sr-kind">艺人</span>
         </button>`
@@ -2079,6 +2271,18 @@ async function handleAction(action, el, e) {
       case 'toggle-online':
         await toggleOnlineLyricsFlow();
         break;
+      case 'toggle-artist-images': {
+        const next = !artistImagesEnabled();
+        try {
+          await api.setSetting('online_artist_images', next ? '1' : '0');
+          S.settings.online_artist_images = next ? '1' : '0';
+          toast(next ? '已开启自动获取歌手照片' : '已关闭自动获取歌手照片，已有照片仍会显示', 'ok');
+          if (S.route.view === 'settings') render();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+        break;
+      }
       case 'clear-lyrics-cache': {
         const ok = await confirmDialog({ title: '清空歌词缓存？', desc: '在线查找与手动导入的歌词缓存会被清除，本地 .lrc / .krc 文件和内嵌歌词不受影响。下次播放时会重新查询。', okText: '清空缓存' });
         if (!ok) break;

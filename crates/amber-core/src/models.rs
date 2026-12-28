@@ -269,3 +269,21 @@ impl LyricsDoc {
         self.lines.is_empty()
     }
 }
+
+/// Artist photo resolution result. `key` is a cover-cache key (`<key>.img`) or None when the
+/// artist has no cached photo. `online_attempted` is true when an online lookup ran this time.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistImage {
+    pub artist: String,
+    pub key: Option<String>,
+    pub source: String,
+    #[serde(default)]
+    pub online_attempted: bool,
+    /// True when the online source was unreachable / rate-limited — the UI may retry later
+    /// without a negative cache entry getting in the way.
+    #[serde(default)]
+    pub retryable: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}

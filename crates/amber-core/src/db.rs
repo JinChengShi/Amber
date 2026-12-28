@@ -273,6 +273,12 @@ impl Db {
                 payload TEXT NOT NULL,
                 fetched_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS artist_images (
+                artist TEXT PRIMARY KEY,
+                key TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT '',
+                fetched_at INTEGER NOT NULL DEFAULT 0
+            );
             "#,
         )?;
         Ok(())
@@ -1070,6 +1076,43 @@ impl Db {
             params![track_id, has_lyrics as i64, source],
         )?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------------ artist images
+
+    /// Returns `(key, source, fetched_at)`. An empty `key` is a negative cache entry
+    /// (lookup attempted, no suitable photo found).
+    pub fn get_artist_image(&self, artist: &str) -> Result<Option<(String, String, i64)>> {
+        let r = self
+            .conn
+            .query_row(
+                "SELECT key, source, fetched_at FROM artist_images WHERE artist = ?1",
+                params![artist],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(r)
+    }
+
+    pub fn set_artist_image(&self, artist: &str, key: &str, source: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO artist_images(artist, key, source, fetched_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(artist) DO UPDATE SET key = excluded.key, source = excluded.source, fetched_at = excluded.fetched_at",
+            params![artist, key, source, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// All cached positive mappings `artist -> cover key` (negative entries are omitted).
+    pub fn all_artist_images(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT artist, key FROM artist_images WHERE key <> ''")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut map = HashMap::new();
+        for r in rows {
+            let (artist, key) = r?;
+            map.insert(artist, key);
+        }
+        Ok(map)
     }
 
     // ------------------------------------------------------------------ stats

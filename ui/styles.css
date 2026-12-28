@@ -631,6 +631,11 @@ a {
   color: inherit;
   min-width: 0;
 }
+.album-grid > *,
+.artist-grid > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+}
 .album-card .cover-art {
   transition: transform 0.22s ease, box-shadow 0.22s ease;
 }

@@ -123,14 +123,11 @@ export function coverHTML(key, seed, cls = '') {
   return `<div class="cover-art ph ${cls}" style="${style}"><span class="cover-glyph">${glyph}</span></div>`;
 }
 
-export function avatarHTML(key, name) {
+export function avatarHTML(name, key = null) {
   const pal = paletteFor(name || key || 'amber');
   const initial = esc(String(name || '?').trim().charAt(0) || '?');
   const style = `--c1:${pal[0]};--c2:${pal[1]}`;
-  if (key) {
-    return `<div class="avatar" data-cover-key="${esc(key)}" style="${style}"><span>${initial}</span></div>`;
-  }
-  return `<div class="avatar" style="${style}"><span>${initial}</span></div>`;
+  return `<div class="avatar" data-artist-name="${esc(name)}"${key ? ` data-cover-key="${esc(key)}"` : ''} style="${style}"><span>${initial}</span></div>`;
 }
 
 export function seekbarHTML(kind) {

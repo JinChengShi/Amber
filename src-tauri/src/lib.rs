@@ -192,6 +192,44 @@ async fn cover_data(state: State<'_, AppState>, key: String) -> CmdResult<Option
     Ok(covers::cover_data_url(&db.covers_dir, &key))
 }
 
+/// Directory holding cached cover / artist images, with a trailing separator. The UI turns
+/// `<dir><key>.img` into an `asset://` URL so images load straight from disk (no IPC / base64).
+#[tauri::command]
+async fn covers_dir(state: State<'_, AppState>) -> CmdResult<String> {
+    let db = state.amber.db.lock().unwrap();
+    let dir = db.covers_dir.to_string_lossy();
+    let sep = std::path::MAIN_SEPARATOR;
+    if dir.ends_with(['/', '\\']) {
+        Ok(dir.to_string())
+    } else {
+        Ok(format!("{dir}{sep}"))
+    }
+}
+
+#[tauri::command]
+async fn list_artist_images(state: State<'_, AppState>) -> CmdResult<HashMap<String, String>> {
+    let db = state.amber.db.lock().unwrap();
+    db.all_artist_images().map_err(e2s)
+}
+
+#[tauri::command]
+async fn get_artist_image(
+    state: State<'_, AppState>,
+    artist: String,
+    allow_online: Option<bool>,
+    force_refresh: Option<bool>,
+) -> CmdResult<ArtistImage> {
+    // Network lookup is blocking; keep it off the async runtime's worker threads.
+    let amber = state.amber.clone();
+    let allow_online = allow_online.unwrap_or(true);
+    let force_refresh = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        Amber::resolve_artist_image(&amber.db, &artist, allow_online, force_refresh).map_err(e2s)
+    })
+    .await
+    .map_err(|e| format!("歌手照片查找任务异常：{e}"))?
+}
+
 // ---------------------------------------------------------------------------- favorites / history
 
 #[tauri::command]
@@ -498,6 +536,9 @@ pub fn run() {
             artist_tracks,
             search_library,
             cover_data,
+            covers_dir,
+            list_artist_images,
+            get_artist_image,
             toggle_favorite,
             list_liked,
             list_recent,
