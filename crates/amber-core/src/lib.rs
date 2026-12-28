@@ -5,6 +5,7 @@
 
 pub mod artists;
 pub mod covers;
+pub mod credits;
 pub mod db;
 pub mod lyrics;
 pub mod models;
@@ -319,6 +320,83 @@ mod tests {
         assert_eq!(res2.total_found, 0);
         let msg2 = res2.message.unwrap_or_default();
         assert!(msg2.contains("2 个其他文件"), "msg2={msg2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn splits_collaboration_credits_when_grouping_artists() {
+        let dir = tmp_dir("artists-split");
+        let db = Db::open(&dir.join("data")).unwrap();
+        let mk = |p: &str, title: &str, artist: &str, album: &str| db::NewTrack {
+            path: p.into(),
+            filename: p.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            album_artist: artist.into(),
+            track_no: 0,
+            disc_no: 0,
+            year: 2024,
+            genre: "流行".into(),
+            duration_ms: 1000,
+            format: "flac".into(),
+            sample_rate: 44100,
+            bit_depth: 16,
+            bitrate: 900,
+            channels: 2,
+            file_size: 1,
+            mtime: 1,
+            cover_key: None,
+            has_embedded_lyrics: false,
+        };
+        db.upsert_track(&mk("a.flac", "A", "A-Lin、叶蒨文", "Album X"), 1).unwrap();
+        db.upsert_track(&mk("b.flac", "B", "A-Lin", "Album Y"), 1).unwrap();
+        db.upsert_track(&mk("c.flac", "C", "周杰伦/费玉清", "Album Z"), 1).unwrap();
+        db.upsert_track(&mk("d.flac", "D", "陈奕迅 feat. 王菲", "Album W"), 1).unwrap();
+        db.upsert_track(&mk("e.flac", "E", "Simon & Garfunkel", "Album S"), 1).unwrap();
+
+        let artists = db.list_artists().unwrap();
+        let names: Vec<&str> = artists.iter().map(|a| a.name.as_str()).collect();
+        for expected in ["A-Lin", "叶蒨文", "周杰伦", "费玉清", "陈奕迅", "王菲", "Simon & Garfunkel"] {
+            assert!(names.contains(&expected), "missing artist {expected} in {names:?}");
+        }
+        assert!(!names.iter().any(|n| n.contains('、') || n.contains('/') || n.contains("feat.")), "raw credits leaked: {names:?}");
+        let a_lin = artists.iter().find(|a| a.name == "A-Lin").unwrap();
+        assert_eq!(a_lin.track_count, 2);
+        assert_eq!(a_lin.album_count, 2);
+        let ye = artists.iter().find(|a| a.name == "叶蒨文").unwrap();
+        assert_eq!(ye.track_count, 1);
+        assert_eq!(ye.album_count, 1);
+        // Stats count individual artists, not raw credit strings.
+        assert_eq!(db.library_stats().unwrap().artist_count, 7);
+
+        // Artist detail: a split member finds the collaboration track plus their solo tracks.
+        let ye_tracks = db
+            .list_tracks(&TrackQuery { artist: Some("叶蒨文".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(ye_tracks.len(), 1);
+        assert_eq!(ye_tracks[0].title, "A");
+        assert_eq!(
+            db.count_tracks(&TrackQuery { artist: Some("叶蒨文".into()), ..Default::default() }).unwrap(),
+            1
+        );
+        let alin_tracks = db
+            .list_tracks(&TrackQuery { artist: Some("A-Lin".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(alin_tracks.len(), 2);
+        // The raw combined credit is no longer an artist of its own.
+        let combined = db
+            .list_tracks(&TrackQuery { artist: Some("A-Lin、叶蒨文".into()), ..Default::default() })
+            .unwrap();
+        assert!(combined.is_empty());
+
+        // Search by a member name returns the individual artist with aggregated counts.
+        let res = db.search("叶蒨文", 10).unwrap();
+        assert!(res.artists.iter().any(|a| a.name == "叶蒨文"));
+        assert!(!res.artists.iter().any(|a| a.name.contains('、')));
+        let res2 = db.search("a-lin", 10).unwrap();
+        let a2 = res2.artists.iter().find(|a| a.name == "A-Lin").unwrap();
+        assert_eq!(a2.track_count, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

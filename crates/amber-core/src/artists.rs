@@ -200,24 +200,14 @@ fn fetch_qq(name: &str) -> LookupOutcome {
 /// For collaboration credits like "A-Lin、叶蒨文" or "周杰伦/费玉清", falls back to the first
 /// listed artist when the full string has no match of its own.
 fn primary_artist(name: &str) -> Option<String> {
-    let lower = name.to_lowercase();
-    let mut cut = name.len();
-    for sep in ["、", "/", ",", "，", ";", "；", "×", " x ", " feat", " ft."] {
-        if let Some(i) = lower.find(sep) {
-            if i > 0 && i < cut && name.is_char_boundary(i) {
-                cut = i;
-            }
+    let parts = crate::credits::split_artists(name);
+    if parts.len() > 1 {
+        let first = parts[0].trim();
+        if first.chars().count() >= 2 && !should_skip(first) {
+            return Some(first.to_string());
         }
     }
-    if cut >= name.len() {
-        return None;
-    }
-    let first = name[..cut].trim();
-    if first.chars().count() >= 2 && !should_skip(first) {
-        Some(first.to_string())
-    } else {
-        None
-    }
+    None
 }
 
 /// Looks an artist photo up online. Never fails hard; returns NotFound when nothing suitable
