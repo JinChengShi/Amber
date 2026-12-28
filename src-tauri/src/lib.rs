@@ -40,19 +40,19 @@ fn normalize_folder(path: &str) -> PathBuf {
 // ---------------------------------------------------------------------------- library commands
 
 #[tauri::command]
-fn library_stats(state: State<'_, AppState>) -> CmdResult<LibraryStats> {
+async fn library_stats(state: State<'_, AppState>) -> CmdResult<LibraryStats> {
     let db = state.amber.db.lock().unwrap();
     db.library_stats().map_err(e2s)
 }
 
 #[tauri::command]
-fn list_scan_roots(state: State<'_, AppState>) -> CmdResult<Vec<ScanRoot>> {
+async fn list_scan_roots(state: State<'_, AppState>) -> CmdResult<Vec<ScanRoot>> {
     let db = state.amber.db.lock().unwrap();
     db.list_scan_roots().map_err(e2s)
 }
 
 #[tauri::command]
-fn add_scan_root(state: State<'_, AppState>, path: String) -> CmdResult<Vec<ScanRoot>> {
+async fn add_scan_root(state: State<'_, AppState>, path: String) -> CmdResult<Vec<ScanRoot>> {
     let folder = normalize_folder(&path);
     if !folder.is_dir() {
         return Err(format!("不是有效的文件夹：{}", folder.display()));
@@ -64,14 +64,14 @@ fn add_scan_root(state: State<'_, AppState>, path: String) -> CmdResult<Vec<Scan
 }
 
 #[tauri::command]
-fn remove_scan_root(state: State<'_, AppState>, path: String) -> CmdResult<Vec<ScanRoot>> {
+async fn remove_scan_root(state: State<'_, AppState>, path: String) -> CmdResult<Vec<ScanRoot>> {
     let db = state.amber.db.lock().unwrap();
     db.remove_scan_root(&path).map_err(e2s)?;
     db.list_scan_roots().map_err(e2s)
 }
 
 #[tauri::command]
-fn scan_library(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     let roots = {
         let db = state.amber.db.lock().unwrap();
         db.enabled_roots().map_err(e2s)?
@@ -122,43 +122,43 @@ fn scan_library(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
 }
 
 #[tauri::command]
-fn list_tracks(state: State<'_, AppState>, q: Option<TrackQuery>) -> CmdResult<Vec<Track>> {
+async fn list_tracks(state: State<'_, AppState>, q: Option<TrackQuery>) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     db.list_tracks(&q.unwrap_or_default()).map_err(e2s)
 }
 
 #[tauri::command]
-fn count_tracks(state: State<'_, AppState>, q: Option<TrackQuery>) -> CmdResult<i64> {
+async fn count_tracks(state: State<'_, AppState>, q: Option<TrackQuery>) -> CmdResult<i64> {
     let db = state.amber.db.lock().unwrap();
     db.count_tracks(&q.unwrap_or_default()).map_err(e2s)
 }
 
 #[tauri::command]
-fn get_track(state: State<'_, AppState>, id: i64) -> CmdResult<Option<Track>> {
+async fn get_track(state: State<'_, AppState>, id: i64) -> CmdResult<Option<Track>> {
     let db = state.amber.db.lock().unwrap();
     db.track_by_id(id).map_err(e2s)
 }
 
 #[tauri::command]
-fn list_albums(state: State<'_, AppState>) -> CmdResult<Vec<AlbumSummary>> {
+async fn list_albums(state: State<'_, AppState>) -> CmdResult<Vec<AlbumSummary>> {
     let db = state.amber.db.lock().unwrap();
     db.list_albums().map_err(e2s)
 }
 
 #[tauri::command]
-fn list_artists(state: State<'_, AppState>) -> CmdResult<Vec<ArtistSummary>> {
+async fn list_artists(state: State<'_, AppState>) -> CmdResult<Vec<ArtistSummary>> {
     let db = state.amber.db.lock().unwrap();
     db.list_artists().map_err(e2s)
 }
 
 #[tauri::command]
-fn list_genres(state: State<'_, AppState>) -> CmdResult<Vec<(String, i64)>> {
+async fn list_genres(state: State<'_, AppState>) -> CmdResult<Vec<(String, i64)>> {
     let db = state.amber.db.lock().unwrap();
     db.list_genres().map_err(e2s)
 }
 
 #[tauri::command]
-fn album_tracks(state: State<'_, AppState>, album: String, album_artist: Option<String>) -> CmdResult<Vec<Track>> {
+async fn album_tracks(state: State<'_, AppState>, album: String, album_artist: Option<String>) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     let q = TrackQuery {
         album: Some(album),
@@ -170,7 +170,7 @@ fn album_tracks(state: State<'_, AppState>, album: String, album_artist: Option<
 }
 
 #[tauri::command]
-fn artist_tracks(state: State<'_, AppState>, artist: String, sort: Option<String>) -> CmdResult<Vec<Track>> {
+async fn artist_tracks(state: State<'_, AppState>, artist: String, sort: Option<String>) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     let q = TrackQuery {
         artist: Some(artist),
@@ -181,13 +181,13 @@ fn artist_tracks(state: State<'_, AppState>, artist: String, sort: Option<String
 }
 
 #[tauri::command]
-fn search_library(state: State<'_, AppState>, q: String, limit: Option<i64>) -> CmdResult<SearchResults> {
+async fn search_library(state: State<'_, AppState>, q: String, limit: Option<i64>) -> CmdResult<SearchResults> {
     let db = state.amber.db.lock().unwrap();
     db.search(&q, limit.unwrap_or(50)).map_err(e2s)
 }
 
 #[tauri::command]
-fn cover_data(state: State<'_, AppState>, key: String) -> CmdResult<Option<String>> {
+async fn cover_data(state: State<'_, AppState>, key: String) -> CmdResult<Option<String>> {
     let db = state.amber.db.lock().unwrap();
     Ok(covers::cover_data_url(&db.covers_dir, &key))
 }
@@ -195,25 +195,25 @@ fn cover_data(state: State<'_, AppState>, key: String) -> CmdResult<Option<Strin
 // ---------------------------------------------------------------------------- favorites / history
 
 #[tauri::command]
-fn toggle_favorite(state: State<'_, AppState>, track_id: i64) -> CmdResult<bool> {
+async fn toggle_favorite(state: State<'_, AppState>, track_id: i64) -> CmdResult<bool> {
     let db = state.amber.db.lock().unwrap();
     db.toggle_favorite(track_id).map_err(e2s)
 }
 
 #[tauri::command]
-fn list_liked(state: State<'_, AppState>) -> CmdResult<Vec<Track>> {
+async fn list_liked(state: State<'_, AppState>) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     db.list_liked().map_err(e2s)
 }
 
 #[tauri::command]
-fn list_recent(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<Track>> {
+async fn list_recent(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     db.list_recent(limit.unwrap_or(80)).map_err(e2s)
 }
 
 #[tauri::command]
-fn list_top(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<Track>> {
+async fn list_top(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     db.list_top(limit.unwrap_or(80)).map_err(e2s)
 }
@@ -221,13 +221,13 @@ fn list_top(state: State<'_, AppState>, limit: Option<i64>) -> CmdResult<Vec<Tra
 // ---------------------------------------------------------------------------- playlists
 
 #[tauri::command]
-fn list_playlists(state: State<'_, AppState>) -> CmdResult<Vec<PlaylistSummary>> {
+async fn list_playlists(state: State<'_, AppState>) -> CmdResult<Vec<PlaylistSummary>> {
     let db = state.amber.db.lock().unwrap();
     db.list_playlists().map_err(e2s)
 }
 
 #[tauri::command]
-fn create_playlist(state: State<'_, AppState>, name: String) -> CmdResult<i64> {
+async fn create_playlist(state: State<'_, AppState>, name: String) -> CmdResult<i64> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err("歌单名不能为空".into());
@@ -237,7 +237,7 @@ fn create_playlist(state: State<'_, AppState>, name: String) -> CmdResult<i64> {
 }
 
 #[tauri::command]
-fn rename_playlist(state: State<'_, AppState>, id: i64, name: String) -> CmdResult<()> {
+async fn rename_playlist(state: State<'_, AppState>, id: i64, name: String) -> CmdResult<()> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err("歌单名不能为空".into());
@@ -247,31 +247,31 @@ fn rename_playlist(state: State<'_, AppState>, id: i64, name: String) -> CmdResu
 }
 
 #[tauri::command]
-fn delete_playlist(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
+async fn delete_playlist(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let db = state.amber.db.lock().unwrap();
     db.delete_playlist(id).map_err(e2s)
 }
 
 #[tauri::command]
-fn playlist_detail(state: State<'_, AppState>, id: i64) -> CmdResult<Option<PlaylistDetail>> {
+async fn playlist_detail(state: State<'_, AppState>, id: i64) -> CmdResult<Option<PlaylistDetail>> {
     let db = state.amber.db.lock().unwrap();
     db.playlist_detail(id).map_err(e2s)
 }
 
 #[tauri::command]
-fn add_to_playlist(state: State<'_, AppState>, playlist_id: i64, track_ids: Vec<i64>) -> CmdResult<usize> {
+async fn add_to_playlist(state: State<'_, AppState>, playlist_id: i64, track_ids: Vec<i64>) -> CmdResult<usize> {
     let db = state.amber.db.lock().unwrap();
     db.add_to_playlist(playlist_id, &track_ids).map_err(e2s)
 }
 
 #[tauri::command]
-fn remove_from_playlist(state: State<'_, AppState>, playlist_id: i64, track_id: i64) -> CmdResult<usize> {
+async fn remove_from_playlist(state: State<'_, AppState>, playlist_id: i64, track_id: i64) -> CmdResult<usize> {
     let db = state.amber.db.lock().unwrap();
     db.remove_from_playlist(playlist_id, track_id).map_err(e2s)
 }
 
 #[tauri::command]
-fn reorder_playlist(state: State<'_, AppState>, playlist_id: i64, ordered_track_ids: Vec<i64>) -> CmdResult<()> {
+async fn reorder_playlist(state: State<'_, AppState>, playlist_id: i64, ordered_track_ids: Vec<i64>) -> CmdResult<()> {
     let db = state.amber.db.lock().unwrap();
     db.reorder_playlist(playlist_id, &ordered_track_ids).map_err(e2s)
 }
@@ -279,7 +279,7 @@ fn reorder_playlist(state: State<'_, AppState>, playlist_id: i64, ordered_track_
 // ---------------------------------------------------------------------------- player
 
 #[tauri::command]
-fn player_play_tracks(state: State<'_, AppState>, track_ids: Vec<i64>, start_index: Option<usize>) -> CmdResult<()> {
+async fn player_play_tracks(state: State<'_, AppState>, track_ids: Vec<i64>, start_index: Option<usize>) -> CmdResult<()> {
     if track_ids.is_empty() {
         return Err("没有可播放的曲目".into());
     }
@@ -320,11 +320,12 @@ fn player_seek(state: State<'_, AppState>, position_ms: i64) {
     state.amber.engine.seek(position_ms);
 }
 #[tauri::command]
-fn player_set_volume(state: State<'_, AppState>, volume: f32) {
+async fn player_set_volume(state: State<'_, AppState>, volume: f32) -> CmdResult<()> {
     let v = volume.clamp(0.0, 1.0);
     state.amber.engine.set_volume(v);
     let db = state.amber.db.lock().unwrap();
     let _ = db.set_setting("volume", &format!("{v:.3}"));
+    Ok(())
 }
 #[tauri::command]
 fn player_cycle_repeat(state: State<'_, AppState>) {
@@ -354,13 +355,13 @@ fn player_queue(state: State<'_, AppState>) -> QueueSnapshot {
 // ---------------------------------------------------------------------------- settings
 
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> CmdResult<HashMap<String, String>> {
+async fn get_settings(state: State<'_, AppState>) -> CmdResult<HashMap<String, String>> {
     let db = state.amber.db.lock().unwrap();
     db.all_settings().map_err(e2s)
 }
 
 #[tauri::command]
-fn set_setting(state: State<'_, AppState>, key: String, value: String) -> CmdResult<()> {
+async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> CmdResult<()> {
     let db = state.amber.db.lock().unwrap();
     db.set_setting(&key, &value).map_err(e2s)
 }
@@ -429,7 +430,7 @@ fn import_lyrics_file(state: State<'_, AppState>, track_id: i64, path: String) -
 }
 
 #[tauri::command]
-fn clear_lyrics_cache(state: State<'_, AppState>) -> CmdResult<usize> {
+async fn clear_lyrics_cache(state: State<'_, AppState>) -> CmdResult<usize> {
     let db = state.amber.db.lock().unwrap();
     db.clear_lyrics_cache().map_err(e2s)
 }
@@ -437,14 +438,14 @@ fn clear_lyrics_cache(state: State<'_, AppState>) -> CmdResult<usize> {
 // ---------------------------------------------------------------------------- doctor / misc
 
 #[tauri::command]
-fn doctor_summary(state: State<'_, AppState>) -> CmdResult<HashMap<String, i64>> {
+async fn doctor_summary(state: State<'_, AppState>) -> CmdResult<HashMap<String, i64>> {
     let db = state.amber.db.lock().unwrap();
     let items = db.doctor_summary().map_err(e2s)?;
     Ok(items.into_iter().collect())
 }
 
 #[tauri::command]
-fn app_info() -> HashMap<String, String> {
+async fn app_info() -> HashMap<String, String> {
     let mut m = HashMap::new();
     m.insert("name".into(), "琥珀 Amber".into());
     m.insert("version".into(), env!("CARGO_PKG_VERSION").into());

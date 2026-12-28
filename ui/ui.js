@@ -151,8 +151,8 @@ export function toast(message, type = 'info', ms = 3200) {
   const host = document.getElementById('toasts');
   if (!host) return;
   const el = document.createElement('div');
-  el.className = `toast ${type === 'ok' ? 'ok' : type === 'err' ? 'err' : ''}`;
-  const ic = type === 'ok' ? 'check' : type === 'err' ? 'info' : 'sparkle';
+  el.className = `toast ${type === 'ok' ? 'ok' : type === 'err' ? 'err' : type === 'warn' ? 'warn' : ''}`;
+  const ic = type === 'ok' ? 'check' : type === 'err' || type === 'warn' ? 'info' : 'sparkle';
   el.innerHTML = `${icon(ic, 15)}<span>${esc(message)}</span>`;
   host.appendChild(el);
   const remove = () => {

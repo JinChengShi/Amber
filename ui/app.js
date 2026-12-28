@@ -1629,7 +1629,12 @@ async function startScan() {
 function onScanProgress(p) {
   S.scan = p;
   if (p.phase === 'done') {
-    toast(`扫描完成：新增 ${p.added} 首，更新 ${p.updated} 首，共 ${p.totalFound} 个音频文件`, 'ok', 3800);
+    const empty = !p.totalFound;
+    if (empty) {
+      toast(p.message || '没有在所选文件夹中找到音频文件', 'warn', 6000);
+    } else {
+      toast(`扫描完成：新增 ${p.added} 首，更新 ${p.updated} 首，共 ${p.totalFound} 个音频文件`, 'ok', 3800);
+    }
     renderScanHud();
     const doneRef = p;
     setTimeout(() => {
@@ -1637,7 +1642,7 @@ function onScanProgress(p) {
         S.scan = null;
         renderScanHud();
       }
-    }, 1800);
+    }, empty ? 6000 : 1800);
   } else {
     renderScanHud();
   }
@@ -1652,12 +1657,15 @@ function renderScanHud() {
   const p = S.scan;
   const pct = p.totalFound > 0 ? Math.min(100, Math.round((p.processed / p.totalFound) * 100)) : p.phase === 'done' ? 100 : 6;
   const done = p.phase === 'done';
-  const err = p.phase === 'error' || p.phase === 'cancelled';
-  const title = err ? (p.phase === 'error' ? '扫描遇到问题' : '扫描已取消') : done ? '扫描完成' : '正在整理曲库…';
+  const empty = done && !p.totalFound;
+  const err = p.phase === 'error' || p.phase === 'cancelled' || empty;
+  const title = empty ? '没有找到音频文件' : err ? (p.phase === 'error' ? '扫描遇到问题' : '扫描已取消') : done ? '扫描完成' : '正在整理曲库…';
   const fileName = p.current ? String(p.current).split(/[\\/]/).pop() : '';
-  const html = `<div class="scan-hud ${err ? 'error' : ''}" id="scanHud" role="status">
-      <div class="sh-top">${done ? icon('check', 16) : err ? icon('info', 16) : '<span class="spinner"></span>'}<span>${title}</span><span style="flex:1"></span>${err ? `<button class="icon-btn" data-action="close-scan-hud" style="width:24px;height:24px" title="关闭">${icon('x', 14)}</button>` : ''}</div>
-      ${p.message ? `<div class="sh-file">${esc(p.message)}</div>` : !done && fileName ? `<div class="sh-file">${esc(fileName)}</div>` : ''}
+  const showMessage = !!p.message && (done || err);
+  const showFile = !showMessage && !done && fileName;
+  const html = `<div class="scan-hud ${empty ? 'warn' : err ? 'error' : ''}" id="scanHud" role="status">
+      <div class="sh-top">${done && !empty ? icon('check', 16) : err ? icon('info', 16) : '<span class="spinner"></span>'}<span>${title}</span><span style="flex:1"></span>${err ? `<button class="icon-btn" data-action="close-scan-hud" style="width:24px;height:24px" title="关闭">${icon('x', 14)}</button>` : ''}</div>
+      ${showMessage ? `<div class="sh-file wrap">${esc(p.message)}</div>` : showFile ? `<div class="sh-file">${esc(fileName)}</div>` : ''}
       <div class="sh-bar"><div class="sh-fill" style="width:${pct}%"></div></div>
       <div class="sh-stats"><span>${p.processed} / ${p.totalFound} 个文件</span><span>新增 ${p.added} · 更新 ${p.updated} · 跳过 ${p.skipped}</span></div>
     </div>`;

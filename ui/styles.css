@@ -2476,6 +2476,14 @@ tr.playing .t-idx-eq {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.scan-hud .sh-file.wrap {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.6;
+  max-height: 78px;
+  overflow-y: auto;
+}
 .scan-hud .sh-bar {
   height: 5px;
   border-radius: 99px;
@@ -2499,6 +2507,9 @@ tr.playing .t-idx-eq {
 }
 .scan-hud.error {
   border-color: rgba(217, 86, 74, 0.4);
+}
+.scan-hud.warn {
+  border-color: rgba(232, 163, 61, 0.45);
 }
 
 .toasts {
@@ -2534,6 +2545,10 @@ tr.playing .t-idx-eq {
 }
 .toast.err {
   border-left-color: var(--danger);
+}
+.toast.warn {
+  border-left-color: var(--amber);
+  max-width: 420px;
 }
 .toast.out {
   animation: toastOut 0.2s ease-in forwards;

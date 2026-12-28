@@ -203,6 +203,44 @@ mod tests {
     }
 
     #[test]
+    fn scan_empty_folder_explains_why() {
+        let dir = tmp_dir("empty");
+        let folder = dir.join("music");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("downloadmusic.py"), b"print('hi')").unwrap();
+        std::fs::write(folder.join("{down_name}"), b"ID3\x04\x00\x00\x00\x00\x00\x00\x00\x00").unwrap();
+
+        let db = Db::open(&dir.join("data")).unwrap();
+        let root = folder.to_string_lossy().to_string();
+        let cancel = AtomicBool::new(false);
+        let progress = |_p: ScanProgress| {};
+        let res = scanner::scan_library(&db, &[root.clone()], &progress, &cancel).unwrap();
+        assert_eq!(res.phase, "done");
+        assert_eq!(res.total_found, 0);
+        assert_eq!(res.added, 0);
+        let msg = res.message.unwrap_or_default();
+        assert!(msg.contains("没有找到受支持的音频文件"), "msg={msg}");
+        assert!(msg.contains("没有扩展名的音频文件"), "msg={msg}");
+
+        // A folder with only unsupported files explains how many files were ignored.
+        let folder2 = dir.join("music2");
+        std::fs::create_dir_all(&folder2).unwrap();
+        std::fs::write(folder2.join("a.kgm"), b"encrypted").unwrap();
+        std::fs::write(folder2.join("b.txt"), b"hello").unwrap();
+        let res2 = scanner::scan_library(
+            &db,
+            &[folder2.to_string_lossy().to_string()],
+            &progress,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(res2.total_found, 0);
+        let msg2 = res2.message.unwrap_or_default();
+        assert!(msg2.contains("2 个其他文件"), "msg2={msg2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn playlists_and_favorites() {
         let dir = tmp_dir("pl");
         let db = Db::open(&dir.join("data")).unwrap();

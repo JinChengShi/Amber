@@ -48,6 +48,30 @@ fn is_hidden_dir(name: &str) -> bool {
     name.starts_with('.') || name == "$RECYCLE.BIN" || name == "System Volume Information"
 }
 
+/// Heuristic sniff for audio content in files that have no extension (e.g. leftovers from
+/// download scripts). Only used to give the user a helpful hint after a zero-result scan.
+fn sniff_audio_magic(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut buf = [0u8; 12];
+    let Ok(n) = f.read(&mut buf) else { return false };
+    let b = &buf[..n];
+    if n < 2 {
+        return false;
+    }
+    b.starts_with(b"ID3")
+        || b.starts_with(b"fLaC")
+        || b.starts_with(b"OggS")
+        || (n >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE")
+        || (n >= 8 && &b[4..8] == b"ftyp")
+        || b.starts_with(b"MAC ")
+        || b.starts_with(b"wvpk")
+        || b.starts_with(b"DSD ")
+        || b.starts_with(b"FRM8")
+        || b.starts_with(b"MThd")
+        || (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0)
+}
+
 fn clean(s: Option<&str>) -> Option<String> {
     s.map(|v| v.trim().trim_matches('\0').trim().to_string())
         .filter(|v| !v.is_empty())
@@ -248,7 +272,7 @@ pub fn scan_library(
         message: None,
     };
 
-    let mut sidecar_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    let mut empty_notes: Vec<String> = Vec::new();
 
     for root in roots {
         let root_path = Path::new(root);
@@ -258,11 +282,14 @@ pub fn scan_library(
             total.phase = "error".into();
             total.elapsed_ms = started.elapsed().as_millis() as u64;
             progress(total.clone());
+            empty_notes.push(format!("文件夹不存在：{root}"));
             // Still fall through: other roots may be valid.
             continue;
         }
         // Collect candidate audio files first so the UI can show a meaningful total.
         let mut files: Vec<PathBuf> = Vec::new();
+        let mut other_files = 0usize;
+        let mut extless_audio = 0usize;
         for entry in WalkDir::new(root_path)
             .follow_links(false)
             .into_iter()
@@ -279,17 +306,56 @@ pub fn scan_library(
             })
             .flatten()
         {
-            if entry.file_type().is_file() && is_audio_file(entry.path()) {
-                files.push(entry.path().to_path_buf());
+            if entry.file_type().is_file() {
+                let p = entry.path();
+                if is_audio_file(p) {
+                    files.push(p.to_path_buf());
+                } else {
+                    other_files += 1;
+                    if p.extension().is_none() && sniff_audio_magic(p) {
+                        extless_audio += 1;
+                    }
+                }
             }
         }
         // Stable order: by path, so album/track ordering stays predictable in progress output.
         files.sort_by(|a, b| a.to_string_lossy().to_lowercase().cmp(&b.to_string_lossy().to_lowercase()));
         total.total_found += files.len();
 
-        let mut batch_count = 0usize;
+        if files.is_empty() {
+            let mut msg = format!(
+                "在「{}」中没有找到受支持的音频文件（支持 mp3、flac、wav、m4a、ogg、ape 等）。",
+                root.trim_end_matches(['\\', '/'])
+            );
+            if extless_audio > 0 {
+                msg.push_str(&format!(
+                    "其中发现 {extless_audio} 个没有扩展名的音频文件，加上 .mp3 / .flac 后缀后重新扫描即可识别。"
+                ));
+            } else if other_files > 0 {
+                msg.push_str(&format!(
+                    "该文件夹下只有 {other_files} 个其他文件；.kgm、.vpr、.ncm 等加密格式或非音频文件暂不支持。"
+                ));
+            }
+            empty_notes.push(msg);
+        }
+
+        enum Job {
+            Skip,
+            Update,
+            Insert,
+        }
+
+        // Tags and cover art are read in parallel across a small worker pool; SQLite writes
+        // stay on this thread because the connection is single-threaded. Chunking keeps the
+        // progress events flowing and bounds memory for very large libraries.
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 16);
+        let chunk_size = (workers * 4).max(8);
         let tx = db.conn.unchecked_transaction()?;
-        for file in &files {
+        let mut pos = 0usize;
+        while pos < files.len() {
             if cancel.load(Ordering::Relaxed) {
                 drop(tx);
                 total.phase = "cancelled".into();
@@ -298,41 +364,95 @@ pub fn scan_library(
                 progress(total.clone());
                 return Ok(total);
             }
-            let path_str = file.to_string_lossy().to_string();
-            total.processed += 1;
-            total.current = path_str.clone();
+            let end = (pos + chunk_size).min(files.len());
+            let chunk = &files[pos..end];
+            pos = end;
 
-            let meta = std::fs::metadata(file).ok();
-            let file_size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-            let mtime = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
+            // 1) Cheap DB lookups: unchanged files are touched and skipped, the rest need a read.
+            let mut plan: Vec<Job> = Vec::with_capacity(chunk.len());
+            for file in chunk {
+                let path_str = file.to_string_lossy().to_string();
+                let meta = std::fs::metadata(file).ok();
+                let file_size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
+                let mtime = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                match db.track_light(&path_str)? {
+                    Some((_id, size, old_mtime, missing)) if size == file_size && old_mtime == mtime && !missing => {
+                        db.touch_track(&path_str, scan_ts)?;
+                        total.skipped += 1;
+                        plan.push(Job::Skip);
+                    }
+                    Some(_) => plan.push(Job::Update),
+                    None => plan.push(Job::Insert),
+                }
+            }
 
-            match db.track_light(&path_str)? {
-                Some((_id, size, old_mtime, missing)) if size == file_size && old_mtime == mtime && !missing => {
-                    db.touch_track(&path_str, scan_ts)?;
-                    total.skipped += 1;
+            // 2) Read tags / covers for files that changed or are new, in parallel.
+            let todo: Vec<usize> = plan
+                .iter()
+                .enumerate()
+                .filter_map(|(i, job)| (!matches!(job, Job::Skip)).then_some(i))
+                .collect();
+            let mut read_map: HashMap<usize, NewTrack> = HashMap::new();
+            if !todo.is_empty() {
+                let covers_dir = db.covers_dir.clone();
+                let per = todo.len().div_ceil(workers).max(1);
+                let parts: Vec<Vec<(usize, PathBuf)>> = todo
+                    .chunks(per)
+                    .map(|idx| idx.iter().map(|&i| (i, chunk[i].clone())).collect())
+                    .collect();
+                let done: Vec<(usize, NewTrack)> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = parts
+                        .into_iter()
+                        .map(|part| {
+                            let covers_dir = &covers_dir;
+                            scope.spawn(move || {
+                                let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+                                part.into_iter()
+                                    .map(|(i, p)| (i, read_track(&p, covers_dir, &mut cache)))
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    let mut out = Vec::new();
+                    for h in handles {
+                        if let Ok(v) = h.join() {
+                            out.extend(v);
+                        }
+                    }
+                    out
+                });
+                for (i, nt) in done {
+                    read_map.insert(i, nt);
                 }
-                Some(_) => {
-                    let nt = read_track(file, &db.covers_dir, &mut sidecar_cache);
-                    db.upsert_track(&nt, scan_ts)?;
-                    total.updated += 1;
-                }
-                None => {
-                    let nt = read_track(file, &db.covers_dir, &mut sidecar_cache);
-                    db.upsert_track(&nt, scan_ts)?;
-                    total.added += 1;
+            }
+
+            // 3) Write to the index in file order so row ids and album ordering stay deterministic.
+            for (i, job) in plan.iter().enumerate() {
+                total.processed += 1;
+                total.current = chunk[i].to_string_lossy().to_string();
+                match job {
+                    Job::Skip => {}
+                    Job::Update => {
+                        if let Some(nt) = read_map.remove(&i) {
+                            db.upsert_track(&nt, scan_ts)?;
+                            total.updated += 1;
+                        }
+                    }
+                    Job::Insert => {
+                        if let Some(nt) = read_map.remove(&i) {
+                            db.upsert_track(&nt, scan_ts)?;
+                            total.added += 1;
+                        }
+                    }
                 }
             }
             total.elapsed_ms = started.elapsed().as_millis() as u64;
-            batch_count += 1;
-            if batch_count >= 8 || total.processed == total.total_found {
-                batch_count = 0;
-                progress(total.clone());
-            }
+            progress(total.clone());
         }
         tx.commit()?;
 
@@ -344,6 +464,15 @@ pub fn scan_library(
 
     total.phase = "done".into();
     total.current.clear();
+    if total.total_found == 0 {
+        total.message = if empty_notes.is_empty() {
+            Some("所选文件夹中没有找到音频文件。".into())
+        } else {
+            Some(empty_notes.join(" "))
+        };
+    } else {
+        total.message = None;
+    }
     total.elapsed_ms = started.elapsed().as_millis() as u64;
     progress(total.clone());
     Ok(total)

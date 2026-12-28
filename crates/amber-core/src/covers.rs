@@ -5,6 +5,9 @@ use std::path::Path;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 
+/// Disambiguates concurrent temp files when several scan workers cache covers at once.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// FNV-1a 64-bit hash rendered as 16 hex chars. Stable across runs and platforms.
 pub fn stable_key(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -54,7 +57,7 @@ pub fn store_cover(covers_dir: &Path, bytes: &[u8]) -> Option<String> {
             }
         }
     };
-    let tmp = covers_dir.join(format!("{key}.tmp"));
+    let tmp = covers_dir.join(format!("{key}.{}.{}.tmp", std::process::id(), TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     if std::fs::write(&tmp, &processed).is_err() {
         return None;
     }
