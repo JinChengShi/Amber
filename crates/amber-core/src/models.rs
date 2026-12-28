@@ -105,6 +105,9 @@ pub struct PlaylistSummary {
     pub cover_key: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Number of imported entries that are still waiting to be located ("待定位").
+    #[serde(default)]
+    pub pending_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -112,6 +115,26 @@ pub struct PlaylistSummary {
 pub struct PlaylistDetail {
     pub playlist: PlaylistSummary,
     pub tracks: Vec<Track>,
+    /// Imported placeholders whose audio file has not been matched to the library yet.
+    #[serde(default)]
+    pub pending: Vec<PendingItem>,
+}
+
+/// A playlist entry that came from an exported list but could not be matched to a library track.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingItem {
+    pub id: i64,
+    pub playlist_id: i64,
+    pub position: i64,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+    pub file_size: i64,
+    pub format: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -10,6 +10,7 @@ pub mod db;
 pub mod lyrics;
 pub mod models;
 pub mod player;
+pub mod playlist_io;
 pub mod scanner;
 
 use std::path::Path;

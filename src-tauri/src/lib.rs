@@ -314,6 +314,90 @@ async fn reorder_playlist(state: State<'_, AppState>, playlist_id: i64, ordered_
     db.reorder_playlist(playlist_id, &ordered_track_ids).map_err(e2s)
 }
 
+// ---------------------------------------------------------------------------- playlist export / import
+
+#[tauri::command]
+async fn export_playlist(
+    state: State<'_, AppState>,
+    req: amber_core::playlist_io::ExportRequest,
+) -> CmdResult<amber_core::playlist_io::ExportResult> {
+    let db = state.amber.db.lock().unwrap();
+    amber_core::playlist_io::export_playlist(&db, &req).map_err(e2s)
+}
+
+#[tauri::command]
+async fn preview_playlist_import(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> CmdResult<Vec<amber_core::playlist_io::ImportFilePreview>> {
+    let db = state.amber.db.lock().unwrap();
+    Ok(amber_core::playlist_io::preview_import(&db, &paths))
+}
+
+#[tauri::command]
+async fn import_playlist_files(
+    state: State<'_, AppState>,
+    req: amber_core::playlist_io::ImportRequest,
+) -> CmdResult<Vec<amber_core::playlist_io::ImportOutcome>> {
+    let db = state.amber.db.lock().unwrap();
+    Ok(amber_core::playlist_io::import_files(&db, &req))
+}
+
+#[tauri::command]
+async fn relink_playlist_preview(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    root_dir: String,
+) -> CmdResult<amber_core::playlist_io::RelinkPreview> {
+    let db = state.amber.db.lock().unwrap();
+    amber_core::playlist_io::relink_preview(&db, playlist_id, &root_dir).map_err(e2s)
+}
+
+#[tauri::command]
+async fn relink_playlist_apply(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    assignments: Vec<amber_core::playlist_io::RelinkAssignment>,
+) -> CmdResult<amber_core::playlist_io::RelinkApplyResult> {
+    let db = state.amber.db.lock().unwrap();
+    amber_core::playlist_io::relink_apply(&db, playlist_id, &assignments).map_err(e2s)
+}
+
+#[tauri::command]
+async fn remove_pending_item(state: State<'_, AppState>, pending_id: i64) -> CmdResult<()> {
+    let db = state.amber.db.lock().unwrap();
+    db.remove_pending_item(pending_id).map_err(e2s)?;
+    Ok(())
+}
+
+/// Opens a file's folder (selecting it) or opens a folder in the system file manager.
+#[tauri::command]
+async fn reveal_path(path: String) -> CmdResult<()> {
+    let p = std::path::Path::new(path.trim());
+    if p.is_dir() {
+        return open_folder_path(p).map_err(|e| format!("无法打开文件夹：{e}"));
+    }
+    if !p.exists() {
+        return Err("文件已不存在，可能被移动或删除了".into());
+    }
+    reveal_path_impl(p).map_err(|e| format!("无法打开文件所在目录：{e}"))
+}
+
+#[cfg(target_os = "windows")]
+fn open_folder_path(path: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("explorer.exe").arg(path).spawn().map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn open_folder_path(path: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("open").arg(path).spawn().map(|_| ())
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn open_folder_path(path: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
+}
+
 // ---------------------------------------------------------------------------- player
 
 #[tauri::command]
@@ -365,11 +449,11 @@ async fn reveal_in_folder(state: State<'_, AppState>, track_id: i64) -> CmdResul
     if !p.exists() {
         return Err("文件已不存在，可能被移动或删除了".into());
     }
-    reveal_path(p).map_err(|e| format!("无法打开文件所在目录：{e}"))
+    reveal_path_impl(p).map_err(|e| format!("无法打开文件所在目录：{e}"))
 }
 
 #[cfg(target_os = "windows")]
-fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+fn reveal_path_impl(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     // Explorer needs `/select,"<path>"` un-escaped in one raw argument so paths with spaces work.
     std::process::Command::new("explorer.exe")
@@ -379,7 +463,7 @@ fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+fn reveal_path_impl(path: &std::path::Path) -> std::io::Result<()> {
     std::process::Command::new("open")
         .arg("-R")
         .arg(path)
@@ -388,7 +472,7 @@ fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+fn reveal_path_impl(path: &std::path::Path) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(path);
     std::process::Command::new("xdg-open").arg(dir).spawn().map(|_| ())
 }
@@ -619,6 +703,13 @@ pub fn run() {
             add_to_playlist,
             remove_from_playlist,
             reorder_playlist,
+            export_playlist,
+            preview_playlist_import,
+            import_playlist_files,
+            relink_playlist_preview,
+            relink_playlist_apply,
+            remove_pending_item,
+            reveal_path,
             player_play_tracks,
             player_play_next,
             reveal_in_folder,

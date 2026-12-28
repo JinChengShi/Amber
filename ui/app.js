@@ -840,20 +840,44 @@ async function viewGenres() {
 }
 
 function viewPlaylists() {
-  const actions = `<button class="btn soft sm" data-action="new-playlist">${icon('plus', 15)} 新建歌单</button>`;
   if (!S.playlists.length) {
-    return `${emptyState({ ic: 'queue', title: '还没有自己的歌单', text: '把不同心情的歌收进不同的歌单——它们只是索引，不会复制或移动你的音频文件。', actions: `<button class="btn primary lg" data-action="new-playlist">${icon('plus', 18)} 新建歌单</button><button class="btn ghost lg" data-action="nav" data-nav="albums">去曲库逛逛</button>` })}`;
+    return `${emptyState({ ic: 'queue', title: '还没有自己的歌单', text: '把不同心情的歌收进不同的歌单——它们只是索引，不会复制或移动你的音频文件。也可以导入之前导出的 M3U8 / JSON / CSV 歌单列表。', actions: `<button class="btn primary lg" data-action="new-playlist">${icon('plus', 18)} 新建歌单</button><button class="btn soft lg" data-action="import-playlist">${icon('import', 18)} 导入歌单</button><button class="btn ghost lg" data-action="nav" data-nav="albums">去曲库逛逛</button>` })}`;
   }
-  return `<div class="toolbar"><div class="toolbar-left"><button class="btn primary sm" data-action="new-playlist">${icon('plus', 15)} 新建歌单</button></div><div class="toolbar-right" style="color:var(--text3);font-size:12px">${S.playlists.length} 个歌单</div></div>
+  return `<div class="toolbar"><div class="toolbar-left">
+      <button class="btn primary sm" data-action="new-playlist">${icon('plus', 15)} 新建歌单</button>
+      <button class="btn soft sm" data-action="import-playlist">${icon('import', 15)} 导入歌单</button>
+    </div><div class="toolbar-right" style="color:var(--text3);font-size:12px">${S.playlists.length} 个歌单 · 支持拖入 M3U8 / M3U / JSON / CSV 文件</div></div>
     <div class="pl-grid">${S.playlists
       .map(
         (p) => `<button class="pl-card" data-action="open-playlist" data-id="${p.id}">
           ${coverHTML(p.coverKey, p.name, '')}
           <div class="pl-name">${esc(p.name)}</div>
-          <div class="pl-sub">${p.trackCount} 首 · ${fmtTotal(p.durationMs)}</div>
+          <div class="pl-sub">${p.trackCount} 首 · ${fmtTotal(p.durationMs)}${p.pendingCount ? ` · <span class="pend-count">${p.pendingCount} 待定位</span>` : ''}</div>
         </button>`
       )
       .join('')}</div>`;
+}
+
+function pendingBoxHTML(pending, playlistId) {
+  const rows = pending
+    .map(
+      (p) => `<div class="pend-row">
+        <span class="pend-ic">${icon('disc', 15)}</span>
+        <div class="pend-main">
+          <div class="pend-name">${esc(p.title || '（未知曲目）')}</div>
+          <div class="pend-sub">${esc([p.artist, p.album].filter(Boolean).join(' · ') || '未知艺人')}${p.relPath ? ` · ${esc(p.relPath)}` : p.absPath ? ` · ${esc(p.absPath)}` : ''}</div>
+        </div>
+        <button class="icon-btn sm" data-action="pending-remove" data-id="${p.id}" title="移除此占位">${icon('x', 15)}</button>
+      </div>`
+    )
+    .join('');
+  return `<div class="pending-box">
+    <div class="pending-head">
+      <div class="pending-title">${icon('info', 16)}<div><b>${pending.length} 首待定位</b><span>导入列表时没有在曲库中找到这些曲目，已保留占位与元数据。</span></div></div>
+      <button class="btn soft sm" data-action="relink-open" data-id="${playlistId}">${icon('folder', 15)} 重新定位文件夹…</button>
+    </div>
+    <div class="pending-list">${rows}</div>
+  </div>`;
 }
 
 async function viewPlaylist(params) {
@@ -864,6 +888,7 @@ async function viewPlaylist(params) {
   }
   const p = detail.playlist;
   const tracks = detail.tracks;
+  const pending = detail.pending || [];
   const ctxKey = `playlist:${id}`;
   addCtx(ctxKey, tracks);
   const head = `${backLink('返回歌单')}
@@ -872,18 +897,23 @@ async function viewPlaylist(params) {
       <div style="min-width:0">
         <div class="eyebrow">歌单</div>
         <h1 class="display">${esc(p.name)}</h1>
-        <div class="hero-meta"><span>${p.trackCount} 首</span><span class="sep">·</span><span>${fmtTotal(p.durationMs)}</span><span class="sep">·</span><span>更新于 ${esc(fmtDate(p.updatedAt))}</span></div>
+        <div class="hero-meta"><span>${p.trackCount} 首${pending.length ? ` + ${pending.length} 待定位` : ''}</span><span class="sep">·</span><span>${fmtTotal(p.durationMs)}</span><span class="sep">·</span><span>更新于 ${esc(fmtDate(p.updatedAt))}</span></div>
         <div class="hero-actions">
           ${tracks.length ? `<button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button>` : ''}
+          <button class="btn soft" data-action="export-playlist" data-id="${p.id}" data-name="${esc(p.name)}" title="导出歌单列表 (Ctrl+E)">${icon('export', 16)} 导出歌单</button>
           <button class="btn soft" data-action="rename-playlist" data-id="${p.id}" data-name="${esc(p.name)}">${icon('edit', 16)} 重命名</button>
           <button class="btn danger" data-action="delete-playlist" data-id="${p.id}" data-name="${esc(p.name)}">${icon('trash', 16)} 删除歌单</button>
         </div>
       </div>
     </section>`;
+  const pbox = pending.length ? pendingBoxHTML(pending, id) : '';
   if (!tracks.length) {
+    if (pending.length) {
+      return `${head}${pbox}<div class="pending-foot-hint">这些曲目还没有在曲库中找到音频文件。把包含它们的文件夹加入曲库后，点击上面的“重新定位文件夹…”即可批量找回。</div>`;
+    }
     return `${head}${emptyState({ small: true, ic: 'queue', title: '这个歌单还是空的', text: '在曲库里点歌曲右侧的 ＋，就能把它加进来。歌单只是索引，不会动你的文件。', actions: `<button class="btn primary" data-action="nav" data-nav="albums">去曲库挑歌</button>` })}`;
   }
-  return `${head}${trackTableHTML(tracks, { ctx: ctxKey, showAlbum: true, playlistId: id, reorderable: true })}`;
+  return `${head}${pbox}${trackTableHTML(tracks, { ctx: ctxKey, showAlbum: true, playlistId: id, reorderable: true })}`;
 }
 
 async function viewAutoList(kind) {
@@ -1924,6 +1954,7 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
   const html = `${head}${playing}${addTo}${sep}
     ${item('like', allLiked ? 'heartFilled' : 'heart', likeLabel)}
     ${item('info', 'info', '查看歌曲信息')}
+    ${item('export-sel', 'export', multi ? `导出所选 ${ids.length} 首为歌单列表…` : '导出为歌单列表…')}
     ${playlistId != null ? `${sep}${item('remove-pl', 'x', multi ? `从歌单中移除所选（${ids.length} 首）` : '从歌单中移除')}` : ''}
     ${sep}${item('reveal', 'folder', '打开文件所在目录')}`;
 
@@ -1988,6 +2019,12 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
         }
         case 'info':
           await openTrackInfo(trackId);
+          break;
+        case 'export-sel':
+          await openExportModal({
+            trackIds: ids,
+            name: multi ? `所选 ${ids.length} 首` : '所选歌曲',
+          });
           break;
         case 'remove-pl': {
           for (const id of ids) await api.removeFromPlaylist(playlistId, id);
@@ -2114,6 +2151,501 @@ async function deletePlaylistFlow(id, name) {
   } catch (e) {
     toast(e.message, 'err');
   }
+}
+
+// ---------------------------------------------------------------------------- playlist export / import / relink
+
+const EXPORT_FORMATS = [
+  { id: 'm3u8', label: 'M3U8', desc: 'UTF-8、相对路径；foobar2000 / 车机 / 多数播放器通用（推荐）' },
+  { id: 'json', label: 'JSON', desc: 'Amber 专用，保留完整元数据、缺失标记与基准目录，往返导入最准确' },
+  { id: 'csv', label: 'CSV', desc: 'UTF-8 带 BOM，可在 Excel 中打开查看，含相对路径列' },
+  { id: 'm3u', label: 'M3U', desc: '传统 M3U 列表，兼容老播放器' },
+  { id: 'txt', label: 'TXT', desc: '仅供人阅读的清单，不能导入' },
+];
+
+function sanitizeExportName(name) {
+  const s = String(name || '歌单')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .trim()
+    .slice(0, 80);
+  return s || '歌单';
+}
+
+function baseNameOf(p) {
+  return String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || '');
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function showExportResult(res) {
+  const warnings = (res.warnings || []).map((w) => `<div class="exp-warn">${icon('info', 15)} ${esc(w)}</div>`).join('');
+  openModal(
+    `<h2>导出完成</h2>
+     <p class="modal-desc">已导出《${esc(res.name)}》共 <b>${res.entryCount}</b> 首${res.missingCount ? `（含 ${res.missingCount} 首缺失标记）` : ''}。</p>
+     <div class="exp-result-path">${icon('fileText', 15)} <span>${esc(res.path || res.fileName)}</span></div>
+     ${res.baseDir ? `<div class="exp-hint">相对路径基准：${esc(res.baseDir)}</div>` : ''}
+     ${warnings}
+     <div class="modal-foot">
+       <button class="btn ghost" data-role="done">完成</button>
+       ${res.path ? `<button class="btn primary" data-role="open-folder">${icon('folder', 15)} 打开所在文件夹</button>` : ''}
+     </div>`,
+    {
+      onMount(modal, close) {
+        modal.querySelector('[data-role="done"]').addEventListener('click', close);
+        modal.querySelector('[data-role="open-folder"]')?.addEventListener('click', async () => {
+          try {
+            await api.revealPath(res.path);
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+        });
+      },
+    }
+  );
+}
+
+async function openExportModal(opts = {}) {
+  let { playlistId = null, trackIds = null, name = '' } = opts;
+  let tracks = [];
+  let pendingCount = 0;
+  let title = name || '歌单';
+  try {
+    if (playlistId != null) {
+      const detail = await api.playlistDetail(Number(playlistId));
+      if (!detail) {
+        toast('歌单不存在', 'err');
+        return;
+      }
+      tracks = detail.tracks || [];
+      pendingCount = (detail.pending || []).length;
+      title = detail.playlist.name;
+      playlistId = detail.playlist.id;
+    } else if (trackIds && trackIds.length) {
+      const all = await Promise.all(trackIds.map((id) => api.getTrack(id).catch(() => null)));
+      tracks = all.filter(Boolean);
+      title = name || '所选歌曲';
+      trackIds = tracks.map((t) => t.id);
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+    return;
+  }
+  if (!tracks.length && !pendingCount) {
+    toast('没有可以导出的曲目', 'info');
+    return;
+  }
+  const totalText = `${tracks.length} 首${pendingCount ? `，另有 ${pendingCount} 首待定位` : ''}`;
+  const formatCards = EXPORT_FORMATS.map(
+    (f) => `<label class="fmt-card">
+      <input type="radio" name="expFmt" value="${f.id}" ${f.id === 'm3u8' ? 'checked' : ''}>
+      <span class="fmt-body"><b>${f.label}</b><span>${f.desc}</span></span>
+    </label>`
+  ).join('');
+  const warnHtml = pendingCount
+    ? `<div class="exp-warn">${icon('info', 15)} 有 ${pendingCount} 首待定位曲目，会作为缺失标记写入列表（JSON 保留完整占位信息，便于之后重新定位）。</div>`
+    : '';
+
+  openModal(
+    `<h2>导出歌单</h2>
+     <p class="modal-desc">《${esc(title)}》· ${totalText}。只导出歌单列表，不复制音频文件；另一台电脑需要有对应音频，或导入后重新定位。</p>
+     <div class="exp-section">
+       <div class="exp-label">格式</div>
+       <div class="fmt-grid">${formatCards}</div>
+     </div>
+     <div class="exp-section">
+       <div class="exp-label">相对路径基准文件夹</div>
+       <div class="exp-row">
+         <input class="input" data-role="base" placeholder="留空则自动使用曲目所在的公共目录" autocomplete="off" spellcheck="false">
+         <button class="btn soft" type="button" data-role="pick-base">选择…</button>
+       </div>
+       <div class="exp-hint" data-role="base-hint"></div>
+     </div>
+     <label class="exp-check" data-role="abs-wrap"><input type="checkbox" data-role="abs"> 使用绝对路径（仅 M3U8 / M3U；换机器后可能失效）</label>
+     ${warnHtml}
+     <div class="modal-foot">
+       <button class="btn ghost" data-dismiss>取消</button>
+       <button class="btn soft" data-role="copy">${icon('clipboard', 15)} 复制到剪贴板</button>
+       <button class="btn primary" data-role="save">${icon('export', 15)} 导出文件…</button>
+     </div>`,
+    {
+      className: 'modal-lg',
+      onMount(modal, close) {
+        const baseInput = modal.querySelector('[data-role="base"]');
+        const absWrap = modal.querySelector('[data-role="abs-wrap"]');
+        const absCheck = modal.querySelector('[data-role="abs"]');
+        const hint = modal.querySelector('[data-role="base-hint"]');
+        const currentFormat = () => modal.querySelector('input[name="expFmt"]:checked')?.value || 'm3u8';
+        const syncFormat = () => {
+          const f = currentFormat();
+          const allowAbs = f === 'm3u8' || f === 'm3u';
+          absWrap.hidden = !allowAbs;
+          if (!allowAbs) absCheck.checked = false;
+          hint.textContent =
+            f === 'json'
+              ? '相对路径会相对于这个文件夹写入 JSON 的 base 字段；留空则自动取曲目公共目录。'
+              : f === 'csv'
+                ? 'CSV 的“相对路径”列相对于这个文件夹；留空则自动取曲目公共目录。'
+                : f === 'txt'
+                  ? 'TXT 仅供阅读，路径按相对基准文件夹展示；留空则自动取曲目公共目录。'
+                  : 'M3U8/M3U 里的相对路径相对于这个文件夹；留空则自动取曲目公共目录。';
+        };
+        syncFormat();
+        modal.querySelectorAll('input[name="expFmt"]').forEach((r) => r.addEventListener('change', syncFormat));
+        modal.querySelector('[data-role="pick-base"]').addEventListener('click', async () => {
+          const dir = await api.pickFolder('选择音频根目录（相对路径基准）');
+          if (dir) baseInput.value = dir;
+        });
+        const buildReq = (targetPath) => ({
+          playlistId,
+          trackIds,
+          name: title,
+          format: currentFormat(),
+          baseDir: baseInput.value.trim() || null,
+          absolutePaths: absCheck.checked,
+          targetPath: targetPath || null,
+        });
+        let busy = false;
+        modal.querySelector('[data-role="copy"]').addEventListener('click', async () => {
+          if (busy) return;
+          busy = true;
+          try {
+            const res = await api.exportPlaylist(buildReq(null));
+            const ok = await copyTextToClipboard(res.content || '');
+            if (ok) {
+              close();
+              toast(`已复制 ${res.entryCount} 首的 ${res.format.toUpperCase()} 列表到剪贴板`, 'ok');
+            } else {
+              toast('复制到剪贴板失败', 'err');
+            }
+          } catch (e) {
+            toast(e.message, 'err');
+          } finally {
+            busy = false;
+          }
+        });
+        modal.querySelector('[data-role="save"]').addEventListener('click', async () => {
+          if (busy) return;
+          const fmt = currentFormat();
+          const ext = fmt;
+          const defaultName = `${sanitizeExportName(title)}.${ext}`;
+          const picked = await api.savePlaylistFile(defaultName, ext);
+          if (!picked) return;
+          const targetPath = /\.[A-Za-z0-9]{2,5}$/.test(picked) ? picked : `${picked}.${ext}`;
+          busy = true;
+          try {
+            const res = await api.exportPlaylist(buildReq(targetPath));
+            close();
+            showExportResult(res);
+          } catch (e) {
+            toast(e.message, 'err');
+          } finally {
+            busy = false;
+          }
+        });
+      },
+    }
+  );
+}
+
+function importFileCard(p, idx) {
+  const fmt = (p.format || '').toUpperCase() || 'FILE';
+  if (p.error) {
+    return `<div class="imp-file bad" data-idx="${idx}" data-importable="0">
+      <div class="imp-head"><span class="imp-fmt">${esc(fmt)}</span><div class="imp-name">${esc(p.name || baseNameOf(p.path))}</div></div>
+      <div class="imp-filename" title="${esc(p.path)}">${esc(p.fileName)}</div>
+      <div class="imp-error">${icon('info', 15)} ${esc(p.error)}</div>
+    </div>`;
+  }
+  const samples = (p.sample || [])
+    .slice(0, 4)
+    .map((s) => `<span class="imp-chip ${s.matched ? 'ok' : 'miss'}" title="${s.matched ? '已在曲库中找到' : '未找到，将保留为待定位'}">${esc(s.title)}${s.artist ? ` · ${esc(s.artist)}` : ''}</span>`)
+    .join('');
+  const warnings = (p.warnings || []).map((w) => `<div class="exp-warn">${icon('info', 14)} ${esc(w)}</div>`).join('');
+  const same = p.sameNamePlaylistId != null;
+  const dup = p.alreadyImported
+    ? `<div class="imp-dup">${icon('info', 15)}<div>
+        <b>这个文件之前已经导入过${p.importedPlaylistName ? `（《${esc(p.importedPlaylistName)}》）` : ''}</b>
+        <span>${p.importedAt ? `上次导入：${esc(fmtDate(p.importedAt))}。` : ''}默认会跳过，不会重复创建歌单。</span>
+        <label class="exp-check"><input type="checkbox" data-role="force"> 仍然再导入一份</label>
+      </div></div>`
+    : '';
+  const modeRow = same
+    ? `<div class="imp-field">
+        <span>同名歌单</span>
+        <select class="select" data-role="mode">
+          <option value="copy">导入为副本（新建歌单，推荐）</option>
+          <option value="merge">合并到《${esc(p.sameNamePlaylistName)}》</option>
+          <option value="replace">替换《${esc(p.sameNamePlaylistName)}》</option>
+        </select>
+      </div>
+      <div class="imp-replace-warn" data-role="replace-warn" hidden>${icon('info', 14)} 将清空《${esc(p.sameNamePlaylistName)}》原有的全部曲目后写入这份列表，原歌单内容不可恢复。</div>`
+    : '';
+  const importable = p.total > 0 ? '1' : '0';
+  return `<div class="imp-file" data-idx="${idx}" data-importable="${importable}">
+    <div class="imp-head">
+      <span class="imp-fmt">${esc(fmt)}</span>
+      <div class="imp-name">${esc(p.name)}</div>
+      <div class="imp-counts">
+        <span><b>${p.total}</b> 首</span>
+        <span class="ok">可直接播放 ${p.matched}</span>
+        ${p.pending ? `<span class="miss">待定位 ${p.pending}</span>` : ''}
+      </div>
+    </div>
+    <div class="imp-filename" title="${esc(p.path)}">${esc(p.fileName)}</div>
+    ${samples ? `<div class="imp-samples">${samples}</div>` : ''}
+    ${modeRow}
+    <div class="imp-field"><span>歌单名称</span><input class="input" data-role="name" value="${esc(p.name)}" maxlength="60" autocomplete="off"></div>
+    ${warnings}
+    ${dup}
+  </div>`;
+}
+
+function showImportOutcomes(outcomes, routeView) {
+  const rows = outcomes
+    .map((o) => {
+      const cls = !o.ok ? 'bad' : o.skipped ? 'skip' : 'ok';
+      const ic = !o.ok ? 'info' : o.skipped ? 'info' : 'check';
+      const name = baseNameOf(o.path);
+      return `<div class="imp-outcome ${cls}">${icon(ic, 16)}<div><b>${esc(name)}</b><span>${esc(o.message || (o.ok ? '完成' : '失败'))}</span></div></div>`;
+    })
+    .join('');
+  const success = outcomes.filter((o) => o.ok && !o.skipped);
+  let actionId = null;
+  if (success.length) {
+    const ids = [...new Set(success.map((o) => o.playlistId).filter((x) => x != null))];
+    if (ids.length === 1 && success[0].playlistId != null) actionId = success[0].playlistId;
+  }
+  let navigated = false;
+  let closedByAction = false;
+  openModal(
+    `<h2>导入结果</h2>
+     <div class="imp-outcomes">${rows}</div>
+     <div class="modal-foot">
+       <button class="btn ghost" data-role="done">完成</button>
+       ${actionId != null ? `<button class="btn primary" data-role="open-pl">${icon('play', 15)} 查看歌单</button>` : ''}
+     </div>`,
+    {
+      onMount(modal, close) {
+        modal.querySelector('[data-role="done"]').addEventListener('click', () => {
+          closedByAction = true;
+          close();
+          if (routeView === 'playlists' || routeView === 'playlist') render();
+        });
+        modal.querySelector('[data-role="open-pl"]')?.addEventListener('click', async () => {
+          navigated = true;
+          closedByAction = true;
+          close();
+          await refreshLibraryLight();
+          nav('playlist', { id: actionId });
+        });
+      },
+      onClose: () => {
+        if (!navigated && !closedByAction && (routeView === 'playlists' || routeView === 'playlist')) render();
+      },
+    }
+  );
+}
+
+async function openImportFlow(inputPaths) {
+  let paths = Array.isArray(inputPaths) ? inputPaths : [];
+  if (!paths.length) {
+    paths = await api.pickPlaylistFiles();
+    if (!paths || !paths.length) return;
+  }
+  const supported = paths.filter((p) => /\.(m3u8?|json|csv|txt)$/i.test(p));
+  if (!supported.length) {
+    toast('请选择 M3U8 / M3U / JSON / CSV 歌单文件（TXT 仅供阅读，不能导入）', 'info');
+    return;
+  }
+  let previews;
+  try {
+    previews = await api.previewPlaylistImport(supported);
+  } catch (e) {
+    toast(e.message, 'err');
+    return;
+  }
+  if (!previews || !previews.length) return;
+  const cards = previews.map((p, i) => importFileCard(p, i)).join('');
+  const importableCount = previews.filter((p) => !p.error && p.total > 0).length;
+  const routeView = S.route.view;
+  openModal(
+    `<h2>导入歌单</h2>
+     <p class="modal-desc">共选择 ${previews.length} 个文件，导入前先确认。导入只读取歌单列表，不修改原文件和音频文件，也不会联网。</p>
+     <div class="imp-list">${cards}</div>
+     <div class="modal-foot">
+       <button class="btn ghost" data-dismiss>取消</button>
+       <button class="btn primary" data-role="import" ${importableCount ? '' : 'disabled'}>${icon('import', 15)} 开始导入${importableCount ? `（${importableCount} 个列表）` : ''}</button>
+     </div>`,
+    {
+      className: 'modal-xl',
+      onMount(modal, close) {
+        modal.querySelectorAll('.imp-file').forEach((card) => {
+          const mode = card.querySelector('[data-role="mode"]');
+          if (!mode) return;
+          const warn = card.querySelector('[data-role="replace-warn"]');
+          const nameInput = card.querySelector('[data-role="name"]');
+          const sync = () => {
+            const replace = mode.value === 'replace';
+            const targetExisting = mode.value !== 'copy';
+            if (warn) warn.hidden = !replace;
+            if (nameInput) {
+              nameInput.disabled = targetExisting;
+              nameInput.closest('.imp-field')?.classList.toggle('disabled', targetExisting);
+            }
+          };
+          mode.addEventListener('change', sync);
+          sync();
+        });
+        const btn = modal.querySelector('[data-role="import"]');
+        btn.addEventListener('click', async () => {
+          const items = [];
+          modal.querySelectorAll('.imp-file[data-importable="1"]').forEach((card) => {
+            const p = previews[Number(card.dataset.idx)];
+            if (!p || p.error || p.total <= 0) return;
+            const force = !!card.querySelector('[data-role="force"]')?.checked;
+            const mode = card.querySelector('[data-role="mode"]')?.value || 'copy';
+            const name = card.querySelector('[data-role="name"]')?.value.trim() || p.name;
+            const playlistId = mode === 'copy' ? null : p.sameNamePlaylistId ?? null;
+            items.push({ path: p.path, name, mode, playlistId, force });
+          });
+          if (!items.length) {
+            toast('没有可导入的歌单文件', 'info');
+            return;
+          }
+          btn.disabled = true;
+          btn.innerHTML = `${icon('import', 15)} 正在导入…`;
+          try {
+            const outcomes = await api.importPlaylistFiles(items);
+            await refreshLibraryLight();
+            close();
+            showImportOutcomes(outcomes || [], routeView);
+          } catch (e) {
+            toast(e.message, 'err');
+            btn.disabled = false;
+            btn.innerHTML = `${icon('import', 15)} 开始导入`;
+          }
+        });
+      },
+    }
+  );
+}
+
+function candidateLabel(c) {
+  const parts = [c.title || '未知曲目', c.artist || '未知艺人', c.album || ''].filter(Boolean);
+  const dur = c.durationMs ? ` · ${fmtTime(c.durationMs)}` : '';
+  const path = c.path ? ` — ${c.path}` : '';
+  return `${parts.join(' - ')}${dur}${path}`;
+}
+
+async function openRelinkModal(playlistId) {
+  const folder = await api.pickFolder('选择歌曲原来所在的文件夹（重新定位）');
+  if (!folder) return;
+  let preview;
+  try {
+    preview = await api.relinkPreview(Number(playlistId), folder);
+  } catch (e) {
+    toast(e.message, 'err');
+    return;
+  }
+  const entries = preview.entries || [];
+  if (!entries.length) {
+    toast('这个歌单没有待定位曲目', 'info');
+    return;
+  }
+  const matched = entries.filter((e) => e.status === 'matched');
+  const ambiguous = entries.filter((e) => e.status === 'ambiguous');
+  const notFound = entries.filter((e) => e.status === 'not_found');
+  const matchedRows = matched
+    .slice(0, 12)
+    .map((e) => `<div class="rel-row ok">${icon('check', 14)}<span>${esc(e.title)}${e.artist ? ` · ${esc(e.artist)}` : ''}</span></div>`)
+    .join('');
+  const ambRows = ambiguous
+    .map((e) => {
+      const opts = (e.candidates || [])
+        .map((c) => `<option value="${c.trackId}">${esc(candidateLabel(c))}</option>`)
+        .join('');
+      return `<div class="rel-amb" data-pending="${e.pendingId}">
+        <div class="rel-amb-title">${esc(e.title)}${e.artist ? ` · ${esc(e.artist)}` : ''}${e.relPath ? `<span class="rel-path">${esc(e.relPath)}</span>` : ''}</div>
+        <select class="select" data-role="amb">
+          <option value="">不关联（保留为待定位）</option>
+          ${opts}
+        </select>
+      </div>`;
+    })
+    .join('');
+  const nfRows = notFound
+    .slice(0, 12)
+    .map((e) => `<div class="rel-row miss">${icon('x', 13)}<span>${esc(e.title)}${e.artist ? ` · ${esc(e.artist)}` : ''}${e.relPath ? ` <em>${esc(e.relPath)}</em>` : ''}</span></div>`)
+    .join('');
+  openModal(
+    `<h2>重新定位文件夹</h2>
+     <p class="modal-desc">在 <b>${esc(folder)}</b> 中查找待定位曲目：命中项会自动关联；有多个候选项的必须由你逐个确认，不会自动套用。</p>
+     <div class="rel-stats">
+       <span class="rel-stat ok"><b>${preview.matched || 0}</b> 可直接关联</span>
+       <span class="rel-stat warn"><b>${preview.ambiguous || 0}</b> 需确认</span>
+       <span class="rel-stat miss"><b>${preview.notFound || 0}</b> 未找到</span>
+     </div>
+     ${matched.length ? `<div class="rel-section"><div class="rel-label">将自动关联</div>${matchedRows}${matched.length > 12 ? `<div class="rel-more">…等共 ${matched.length} 首</div>` : ''}</div>` : ''}
+     ${ambiguous.length ? `<div class="rel-section"><div class="rel-label">需确认（${ambiguous.length}）</div>${ambRows}</div>` : ''}
+     ${notFound.length ? `<div class="rel-section"><div class="rel-label">未找到（${notFound.length}）</div>${nfRows}${notFound.length > 12 ? `<div class="rel-more">…等共 ${notFound.length} 首，可换一个文件夹再试</div>` : ''}</div>` : ''}
+     <div class="modal-foot">
+       <button class="btn ghost" data-dismiss>取消</button>
+       <button class="btn primary" data-role="apply" ${matched.length || ambiguous.length ? '' : 'disabled'}>${icon('folder', 15)} 应用关联</button>
+     </div>`,
+    {
+      className: 'modal-lg',
+      onMount(modal, close) {
+        const btn = modal.querySelector('[data-role="apply"]');
+        btn.addEventListener('click', async () => {
+          const assignments = [];
+          matched.forEach((e) => {
+            if (e.trackId != null) assignments.push({ pendingId: e.pendingId, trackId: e.trackId });
+          });
+          modal.querySelectorAll('.rel-amb').forEach((row) => {
+            const sel = row.querySelector('[data-role="amb"]');
+            const tid = sel && sel.value ? Number(sel.value) : null;
+            if (tid) assignments.push({ pendingId: Number(row.dataset.pending), trackId: tid });
+          });
+          if (!assignments.length) {
+            toast('请先为歧义项选择要关联的曲目，或直接取消', 'info');
+            return;
+          }
+          btn.disabled = true;
+          try {
+            const res = await api.relinkApply(Number(playlistId), assignments);
+            close();
+            await refreshLibraryLight();
+            toast(`已重新定位 ${res.resolved} 首${res.failed ? `，${res.failed} 首未成功` : ''}`, 'ok');
+            render();
+          } catch (e) {
+            toast(e.message, 'err');
+            btn.disabled = false;
+          }
+        });
+      },
+    }
+  );
 }
 
 async function pasteLyricsFlow() {
@@ -2404,6 +2936,35 @@ async function registerBackendEvents() {
         console.warn('library:changed', err);
       }
     });
+    // Drag playlist list files (M3U8 / M3U / JSON / CSV) into the window to import.
+    const toggleDropOverlay = (on) => {
+      let el = document.getElementById('dropOverlay');
+      if (on) {
+        if (!el) {
+          el = document.createElement('div');
+          el.id = 'dropOverlay';
+          el.className = 'drop-overlay';
+          el.innerHTML = `<div class="drop-card">${icon('import', 36)}<div class="drop-title">松开以导入歌单</div><div class="drop-sub">支持 M3U8 / M3U / JSON / CSV（TXT 仅供阅读，不能导入）</div></div>`;
+          document.body.appendChild(el);
+        }
+      } else if (el) {
+        el.remove();
+      }
+    };
+    await api.listen('tauri://drag-enter', () => toggleDropOverlay(true));
+    await api.listen('tauri://drag-over', () => toggleDropOverlay(true));
+    await api.listen('tauri://drag-leave', () => toggleDropOverlay(false));
+    await api.listen('tauri://drag-drop', async (e) => {
+      toggleDropOverlay(false);
+      const paths = e?.payload?.paths || [];
+      if (!paths.length) return;
+      const files = paths.filter((p) => /\.(m3u8?|json|csv|txt)$/i.test(p));
+      if (!files.length) {
+        toast('只支持拖入 M3U8 / M3U / JSON / CSV 歌单文件', 'info');
+        return;
+      }
+      await openImportFlow(files);
+    });
   } catch (e) {
     console.warn('event registration failed', e);
   }
@@ -2625,6 +3186,13 @@ function bindGlobalEvents() {
       addFolderFlow();
       return;
     }
+    if (mod && e.key.toLowerCase() === 'e') {
+      if (!editing && !hasOpenModal() && S.route.view === 'playlist') {
+        e.preventDefault();
+        openExportModal({ playlistId: Number(S.route.params.id) });
+      }
+      return;
+    }
     if (editing || hasOpenModal()) return;
     if (mod && e.key.toLowerCase() === 'a') {
       if (tableRows().length) {
@@ -2844,6 +3412,27 @@ async function handleAction(action, el, e) {
       case 'delete-playlist':
         await deletePlaylistFlow(Number(d.id), d.name);
         break;
+      case 'import-playlist':
+        await openImportFlow();
+        break;
+      case 'export-playlist':
+        await openExportModal({ playlistId: Number(d.id), name: d.name });
+        break;
+      case 'relink-open':
+        await openRelinkModal(Number(d.id));
+        break;
+      case 'pending-remove': {
+        const pid = Number(d.id);
+        try {
+          await api.removePendingItem(pid);
+          await refreshLibraryLight();
+          toast('已移除待定位占位', 'info', 1800);
+          render();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+        break;
+      }
       case 'remove-from-playlist': {
         const pid = Number(d.playlist);
         const tid = Number(d.id);

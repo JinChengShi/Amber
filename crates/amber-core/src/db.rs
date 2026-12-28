@@ -250,6 +250,21 @@ impl Db {
                 added_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_playlist_items ON playlist_items(playlist_id, position);
+            CREATE TABLE IF NOT EXISTS playlist_pending (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL DEFAULT 0,
+                rel_path TEXT NOT NULL DEFAULT '',
+                abs_path TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                artist TEXT NOT NULL DEFAULT '',
+                album TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                format TEXT NOT NULL DEFAULT '',
+                added_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_playlist_pending ON playlist_pending(playlist_id, position);
             CREATE TABLE IF NOT EXISTS play_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 track_id INTEGER,
@@ -907,7 +922,8 @@ impl Db {
                       (SELECT COUNT(*) FROM playlist_items pi JOIN tracks t ON t.id = pi.track_id WHERE pi.playlist_id = p.id),
                       (SELECT COALESCE(SUM(t.duration_ms), 0) FROM playlist_items pi JOIN tracks t ON t.id = pi.track_id WHERE pi.playlist_id = p.id),
                       (SELECT t.cover_key FROM playlist_items pi JOIN tracks t ON t.id = pi.track_id
-                        WHERE pi.playlist_id = p.id AND t.cover_key IS NOT NULL ORDER BY pi.position LIMIT 1)
+                        WHERE pi.playlist_id = p.id AND t.cover_key IS NOT NULL ORDER BY pi.position LIMIT 1),
+                      (SELECT COUNT(*) FROM playlist_pending pp WHERE pp.playlist_id = p.id)
                FROM playlists p ORDER BY p.updated_at DESC, p.id DESC"#,
         )?;
         let rows = stmt.query_map([], |r| {
@@ -919,6 +935,7 @@ impl Db {
                 track_count: r.get(4)?,
                 duration_ms: r.get(5)?,
                 cover_key: r.get(6)?,
+                pending_count: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -974,7 +991,249 @@ impl Db {
             return Ok(None);
         };
         let tracks = self.playlist_tracks(id)?;
-        Ok(Some(PlaylistDetail { playlist, tracks }))
+        let pending = self.playlist_pending(id)?;
+        Ok(Some(PlaylistDetail { playlist, tracks, pending }))
+    }
+
+    /// Placeholder entries ("待定位") of an imported playlist, ordered by import position.
+    pub fn playlist_pending(&self, playlist_id: i64) -> Result<Vec<PendingItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, playlist_id, position, rel_path, abs_path, title, artist, album, \
+                    duration_ms, file_size, format \
+             FROM playlist_pending WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![playlist_id], |r| {
+            Ok(PendingItem {
+                id: r.get(0)?,
+                playlist_id: r.get(1)?,
+                position: r.get(2)?,
+                rel_path: r.get(3)?,
+                abs_path: r.get(4)?,
+                title: r.get(5)?,
+                artist: r.get(6)?,
+                album: r.get(7)?,
+                duration_ms: r.get(8)?,
+                file_size: r.get(9)?,
+                format: r.get(10)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// All library tracks that still exist on disk, used for import/relink matching.
+    pub fn all_tracks_for_match(&self) -> Result<Vec<Track>> {
+        let sql = format!("SELECT {TRACK_COLS} {TRACK_FROM} WHERE t.missing = 0 ORDER BY t.id ASC");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_track)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn insert_pending_rows(&self, playlist_id: i64, pending: &[PendingItem], now: i64) -> Result<usize> {
+        let mut pos: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM ( \
+                SELECT position FROM playlist_items WHERE playlist_id = ?1 \
+                UNION ALL SELECT position FROM playlist_pending WHERE playlist_id = ?1)",
+            params![playlist_id],
+            |r| r.get(0),
+        )?;
+        let mut n = 0usize;
+        for p in pending {
+            let want = if p.position >= 0 { p.position } else { pos };
+            self.conn.execute(
+                "INSERT INTO playlist_pending(playlist_id, position, rel_path, abs_path, title, artist, album, duration_ms, file_size, format, added_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    playlist_id,
+                    want,
+                    p.rel_path,
+                    p.abs_path,
+                    p.title,
+                    p.artist,
+                    p.album,
+                    p.duration_ms,
+                    p.file_size,
+                    p.format,
+                    now
+                ],
+            )?;
+            pos = want + 1;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    fn insert_track_id_rows(&self, playlist_id: i64, track_ids: &[i64], now: i64) -> Result<usize> {
+        let mut pos: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM ( \
+                SELECT position FROM playlist_items WHERE playlist_id = ?1 \
+                UNION ALL SELECT position FROM playlist_pending WHERE playlist_id = ?1)",
+            params![playlist_id],
+            |r| r.get(0),
+        )?;
+        let mut added = 0usize;
+        for tid in track_ids {
+            let exists: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2 LIMIT 1",
+                    params![playlist_id, tid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                continue;
+            }
+            let valid: Option<i64> = self
+                .conn
+                .query_row("SELECT id FROM tracks WHERE id = ?1", params![tid], |r| r.get(0))
+                .optional()?;
+            if valid.is_none() {
+                continue;
+            }
+            self.conn.execute(
+                "INSERT INTO playlist_items(playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+                params![playlist_id, tid, pos, now],
+            )?;
+            pos += 1;
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    fn touch_playlist(&self, playlist_id: i64, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET updated_at = ?2 WHERE id = ?1",
+            params![playlist_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Creates a playlist and fills it with imported tracks and placeholders (order preserved).
+    pub fn create_playlist_with_contents(
+        &self,
+        name: &str,
+        track_ids: &[i64],
+        pending: &[PendingItem],
+    ) -> Result<i64> {
+        let now = now_ms();
+        self.conn.execute(
+            "INSERT INTO playlists(name, is_auto, created_at, updated_at) VALUES (?1, 0, ?2, ?2)",
+            params![name, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.insert_track_id_rows(id, track_ids, now)?;
+        // Pending positions keep the original import index when provided; new playlists have no gaps.
+        self.insert_pending_rows(id, pending, now)?;
+        Ok(id)
+    }
+
+    /// Appends imported tracks and placeholders to an existing playlist. Returns (tracks_added, pending_added).
+    pub fn merge_playlist_contents(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+        pending: &[PendingItem],
+    ) -> Result<(usize, usize)> {
+        let now = now_ms();
+        let tracks = self.insert_track_id_rows(playlist_id, track_ids, now)?;
+        let pend = self.insert_pending_rows(playlist_id, pending, now)?;
+        self.touch_playlist(playlist_id, now)?;
+        Ok((tracks, pend))
+    }
+
+    /// Replaces all entries of an existing playlist with imported content. Returns (tracks, pending).
+    pub fn replace_playlist_contents(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+        pending: &[PendingItem],
+    ) -> Result<(usize, usize)> {
+        let now = now_ms();
+        self.conn
+            .execute("DELETE FROM playlist_items WHERE playlist_id = ?1", params![playlist_id])?;
+        self.conn
+            .execute("DELETE FROM playlist_pending WHERE playlist_id = ?1", params![playlist_id])?;
+        let tracks = self.insert_track_id_rows(playlist_id, track_ids, now)?;
+        let pend = self.insert_pending_rows(playlist_id, pending, now)?;
+        self.touch_playlist(playlist_id, now)?;
+        Ok((tracks, pend))
+    }
+
+    /// Removes a pending placeholder; returns its playlist id when found.
+    pub fn remove_pending_item(&self, pending_id: i64) -> Result<Option<i64>> {
+        let pid: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT playlist_id FROM playlist_pending WHERE id = ?1",
+                params![pending_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(pid) = pid {
+            self.conn
+                .execute("DELETE FROM playlist_pending WHERE id = ?1", params![pending_id])?;
+            self.touch_playlist(pid, now_ms())?;
+        }
+        Ok(pid)
+    }
+
+    /// Resolves a placeholder to a library track: removes the placeholder and inserts the track at
+    /// the placeholder's position (unless the track is already in the playlist).
+    pub fn resolve_pending_item(&self, pending_id: i64, track_id: i64) -> Result<bool> {
+        let Some(p) = self
+            .conn
+            .query_row(
+                "SELECT playlist_id, position FROM playlist_pending WHERE id = ?1",
+                params![pending_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        let (playlist_id, position) = p;
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2 LIMIT 1",
+                params![playlist_id, track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let valid: Option<i64> = self
+            .conn
+            .query_row("SELECT id FROM tracks WHERE id = ?1", params![track_id], |r| r.get(0))
+            .optional()?;
+        if valid.is_none() {
+            return Ok(false);
+        }
+        let now = now_ms();
+        if exists.is_none() {
+            self.conn.execute(
+                "UPDATE playlist_items SET position = position + 1 WHERE playlist_id = ?1 AND position >= ?2",
+                params![playlist_id, position],
+            )?;
+            self.conn.execute(
+                "UPDATE playlist_pending SET position = position + 1 WHERE playlist_id = ?1 AND position > ?2",
+                params![playlist_id, position],
+            )?;
+            self.conn.execute(
+                "INSERT INTO playlist_items(playlist_id, track_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+                params![playlist_id, track_id, position, now],
+            )?;
+        }
+        self.conn
+            .execute("DELETE FROM playlist_pending WHERE id = ?1", params![pending_id])?;
+        self.touch_playlist(playlist_id, now)?;
+        Ok(true)
     }
 
     /// Appends tracks to a playlist, skipping ones already present. Returns how many were added.

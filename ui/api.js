@@ -49,6 +49,15 @@ export const api = {
   removeFromPlaylist: (playlistId, trackId) => call('remove_from_playlist', { playlistId, trackId }),
   reorderPlaylist: (playlistId, orderedTrackIds) => call('reorder_playlist', { playlistId, orderedTrackIds }),
 
+  // playlist export / import
+  exportPlaylist: (req) => call('export_playlist', { req }),
+  previewPlaylistImport: (paths) => call('preview_playlist_import', { paths }),
+  importPlaylistFiles: (items) => call('import_playlist_files', { req: { items } }),
+  relinkPreview: (playlistId, rootDir) => call('relink_playlist_preview', { playlistId, rootDir }),
+  relinkApply: (playlistId, assignments) => call('relink_playlist_apply', { playlistId, assignments }),
+  removePendingItem: (pendingId) => call('remove_pending_item', { pendingId }),
+  revealPath: (path) => call('reveal_path', { path }),
+
   // player
   playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
   playNext: (trackId) => call('player_play_next', { trackId }),
@@ -80,12 +89,41 @@ export const api = {
   listen: (event, handler) => window.__TAURI__?.event?.listen(event, handler),
 
   // native dialogs
-  pickFolder: async () => {
+  pickFolder: async (title = '选择音乐文件夹') => {
     try {
-      const r = await window.__TAURI__.dialog.open({ directory: true, multiple: false, title: '选择音乐文件夹' });
+      const r = await window.__TAURI__.dialog.open({ directory: true, multiple: false, title });
       return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
     } catch (e) {
       console.error('pickFolder failed', e);
+      return null;
+    }
+  },
+  pickPlaylistFiles: async () => {
+    try {
+      const r = await window.__TAURI__.dialog.open({
+        directory: false,
+        multiple: true,
+        title: '导入歌单（M3U8 / M3U / JSON / CSV）',
+        filters: [{ name: '歌单列表', extensions: ['m3u8', 'm3u', 'json', 'csv', 'txt'] }],
+      });
+      if (!r) return [];
+      return Array.isArray(r) ? r : [r];
+    } catch (e) {
+      console.error('pickPlaylistFiles failed', e);
+      return [];
+    }
+  },
+  savePlaylistFile: async (defaultPath, ext) => {
+    try {
+      const names = { m3u8: 'M3U8 歌单', m3u: 'M3U 歌单', json: 'Amber JSON 歌单', csv: 'CSV 表格', txt: '文本清单' };
+      const r = await window.__TAURI__.dialog.save({
+        title: '导出歌单列表',
+        defaultPath,
+        filters: [{ name: names[ext] || '歌单列表', extensions: [ext || 'm3u8'] }],
+      });
+      return typeof r === 'string' ? r : null;
+    } catch (e) {
+      console.error('savePlaylistFile failed', e);
       return null;
     }
   },
