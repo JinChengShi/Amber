@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>琥珀 Amber</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <aside class="sidebar" id="sidebar" aria-label="侧边导航"></aside>
+      <main class="main">
+        <header class="topbar" id="topbar"></header>
+        <section class="view" id="view" tabindex="-1"></section>
+      </main>
+      <footer class="playbar" id="playbar" aria-label="播放控制"></footer>
+    </div>
+    <div id="layer" class="layer"></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

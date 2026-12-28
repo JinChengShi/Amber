@@ -1,0 +1,101 @@
+// Tauri IPC wrapper. Keeps all command names and argument shapes in one place.
+
+const core = () => window.__TAURI__?.core;
+
+export async function call(cmd, args) {
+  if (!core()) throw new Error('当前不在桌面应用中运行');
+  try {
+    return await core().invoke(cmd, args);
+  } catch (e) {
+    const msg = typeof e === 'string' ? e : e?.message || String(e);
+    throw new Error(msg);
+  }
+}
+
+export const api = {
+  // library
+  stats: () => call('library_stats'),
+  scanRoots: () => call('list_scan_roots'),
+  addRoot: (path) => call('add_scan_root', { path }),
+  removeRoot: (path) => call('remove_scan_root', { path }),
+  scan: () => call('scan_library'),
+  tracks: (q) => call('list_tracks', { q }),
+  getTrack: (id) => call('get_track', { id }),
+  albums: () => call('list_albums'),
+  artists: () => call('list_artists'),
+  genres: () => call('list_genres'),
+  albumTracks: (album, albumArtist) => call('album_tracks', { album, albumArtist }),
+  artistTracks: (artist, sort) => call('artist_tracks', { artist, sort }),
+  search: (q, limit = 40) => call('search_library', { q, limit }),
+  cover: (key) => call('cover_data', { key }),
+
+  // favorites & history
+  toggleFavorite: (trackId) => call('toggle_favorite', { trackId }),
+  liked: () => call('list_liked'),
+  recent: (limit = 80) => call('list_recent', { limit }),
+  top: (limit = 80) => call('list_top', { limit }),
+
+  // playlists
+  playlists: () => call('list_playlists'),
+  createPlaylist: (name) => call('create_playlist', { name }),
+  renamePlaylist: (id, name) => call('rename_playlist', { id, name }),
+  deletePlaylist: (id) => call('delete_playlist', { id }),
+  playlistDetail: (id) => call('playlist_detail', { id }),
+  addToPlaylist: (playlistId, trackIds) => call('add_to_playlist', { playlistId, trackIds }),
+  removeFromPlaylist: (playlistId, trackId) => call('remove_from_playlist', { playlistId, trackId }),
+  reorderPlaylist: (playlistId, orderedTrackIds) => call('reorder_playlist', { playlistId, orderedTrackIds }),
+
+  // player
+  playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
+  toggle: () => call('player_toggle'),
+  pause: () => call('player_pause'),
+  resume: () => call('player_resume'),
+  next: () => call('player_next'),
+  prev: () => call('player_prev'),
+  seek: (positionMs) => call('player_seek', { positionMs: Math.round(positionMs) }),
+  setVolume: (volume) => call('player_set_volume', { volume }),
+  cycleRepeat: () => call('player_cycle_repeat'),
+  toggleShuffle: () => call('player_toggle_shuffle'),
+  playIndex: (index) => call('player_play_index', { index }),
+  stop: () => call('player_stop'),
+  playerState: () => call('player_state'),
+  playerQueue: () => call('player_queue'),
+
+  // settings / lyrics / doctor
+  settings: () => call('get_settings'),
+  setSetting: (key, value) => call('set_setting', { key, value }),
+  lyrics: (trackId, allowOnline = true, forceRefresh = false) => call('get_lyrics', { trackId, allowOnline, forceRefresh }),
+  saveManualLyrics: (trackId, text) => call('save_manual_lyrics_cmd', { trackId, text }),
+  importLyrics: (trackId, path) => call('import_lyrics_file', { trackId, path }),
+  clearLyricsCache: () => call('clear_lyrics_cache'),
+  doctor: () => call('doctor_summary'),
+  info: () => call('app_info'),
+
+  // events
+  listen: (event, handler) => window.__TAURI__?.event?.listen(event, handler),
+
+  // native dialogs
+  pickFolder: async () => {
+    try {
+      const r = await window.__TAURI__.dialog.open({ directory: true, multiple: false, title: '选择音乐文件夹' });
+      return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+    } catch (e) {
+      console.error('pickFolder failed', e);
+      return null;
+    }
+  },
+  pickLyricFile: async () => {
+    try {
+      const r = await window.__TAURI__.dialog.open({
+        directory: false,
+        multiple: false,
+        title: '选择歌词文件',
+        filters: [{ name: '歌词文件', extensions: ['lrc', 'krc', 'txt'] }],
+      });
+      return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+    } catch (e) {
+      console.error('pickLyricFile failed', e);
+      return null;
+    }
+  },
+};

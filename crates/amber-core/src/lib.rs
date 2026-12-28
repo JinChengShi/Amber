@@ -1,0 +1,327 @@
+//! Amber core engine: library index, audio playback, lyrics and covers.
+//!
+//! The core is UI-agnostic. The Tauri shell translates these APIs into commands/events, and a future
+//! CLI or remote-control service can reuse the same engine.
+
+pub mod covers;
+pub mod db;
+pub mod lyrics;
+pub mod models;
+pub mod player;
+pub mod scanner;
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::Result;
+
+pub use db::Db;
+pub use models::*;
+pub use player::{AudioEngine, EngineEvent, EventCallback};
+
+/// Top-level facade owned by the app shell.
+pub struct Amber {
+    pub db: Mutex<Db>,
+    pub engine: AudioEngine,
+}
+
+impl Amber {
+    pub fn open(data_dir: &Path, events: EventCallback) -> Result<Self> {
+        let db = Db::open(data_dir)?;
+        let volume = db
+            .get_setting("volume")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.8)
+            .clamp(0.0, 1.0);
+        let engine = AudioEngine::new(volume, events);
+        Ok(Self {
+            db: Mutex::new(db),
+            engine,
+        })
+    }
+
+    /// Resolves lyrics: local sources → cache → (if enabled) online multi-source lookup.
+    /// Holding the DB lock across network calls is avoided on purpose.
+    pub fn resolve_lyrics(self_guard: &Mutex<Db>, track_id: i64, allow_online: bool, force_refresh: bool) -> Result<LyricsDoc> {
+        let (track, online_enabled) = {
+            let db = self_guard.lock().unwrap();
+            let track = db.track_by_id(track_id)?;
+            let enabled = db.get_setting("online_lyrics_enabled").ok().flatten().as_deref() == Some("1");
+            (track, enabled)
+        };
+        let Some(track) = track else {
+            return Ok(LyricsDoc::none(track_id));
+        };
+
+        if !force_refresh {
+            // 1. Local: embedded tags or sidecar .lrc / .krc.
+            if let Some(doc) = lyrics::read_local_lyrics(Path::new(&track.path), track_id) {
+                let db = self_guard.lock().unwrap();
+                let _ = db.set_track_lyrics_source(track_id, true, &doc.source);
+                return Ok(doc);
+            }
+            // 2. Cache from previous lookups.
+            if let Some((source, payload, fetched_at)) = self_guard.lock().unwrap().get_lyrics_cache(track_id)? {
+                if let Ok(mut doc) = serde_json::from_str::<LyricsDoc>(&payload) {
+                    doc.track_id = track_id;
+                    doc.source = source;
+                    doc.fetched_at = fetched_at;
+                    doc.online_attempted = false;
+                    if !doc.lines.is_empty() {
+                        return Ok(doc);
+                    }
+                }
+            }
+        }
+
+        // 3. Online (only when the user has explicitly enabled it and the caller allows it).
+        if allow_online && online_enabled {
+            let fetched = lyrics::fetch_online_lyrics(&track.title, &track.artist, &track.album, track.duration_ms);
+            if let Some(mut doc) = fetched {
+                if !doc.lines.is_empty() {
+                    doc.track_id = track_id;
+                    doc.online_attempted = true;
+                    if let Ok(payload) = serde_json::to_string(&doc) {
+                        let db = self_guard.lock().unwrap();
+                        let _ = db.save_lyrics_cache(track_id, &doc.source, &payload, doc.fetched_at);
+                        let _ = db.set_track_lyrics_source(track_id, true, &doc.source);
+                    }
+                    return Ok(doc);
+                }
+            }
+            let mut doc = LyricsDoc::none(track_id);
+            doc.online_attempted = true;
+            doc.message = Some("没有找到匹配的歌词，可手动导入 .lrc 或粘贴歌词".into());
+            return Ok(doc);
+        }
+
+        let mut doc = LyricsDoc::none(track_id);
+        doc.message = Some(if allow_online && !online_enabled {
+            "本地没有歌词；在线查找未开启（可在设置中开启）".into()
+        } else {
+            "本地没有歌词".into()
+        });
+        Ok(doc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    fn tmp_dir(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!(
+            "amber-test-{}-{}-{}",
+            name,
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// Minimal 16-bit mono PCM WAV (0.1s @ 8kHz silence) for indexing tests.
+    fn write_wav(path: &Path, seconds: f32) {
+        let rate: u32 = 8000;
+        let samples = (rate as f32 * seconds) as u32;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&(rate * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend_from_slice(&vec![0u8; data_len as usize]);
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn empty_library_stats_and_doctor_are_zero() {
+        let dir = tmp_dir("empty");
+        let db = Db::open(&dir.join("data")).unwrap();
+        let stats = db.library_stats().unwrap();
+        assert_eq!(stats.track_count, 0);
+        assert_eq!(stats.album_count, 0);
+        assert_eq!(stats.artist_count, 0);
+        assert_eq!(stats.with_cover, 0);
+        assert_eq!(stats.lossless_count, 0);
+        assert_eq!(stats.total_duration_ms, 0);
+        assert_eq!(stats.total_play_count, 0);
+        let doc = db.doctor_summary().unwrap();
+        assert_eq!(doc.len(), 4);
+        assert!(doc.iter().all(|(_, n)| *n == 0), "empty library should have zero issues: {:?}", doc);
+        assert!(db.list_albums().unwrap().is_empty());
+        assert!(db.list_artists().unwrap().is_empty());
+        assert!(db.search("x", 10).unwrap().tracks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_indexes_and_marks_missing() {
+        let dir = tmp_dir("scan");
+        let music = dir.join("music");
+        std::fs::create_dir_all(music.join("Album")).unwrap();
+        write_wav(&music.join("Album").join("01 - First Song.wav"), 0.5);
+        write_wav(&music.join("Album").join("02 - Second Song.wav"), 0.25);
+
+        let db = Db::open(&dir.join("data")).unwrap();
+        let root = music.to_string_lossy().to_string();
+        db.add_scan_root(&root).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = |_p: ScanProgress| {};
+        let res = scanner::scan_library(&db, &[root.clone()], &progress, &cancel).unwrap();
+        assert_eq!(res.phase, "done");
+        assert_eq!(res.added, 2);
+        let all = db.list_tracks(&TrackQuery::default()).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|t| t.title == "01 - First Song"));
+        assert!(all.iter().all(|t| t.album == db::UNKNOWN_ALBUM));
+
+        // Second scan with no changes should skip both files.
+        let res2 = scanner::scan_library(&db, &[root.clone()], &progress, &cancel).unwrap();
+        assert_eq!(res2.skipped, 2);
+        assert_eq!(res2.added, 0);
+
+        // Delete one file -> flagged missing, never removed from index or disk (the other file stays).
+        std::fs::remove_file(music.join("Album").join("02 - Second Song.wav")).unwrap();
+        let res3 = scanner::scan_library(&db, &[root.clone()], &progress, &cancel).unwrap();
+        assert_eq!(res3.missing, 1);
+        assert_eq!(db.library_stats().unwrap().track_count, 1);
+        assert_eq!(db.library_stats().unwrap().missing_count, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playlists_and_favorites() {
+        let dir = tmp_dir("pl");
+        let db = Db::open(&dir.join("data")).unwrap();
+        let nt = |p: &str, title: &str| db::NewTrack {
+            path: p.into(),
+            filename: p.into(),
+            title: title.into(),
+            artist: "艺人".into(),
+            album: "专辑".into(),
+            album_artist: "艺人".into(),
+            track_no: 0,
+            disc_no: 0,
+            year: 2024,
+            genre: "流行".into(),
+            duration_ms: 1000,
+            format: "flac".into(),
+            sample_rate: 44100,
+            bit_depth: 16,
+            bitrate: 900,
+            channels: 2,
+            file_size: 1,
+            mtime: 1,
+            cover_key: None,
+            has_embedded_lyrics: false,
+        };
+        let a = db.upsert_track(&nt("a.flac", "A"), 1).unwrap();
+        let b = db.upsert_track(&nt("b.flac", "B"), 1).unwrap();
+        let c = db.upsert_track(&nt("c.flac", "C"), 1).unwrap();
+        let pid = db.create_playlist("夜间").unwrap();
+        assert_eq!(db.add_to_playlist(pid, &[a, b, c]).unwrap(), 3);
+        // Duplicates are skipped.
+        assert_eq!(db.add_to_playlist(pid, &[a]).unwrap(), 0);
+        db.reorder_playlist(pid, &[c, a, b]).unwrap();
+        let detail = db.playlist_detail(pid).unwrap().unwrap();
+        let titles: Vec<_> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["C", "A", "B"]);
+        db.remove_from_playlist(pid, a).unwrap();
+        let detail = db.playlist_detail(pid).unwrap().unwrap();
+        assert_eq!(detail.tracks.len(), 2);
+
+        assert!(db.toggle_favorite(a).unwrap());
+        assert_eq!(db.list_liked().unwrap().len(), 1);
+        assert!(!db.toggle_favorite(a).unwrap());
+        assert_eq!(db.list_liked().unwrap().len(), 0);
+
+        db.record_play_start(b).unwrap();
+        db.record_play_start(b).unwrap();
+        db.record_play_start(c).unwrap();
+        let recent = db.list_recent(10).unwrap();
+        assert_eq!(recent.len(), 2);
+        let top = db.list_top(10).unwrap();
+        assert_eq!(top[0].title, "B");
+        assert_eq!(top[0].play_count, 2);
+
+        let albums = db.list_albums().unwrap();
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].track_count, 3);
+        let found = db.search("b", 20).unwrap();
+        assert!(found.tracks.iter().any(|t| t.title == "B"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_lrc_is_read_and_preferred() {
+        let dir = tmp_dir("lrc");
+        let wav = dir.join("Song.wav");
+        write_wav(&wav, 0.1);
+        std::fs::write(dir.join("Song.lrc"), "[00:01.00]第一句\n[00:02.00]Second line\n").unwrap();
+        let doc = lyrics::read_local_lyrics(&wav, 7).unwrap();
+        assert_eq!(doc.source, "lrc");
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(doc.lines[0].time_ms, 1000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_lyrics_uses_cache_and_online_flag() {
+        let dir = tmp_dir("resolve");
+        let data = dir.join("data");
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        write_wav(&music.join("NoLyrics.wav"), 0.1);
+        let events: EventCallback = Arc::new(|_e| {});
+        let amber = Amber::open(&data, events).unwrap();
+        let id = {
+            let db = amber.db.lock().unwrap();
+            db.add_scan_root(&music.to_string_lossy()).unwrap();
+            let cancel = AtomicBool::new(false);
+            scanner::scan_library(&db, &[music.to_string_lossy().to_string()], &|_| {}, &cancel).unwrap();
+            db.list_tracks(&TrackQuery::default()).unwrap()[0].id
+        };
+        // Online disabled by default: no local lyrics -> none, no network attempted.
+        let doc = Amber::resolve_lyrics(&amber.db, id, true, false).unwrap();
+        assert_eq!(doc.kind, "none");
+        assert!(!doc.online_attempted);
+
+        // Pre-seed cache -> returned from cache.
+        {
+            let db = amber.db.lock().unwrap();
+            let cached = LyricsDoc {
+                track_id: id,
+                source: "kugou".into(),
+                kind: "synced".into(),
+                lines: vec![LyricLine { time_ms: 500, text: "缓存歌词".into(), translation: None }],
+                fetched_at: 123,
+                message: None,
+                online_attempted: true,
+            };
+            db.save_lyrics_cache(id, "kugou", &serde_json::to_string(&cached).unwrap(), 123).unwrap();
+        }
+        let doc = Amber::resolve_lyrics(&amber.db, id, true, false).unwrap();
+        assert_eq!(doc.source, "kugou");
+        assert_eq!(doc.lines[0].text, "缓存歌词");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_handle_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<AudioEngine>();
+    }
+}

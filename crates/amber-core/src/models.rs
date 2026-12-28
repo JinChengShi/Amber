@@ -1,0 +1,271 @@
+//! Serializable data models shared by the core engine and the Tauri command layer.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub track_no: i32,
+    pub disc_no: i32,
+    pub year: i32,
+    pub genre: String,
+    pub duration_ms: i64,
+    pub format: String,
+    pub sample_rate: i32,
+    pub bit_depth: i32,
+    pub bitrate: i32,
+    pub channels: i32,
+    pub file_size: i64,
+    pub mtime: i64,
+    pub cover_key: Option<String>,
+    pub has_lyrics: bool,
+    pub lyrics_source: String,
+    pub missing: bool,
+    pub liked: bool,
+    #[serde(default)]
+    pub play_count: i64,
+}
+
+/// Lightweight, queue-friendly view of a track used by the audio engine.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayableTrack {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub duration_ms: i64,
+    pub cover_key: Option<String>,
+    pub format: String,
+    pub sample_rate: i32,
+    pub bit_depth: i32,
+    pub bitrate: i32,
+    pub channels: i32,
+}
+
+impl From<&Track> for PlayableTrack {
+    fn from(t: &Track) -> Self {
+        Self {
+            id: t.id,
+            path: t.path.clone(),
+            filename: t.filename.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            album_artist: t.album_artist.clone(),
+            duration_ms: t.duration_ms,
+            cover_key: t.cover_key.clone(),
+            format: t.format.clone(),
+            sample_rate: t.sample_rate,
+            bit_depth: t.bit_depth,
+            bitrate: t.bitrate,
+            channels: t.channels,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSummary {
+    pub album: String,
+    pub album_artist: String,
+    pub year: i32,
+    pub track_count: i64,
+    pub duration_ms: i64,
+    pub cover_key: Option<String>,
+    pub first_track_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSummary {
+    pub name: String,
+    pub album_count: i64,
+    pub track_count: i64,
+    pub cover_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistSummary {
+    pub id: i64,
+    pub name: String,
+    pub track_count: i64,
+    pub duration_ms: i64,
+    pub cover_key: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistDetail {
+    pub playlist: PlaylistSummary,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStats {
+    pub track_count: i64,
+    pub album_count: i64,
+    pub artist_count: i64,
+    pub total_duration_ms: i64,
+    pub total_size: i64,
+    pub missing_count: i64,
+    pub with_cover: i64,
+    pub lossless_count: i64,
+    pub total_play_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanRoot {
+    pub path: String,
+    pub enabled: bool,
+    pub track_count: i64,
+    pub added_at: i64,
+    pub last_scan_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    /// scanning | done | error | cancelled
+    pub phase: String,
+    pub root: String,
+    pub processed: usize,
+    pub total_found: usize,
+    pub added: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub missing: usize,
+    pub current: String,
+    pub elapsed_ms: u64,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackQuery {
+    pub search: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub artist: Option<String>,
+    pub genre: Option<String>,
+    /// title | artist | album | added | duration | year | plays | path
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub descending: bool,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub tracks: Vec<Track>,
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
+    pub total_tracks: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputSpec {
+    pub backend: String,
+    pub device: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub sample_format: String,
+    /// "shared" for now; exclusive modes are on the roadmap (M1/G2).
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerSnapshot {
+    /// stopped | playing | paused | error
+    pub status: String,
+    pub current: Option<PlayableTrack>,
+    pub index: usize,
+    pub queue_len: usize,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    pub volume: f32,
+    pub repeat: RepeatMode,
+    pub shuffle: bool,
+    pub output: Option<OutputSpec>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSnapshot {
+    pub items: Vec<PlayableTrack>,
+    pub index: usize,
+    /// Playback order of queue indices. When shuffle is off this is 0..n.
+    pub order: Vec<usize>,
+    pub shuffle: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    pub time_ms: i64,
+    pub text: String,
+    #[serde(default)]
+    pub translation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsDoc {
+    pub track_id: i64,
+    /// embedded | lrc | krc | cache | kugou | netease | qq | lrclib | manual | none
+    pub source: String,
+    /// "synced" | "plain" | "none"
+    pub kind: String,
+    pub lines: Vec<LyricLine>,
+    pub fetched_at: i64,
+    pub message: Option<String>,
+    /// True when the online lookup was attempted (for UI transparency).
+    #[serde(default)]
+    pub online_attempted: bool,
+}
+
+impl LyricsDoc {
+    pub fn none(track_id: i64) -> Self {
+        Self {
+            track_id,
+            source: "none".into(),
+            kind: "none".into(),
+            lines: Vec::new(),
+            fetched_at: 0,
+            message: None,
+            online_attempted: false,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}

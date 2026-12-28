@@ -1,0 +1,10 @@
+/target
+node_modules
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
+scripts/samples
+dist
+src-tauri/gen/
+.workbuddy/
