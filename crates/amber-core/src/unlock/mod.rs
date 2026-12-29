@@ -217,7 +217,7 @@ pub fn cache_key(src: &Path, kind: Kind) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let seed = format!("{}|{}|{}|{}|v5", src.to_string_lossy().to_lowercase(), size, mtime, kind.code());
+    let seed = format!("{}|{}|{}|{}|v6", src.to_string_lossy().to_lowercase(), size, mtime, kind.code());
     format!("{:016x}", fnv1a64(seed.as_bytes()))
 }
 

@@ -337,9 +337,8 @@ fn flac_picture_block(cover: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(&3u32.to_be_bytes()); // PictureType::CoverFront
     out.extend_from_slice(&(mime.len() as u32).to_be_bytes());
     out.extend_from_slice(mime.as_bytes());
-    let desc = "Cover (front)";
-    out.extend_from_slice(&(desc.len() as u32).to_be_bytes());
-    out.extend_from_slice(desc.as_bytes());
+    // Empty description, matching ffmpeg / Mutagen output; every player accepts it.
+    out.extend_from_slice(&0u32.to_be_bytes());
     out.extend_from_slice(&width.to_be_bytes());
     out.extend_from_slice(&height.to_be_bytes());
     out.extend_from_slice(&24u32.to_be_bytes()); // color depth (informational)
@@ -347,6 +346,39 @@ fn flac_picture_block(cover: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(&(cover.len() as u32).to_be_bytes());
     out.extend_from_slice(cover);
     Some(out)
+}
+
+/// Rank for the canonical FLAC metadata layout.
+///
+/// Windows Media Player (Media Foundation) and several hardware players only pick up artwork
+/// when the `PICTURE` block sits near the front of the header; keeping it after `VORBIS_COMMENT`
+/// and especially after an 8 KiB `PADDING` block makes the cover invisible there.
+fn canonical_block_rank(ty: u8) -> u8 {
+    match ty {
+        0 => 0, // STREAMINFO (always first)
+        3 => 1, // SEEKTABLE
+        6 => 2, // PICTURE (cover early, like ffmpeg does)
+        4 => 3, // VORBIS_COMMENT
+        1 => 9, // PADDING last
+        _ => 5, // APPLICATION / CUESHEET / …
+    }
+}
+
+/// Reorders metadata blocks into the canonical layout. Returns `true` when order changed.
+fn canonicalize_blocks(blocks: &mut Vec<(u8, Vec<u8>)>) -> bool {
+    let mut order: Vec<usize> = (0..blocks.len()).collect();
+    order.sort_by_key(|&i| (canonical_block_rank(blocks[i].0), i));
+    if order.iter().enumerate().all(|(pos, &i)| pos == i) {
+        return false;
+    }
+    let old = std::mem::take(blocks);
+    let mut slots: Vec<Option<(u8, Vec<u8>)>> = old.into_iter().map(Some).collect();
+    for i in order {
+        if let Some(block) = slots[i].take() {
+            blocks.push(block);
+        }
+    }
+    true
 }
 
 fn embed_flac(path: &Path, write: &TagWrite) -> Result<bool, String> {
@@ -440,6 +472,11 @@ fn embed_flac(path: &Path, write: &TagWrite) -> Result<bool, String> {
                 changed = true;
             }
         }
+    }
+
+    // Keep the canonical block order so every player finds the cover near the header start.
+    if canonicalize_blocks(&mut flac.blocks) {
+        changed = true;
     }
 
     if !changed {
@@ -540,12 +577,56 @@ mod tests {
         let picture = parsed.blocks.iter().find(|(t, _)| *t == 6).unwrap();
         assert_eq!(u32::from_be_bytes(picture.1[0..4].try_into().unwrap()), 3);
         assert_eq!(parsed.blocks.iter().filter(|(t, _)| *t == 6).count(), 1);
+        // Canonical layout: STREAMINFO, PICTURE, VORBIS_COMMENT — cover is right after the header.
+        let types: Vec<u8> = parsed.blocks.iter().map(|(t, _)| *t).collect();
+        assert_eq!(types, vec![0, 6, 4]);
         // Audio payload is preserved after the metadata blocks.
         let mut f = File::open(&p).unwrap();
         f.seek(SeekFrom::Start(parsed.audio_offset)).unwrap();
         let mut tail = Vec::new();
         f.read_to_end(&mut tail).unwrap();
         assert_eq!(&tail, b"fLaCdummy-audio-frames");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn push_block(out: &mut Vec<u8>, last: bool, ty: u8, data: &[u8]) {
+        let len = data.len();
+        out.push((if last { 0x80 } else { 0 }) | ty);
+        out.extend_from_slice(&[(len >> 16) as u8, (len >> 8) as u8, len as u8]);
+        out.extend_from_slice(data);
+    }
+
+    #[test]
+    fn flac_moves_trailing_cover_before_comment_and_padding() {
+        let dir = std::env::temp_dir().join(format!("amber-tags-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("order.flac");
+        let jpeg = [0xFFu8, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xFF, 0xD9];
+        let vc = serialize_vorbis_comments(&VorbisComments {
+            vendor: b"Amber".to_vec(),
+            comments: vec!["TITLE=歌".into(), "TRACK=3".into()],
+        });
+        let pic = flac_picture_block(&jpeg).unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"fLaC");
+        push_block(&mut out, false, 0, &[0u8; 34]);
+        push_block(&mut out, false, 4, &vc);
+        push_block(&mut out, false, 1, &vec![0u8; 8192]);
+        push_block(&mut out, true, 6, &pic);
+        out.extend_from_slice(b"fLaCdummy-audio-frames");
+        fs::write(&p, out).unwrap();
+
+        // Old layout: PICTURE after VORBIS_COMMENT + PADDING -> must be rewritten in canonical order.
+        assert!(normalize(&p, "flac").unwrap());
+        // Second pass must be a no-op.
+        assert!(!normalize(&p, "flac").unwrap());
+        let parsed = read_flac(&p).unwrap();
+        let types: Vec<u8> = parsed.blocks.iter().map(|(t, _)| *t).collect();
+        assert_eq!(types, vec![0, 6, 4, 1]);
+        // Legacy TRACK is still mirrored to TRACKNUMBER.
+        let comments = parse_vorbis_comments(&parsed.blocks[2].1).unwrap();
+        assert!(comments.comments.iter().any(|c| c == "TRACKNUMBER=3"));
         let _ = fs::remove_dir_all(&dir);
     }
 }
