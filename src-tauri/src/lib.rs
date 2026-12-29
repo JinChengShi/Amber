@@ -657,8 +657,37 @@ fn spawn_export_worker(
             let ok_ids: Vec<i64> = outcomes_all.iter().filter(|o| o.status == "ok").map(|o| o.track_id).collect();
             let mut m = HashMap::new();
             if let Ok(db) = amber.db.lock() {
-                for id in ok_ids {
+                for &id in &ok_ids {
                     if let Ok(Some((_, payload, _))) = db.get_lyrics_cache(id) {
+                        m.insert(id, payload);
+                    }
+                }
+            }
+            if req.sidecars.lrc {
+                // Tracks that were never opened in the lyrics view have no cached lyrics yet.
+                // Resolve them now (local first, then online when the user enabled it) so the
+                // "歌词 .lrc" checkbox actually produces files for the selected songs.
+                let pending: Vec<i64> = ok_ids.into_iter().filter(|id| !m.contains_key(id)).collect();
+                if !pending.is_empty() {
+                    let workers = 4usize.min(pending.len());
+                    let queue = Mutex::new(pending.into_iter());
+                    let fetched: Mutex<Vec<(i64, String)>> = Mutex::new(Vec::new());
+                    std::thread::scope(|scope| {
+                        for _ in 0..workers {
+                            scope.spawn(|| loop {
+                                let next = queue.lock().unwrap().next();
+                                let Some(id) = next else { break };
+                                if let Ok(doc) = Amber::resolve_lyrics(&amber.db, id, true, false) {
+                                    if !doc.lines.is_empty() {
+                                        if let Ok(payload) = serde_json::to_string(&doc) {
+                                            fetched.lock().unwrap().push((id, payload));
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    for (id, payload) in fetched.into_inner().unwrap_or_default() {
                         m.insert(id, payload);
                     }
                 }

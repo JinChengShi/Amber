@@ -427,6 +427,7 @@ pub struct ExportProgress {
 #[serde(rename_all = "camelCase")]
 pub struct SidecarsResult {
     pub lrc_written: usize,
+    pub lrc_missing: usize,
     pub covers_written: usize,
     pub playlist_path: Option<String>,
     pub report_path: Option<String>,
@@ -2371,9 +2372,13 @@ pub fn finalize_sidecars(
                     .and_then(|p| serde_json::from_str::<LyricsDoc>(p).ok())
                     .filter(|d| !d.lines.is_empty())
             });
-            let Some(doc) = doc else { continue };
+            let Some(doc) = doc else {
+                res.lrc_missing += 1;
+                continue;
+            };
             let text = lrc_text_from_doc(&doc);
             if text.trim().is_empty() {
+                res.lrc_missing += 1;
                 continue;
             }
             let dst = Path::new(&e.abs_path);
@@ -2386,6 +2391,12 @@ pub fn finalize_sidecars(
                 Ok(()) => res.lrc_written += 1,
                 Err(err) => res.warnings.push(format!("歌词文件写入失败（{}）：{err}", out.display())),
             }
+        }
+        if res.lrc_missing > 0 {
+            res.warnings.push(format!(
+                "有 {} 首未找到歌词，未生成 .lrc（可确认设置中已开启“在线查找歌词”，或在歌曲歌词页手动导入后再导出）",
+                res.lrc_missing
+            ));
         }
     }
 
