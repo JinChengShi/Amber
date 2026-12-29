@@ -3576,10 +3576,23 @@ let visRaf = 0;
 let visBusy = false;
 let visLastAt = 0;
 let visPeaks = null;
+/** Smoothed bar heights (0..1) so FFT frames glide instead of flickering. */
+let visDisp = null;
+/** Smoothed stereo RMS in dBFS for the VU bars. */
+let visDb = [-60, -60];
 let visHold = [-120, -120];
+/** Cached canvas geometry & palette; refreshed on open, resize and skin change. */
+let visLayout = null;
+let visLayoutDirty = true;
+let visColors = null;
+let visColorsKey = '';
 
 const VIS_BANDS = 64;
 const VIS_MONO = 'ui-monospace, Consolas, "Cascadia Mono", monospace';
+
+window.addEventListener('resize', () => {
+  visLayoutDirty = true;
+});
 
 function visPanelHTML() {
   return `<div class="eq-head">
@@ -3626,12 +3639,16 @@ function stopVisLoop() {
 async function pollVis(ts) {
   if (!visOpen) return;
   visRaf = requestAnimationFrame(pollVis);
-  if (visBusy || ts - visLastAt < 30) return;
-  visLastAt = ts;
+  // Follow the display refresh (~60 fps): one request in flight at a time, and the round-trip
+  // time on a slow machine simply lowers the frame rate instead of queueing stale frames.
+  if (visBusy) return;
+  const now = typeof ts === 'number' ? ts : performance.now();
+  const dt = visLastAt ? Math.min(0.1, Math.max(0.001, (now - visLastAt) / 1000)) : 1 / 60;
+  visLastAt = now;
   visBusy = true;
   try {
     const f = await api.visFrame();
-    if (visOpen) drawVis(f);
+    if (visOpen) drawVis(f, dt);
   } catch {
     // transient IPC failure: keep showing the last frame
   } finally {
@@ -3644,9 +3661,16 @@ function openVisPanel() {
   if (eqOpen) closeEqPanel();
   if (visOpen) return;
   if (!visPeaks || visPeaks.length !== VIS_BANDS) visPeaks = new Float32Array(VIS_BANDS);
+  if (!visDisp || visDisp.length !== VIS_BANDS) visDisp = new Float32Array(VIS_BANDS);
+  visDisp.fill(0);
+  visPeaks.fill(0);
+  visDb = [-60, -60];
+  visHold = [-120, -120];
   visOpen = true;
   visLastAt = 0;
-  visHold = [-120, -120];
+  visLayout = null;
+  visLayoutDirty = true;
+  visColors = null;
   renderVisPanel();
   stopVisLoop();
   visRaf = requestAnimationFrame(pollVis);
@@ -3670,27 +3694,49 @@ function visRoundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawVis(f) {
+function visEnsurePalette() {
+  const key = `${S.skin || ''}|${document.body.dataset.skin || ''}`;
+  if (visColors && visColorsKey === key) return visColors;
+  const cs = getComputedStyle(document.body);
+  visColors = {
+    amberRgb: cs.getPropertyValue('--amber-rgb').trim() || '232, 163, 61',
+    textColor: cs.getPropertyValue('--text').trim() || '#f2e9de',
+    text3: cs.getPropertyValue('--text3').trim() || 'rgba(242,233,222,.55)',
+    line: cs.getPropertyValue('--line').trim() || 'rgba(242,233,222,.12)',
+  };
+  visColorsKey = key;
+  return visColors;
+}
+
+function visEnsureCanvas(canvas) {
+  if (visLayout && !visLayoutDirty && visLayout.canvas === canvas && canvas.width === visLayout.pxW && canvas.height === visLayout.pxH) {
+    return visLayout;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(320, Math.round(rect.width));
+  const h = Math.max(220, Math.round(rect.height) || 320);
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  const pxW = Math.round(w * dpr);
+  const pxH = Math.round(h * dpr);
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW;
+    canvas.height = pxH;
+  }
+  visLayout = { canvas, w, h, dpr, pxW, pxH };
+  visLayoutDirty = false;
+  return visLayout;
+}
+
+function drawVis(f, dt = 1 / 60) {
   const canvas = $('visCanvas');
   if (!canvas) return;
-  const rect = canvas.getBoundingClientRect();
-  const W = Math.max(320, Math.round(rect.width));
-  const H = Math.max(220, Math.round(rect.height) || 320);
-  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-  }
+  const { w: W, h: H, dpr } = visEnsureCanvas(canvas);
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
 
-  const cs = getComputedStyle(document.body);
-  const amberRgb = cs.getPropertyValue('--amber-rgb').trim() || '232, 163, 61';
-  const textColor = cs.getPropertyValue('--text').trim() || '#f2e9de';
-  const text3 = cs.getPropertyValue('--text3').trim() || 'rgba(242,233,222,.55)';
-  const line = cs.getPropertyValue('--line').trim() || 'rgba(242,233,222,.12)';
+  const { amberRgb, textColor, text3, line } = visEnsurePalette();
 
   const playing = S.player && (S.player.status === 'playing' || S.player.status === 'paused');
   const active = !!(f && f.active && playing);
@@ -3736,10 +3782,15 @@ function drawVis(f) {
   grad.addColorStop(0.55, `rgba(${amberRgb},0.72)`);
   grad.addColorStop(1, `rgba(${amberRgb},0.22)`);
   for (let i = 0; i < VIS_BANDS; i++) {
-    const v = bands ? Math.max(0, Math.min(1, bands[i])) : 0;
+    const target = active && bands ? Math.max(0, Math.min(1, bands[i])) : 0;
+    const prev = visDisp[i] || 0;
+    // Quick attack, slower release: bars snap to transients but glide between frames.
+    const k = 1 - Math.exp(-dt / (target > prev ? 0.022 : 0.17));
+    const v = prev + (target - prev) * k;
+    visDisp[i] = v;
     const x = padX + i * (bw + gap);
     const pkPrev = visPeaks[i] || 0;
-    const pk = active ? Math.max(v, pkPrev - 0.011) : Math.max(0, pkPrev - 0.03);
+    const pk = active ? Math.max(v, pkPrev - 0.38 * dt) : Math.max(0, pkPrev - 1.2 * dt);
     visPeaks[i] = pk;
     const bh = Math.max(1.5, Math.pow(v, 1.3) * specH);
     const y = specBottom - bh;
@@ -3818,9 +3869,20 @@ function drawVis(f) {
     ctx.fillStyle = `rgba(${amberRgb},0.06)`;
     visRoundRect(ctx, x, lowerTop, chW, lowerH, 7);
     ctx.fill();
-    const db = f && Number.isFinite(f.rms?.[c]) ? f.rms[c] : -120;
-    const pk = f && Number.isFinite(f.peak?.[c]) ? f.peak[c] : -120;
-    if (active && db > -96) {
+    const rawDb = f && Number.isFinite(f.rms?.[c]) ? Math.max(-60, Math.min(0, f.rms[c])) : -60;
+    const pkRaw = f && Number.isFinite(f.peak?.[c]) ? Math.max(-60, Math.min(0, f.peak[c])) : -60;
+    const live = active && rawDb > -59.5;
+    // VU ballistics: fast attack, gentler fall, integrated over real time so the needle moves
+    // the same way at 60 fps as when IPC latency lowers the frame rate.
+    if (live) {
+      const prevDb = visDb[c];
+      const kk = 1 - Math.exp(-dt / (rawDb > prevDb ? 0.045 : 0.28));
+      visDb[c] = prevDb + (rawDb - prevDb) * kk;
+    } else {
+      visDb[c] = visDb[c] + (-60 - visDb[c]) * (1 - Math.exp(-dt / 0.35));
+    }
+    const db = visDb[c];
+    if (active && db > -59.5) {
       const y = dbToY(db);
       ctx.save();
       visRoundRect(ctx, x, lowerTop, chW, lowerH, 7);
@@ -3834,9 +3896,9 @@ function drawVis(f) {
       ctx.fillRect(x, y, chW, lowerTop + lowerH - y);
       ctx.restore();
     }
-    if (active && pk > -96) {
-      const held = Math.max((visHold[c] || -120) - 0.45, -60);
-      visHold[c] = Math.max(pk, held);
+    if (active && pkRaw > -59.5) {
+      const held = Math.max((visHold[c] ?? -60) - 20 * dt, -60);
+      visHold[c] = Math.max(pkRaw, held);
       const py = dbToY(Math.max(-60, Math.min(0, visHold[c])));
       ctx.fillStyle = textColor;
       ctx.globalAlpha = 0.82;
@@ -3850,7 +3912,7 @@ function drawVis(f) {
     ctx.font = `600 11px ${VIS_MONO}`;
     ctx.fillText(c === 0 ? 'L' : 'R', x + chW / 2, lowerTop + lowerH + 15);
     ctx.font = `10px ${VIS_MONO}`;
-    ctx.fillText(active && db > -96 ? `${db.toFixed(1)}` : '-inf', x + chW / 2, lowerTop + lowerH + 28);
+    ctx.fillText(active && db > -59.5 ? `${db.toFixed(1)}` : '-inf', x + chW / 2, lowerTop + lowerH + 28);
   }
 }
 

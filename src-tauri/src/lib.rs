@@ -1658,8 +1658,67 @@ pub fn startup_log(msg: &str) {
     let _ = writeln!(file, "[{ts}] pid={} {msg}", std::process::id());
 }
 
+/// Restores the previous playback session (queue, current track, position, repeat/shuffle) in a
+/// paused state so the app opens on the song the user last listened to. Tracks that were removed
+/// from the library or whose files vanished are skipped and the index is remapped.
+fn restore_last_session(amber: &Amber) -> bool {
+    let raw = match amber.db.lock().unwrap().get_setting("last_session") {
+        Ok(v) => v,
+        Err(_) => None,
+    };
+    let Some(raw) = raw else { return false };
+    let Ok(sess) = serde_json::from_str::<PlaybackSession>(&raw) else { return false };
+    if sess.queue.is_empty() {
+        return false;
+    }
+    let fetched = match amber.db.lock().unwrap().playables_for_ids(&sess.queue) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    let playables: Vec<PlayableTrack> = fetched
+        .into_iter()
+        .filter(|t| std::path::Path::new(&t.path).is_file())
+        .collect();
+    if playables.is_empty() {
+        return false;
+    }
+    let index = match sess.queue.get(sess.index).and_then(|id| playables.iter().position(|t| t.id == *id)) {
+        Some(i) => i,
+        None => {
+            let before = sess.queue[..sess.index.min(sess.queue.len())]
+                .iter()
+                .filter(|id| playables.iter().any(|t| t.id == **id))
+                .count();
+            before.saturating_sub(1).min(playables.len() - 1)
+        }
+    };
+    amber
+        .engine
+        .restore_session(playables, index, sess.position_ms.max(0) as u64, sess.repeat, sess.shuffle);
+    true
+}
+
+/// Persists the live playback session when it changed since the last call.
+fn save_last_session(amber: &Amber, last: &mut String) {
+    let sess = amber.engine.session_state();
+    if sess.queue.is_empty() {
+        return;
+    }
+    let Ok(json) = serde_json::to_string(&sess) else { return };
+    if json == *last {
+        return;
+    }
+    *last = json.clone();
+    if let Ok(db) = amber.db.lock() {
+        let _ = db.set_setting("last_session", &json);
+    }
+}
+
 pub fn run() {
     startup_log("run() begin");
+    // Filled in by setup() so the final session can be flushed after the event loop exits.
+    let session_cell: Arc<Mutex<Option<Arc<Amber>>>> = Arc::new(Mutex::new(None));
+    let session_cell_setup = session_cell.clone();
     let builder = tauri::Builder::default();
     startup_log("builder created");
     let builder = builder
@@ -1715,7 +1774,7 @@ pub fn run() {
                 let _ = app.emit("tray:hidden", ());
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             startup_log("setup begin");
             let data_dir = app
                 .path()
@@ -1753,13 +1812,17 @@ pub fn run() {
                     schedule_tray_ui(&handle);
                 }
             });
-            let amber = Amber::open(&data_dir, events).map_err(|e| {
+            let amber = Arc::new(Amber::open(&data_dir, events).map_err(|e| {
                 startup_log(&format!("setup: Amber::open failed: {e}"));
                 e
-            })?;
+            })?);
             startup_log("setup: core opened");
+            if let Ok(mut slot) = session_cell_setup.lock() {
+                *slot = Some(amber.clone());
+            }
+            let had_launch_files = !launch_files.is_empty();
             app.manage(AppState {
-                amber: Arc::new(amber),
+                amber: amber.clone(),
                 scanning: Arc::new(AtomicBool::new(false)),
                 export_jobs: Arc::new(Mutex::new(HashMap::new())),
                 pending_open: Arc::new(Mutex::new(launch_files)),
@@ -1769,6 +1832,27 @@ pub fn run() {
                 tray_dlyrics: Arc::new(Mutex::new(None)),
                 quitting: Arc::new(AtomicBool::new(false)),
             });
+            // "恢复上次会话": once the window is up, put the last queue / track / position back
+            // (paused, not playing) unless the launch itself asked to play a file. A background
+            // writer keeps the saved session up to date while the app runs.
+            {
+                let amber_bg = amber.clone();
+                let _ = std::thread::Builder::new()
+                    .name("amber-session".into())
+                    .spawn(move || {
+                        if !had_launch_files {
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                            if restore_last_session(&amber_bg) {
+                                startup_log("session: restored last playback session");
+                            }
+                        }
+                        let mut last = String::new();
+                        loop {
+                            save_last_session(&amber_bg, &mut last);
+                            std::thread::sleep(std::time::Duration::from_millis(1200));
+                        }
+                    });
+            }
             startup_log("setup: tray");
             match setup_tray(app.handle()) {
                 Ok(()) => update_tray_ui(app.handle()),
@@ -1903,6 +1987,14 @@ pub fn run() {
     match &result {
         Ok(()) => startup_log("event loop exited normally"),
         Err(e) => startup_log(&format!("tauri run error: {e}")),
+    }
+    // Flush the final playback position / queue so the next launch resumes exactly here.
+    if let Ok(slot) = session_cell.lock() {
+        if let Some(amber) = slot.as_ref() {
+            let mut last = String::new();
+            save_last_session(amber, &mut last);
+            startup_log("session: saved on exit");
+        }
     }
     result.expect("error while running Amber");
 }

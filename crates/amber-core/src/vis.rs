@@ -129,10 +129,20 @@ impl VisHandle {
             return frame;
         }
 
-        // --- oscilloscope: last WAVE_SPAN samples decimated to WAVE_POINTS
+        // --- oscilloscope: WAVE_SPAN samples ending near "now", decimated to WAVE_POINTS.
+        // The capture is aligned to a rising zero-crossing (like a hardware scope's trigger) so a
+        // steady note holds still instead of jumping to a new phase on every polled frame.
         let step = WAVE_SPAN / WAVE_POINTS;
+        let mut trig = WAVE_SPAN - 1;
+        let search_end = (WAVE_SPAN * 2).min(RING_LEN - WAVE_SPAN);
+        for b in (WAVE_SPAN - 1)..search_end {
+            if sample_at(b) < 0.0 && sample_at(b - 1) >= 0.0 {
+                trig = b;
+                break;
+            }
+        }
         for (i, out) in frame.wave.iter_mut().enumerate() {
-            *out = sample_at(WAVE_SPAN - 1 - i * step);
+            *out = sample_at(trig - i * step);
         }
 
         // --- spectrum: Hann-windowed FFT of the latest FFT_SIZE samples
@@ -379,6 +389,26 @@ mod tests {
         assert!((f.rms[0] - 20.0 * 0.3536f32.log10()).abs() < 0.6, "rms {:?}", f.rms);
         assert!((f.peak[0] - (-6.02)).abs() < 0.3, "peak {:?}", f.peak);
         assert!(f.rms[1] < f.rms[0]);
+    }
+
+    #[test]
+    fn oscilloscope_triggers_on_rising_zero_crossing() {
+        let vis = VisHandle::new();
+        vis.reset(48000);
+        // 1 kHz sine: period 48 samples, so a rising crossing is always found within the search
+        // window and the captured trace must start right at it (negative sample, then rising).
+        for i in 0..6000usize {
+            let s = 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48000.0).sin();
+            vis.push_stereo(s, s);
+        }
+        let f = vis.frame();
+        assert!(f.wave[0] <= 0.0, "wave starts at {}", f.wave[0]);
+        assert!(f.wave[0] > -0.2, "trigger sits on the crossing, got {}", f.wave[0]);
+        // `step` is 4 samples = 30° of phase, so the next displayed point is clearly positive.
+        assert!(f.wave[1] > 0.1, "wave should rise after the trigger, got {}", f.wave[1]);
+        // Calling frame() again without new audio returns the same stable trace.
+        let g = vis.frame();
+        assert_eq!(f.wave, g.wave);
     }
 
     #[test]

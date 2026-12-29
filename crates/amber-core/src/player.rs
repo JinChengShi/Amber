@@ -24,7 +24,7 @@ use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use crate::effects::{EffectSource, SoundEffect};
 use crate::eq::{EqHandle, EqSource};
 use crate::exclusive::ExclusiveOut;
-use crate::models::{OutputPrefs, OutputSpec, PlayableTrack, PlayerSnapshot, QueueSnapshot, RepeatMode};
+use crate::models::{OutputPrefs, OutputSpec, PlayableTrack, PlaybackSession, PlayerSnapshot, QueueSnapshot, RepeatMode};
 use crate::vis::{VisHandle, VisSource};
 
 #[derive(Debug)]
@@ -46,6 +46,9 @@ pub enum PlayerCommand {
     PlayNext(PlayableTrack),
     /// Changes the output backend preferences; re-opens the output for the current track if playing.
     SetOutputPrefs(OutputPrefs),
+    /// Loads a previous session without starting playback (status becomes Paused at the saved
+    /// position; does not emit `TrackStarted`, so it is not counted as a new play).
+    Restore { tracks: Vec<PlayableTrack>, index: usize, position_ms: u64, repeat: RepeatMode, shuffle: bool },
     Stop,
     Shutdown,
 }
@@ -68,6 +71,7 @@ pub struct AudioEngine {
     tx: Sender<EngineMsg>,
     snapshot: Arc<Mutex<PlayerSnapshot>>,
     queue: Arc<Mutex<QueueSnapshot>>,
+    session: Arc<Mutex<PlaybackSession>>,
     seq: Arc<AtomicU64>,
 }
 
@@ -90,8 +94,10 @@ impl AudioEngine {
             ..Default::default()
         }));
         let queue = Arc::new(Mutex::new(QueueSnapshot::default()));
+        let session = Arc::new(Mutex::new(PlaybackSession::default()));
         let snap_for_thread = snapshot.clone();
         let queue_for_thread = queue.clone();
+        let session_for_thread = session.clone();
         let tx_for_thread = tx.clone();
         let _ = thread::Builder::new()
             .name("amber-audio".into())
@@ -101,6 +107,7 @@ impl AudioEngine {
                     tx_for_thread,
                     snap_for_thread,
                     queue_for_thread,
+                    session_for_thread,
                     volume,
                     initial_effect,
                     eq,
@@ -113,6 +120,7 @@ impl AudioEngine {
             tx,
             snapshot,
             queue,
+            session,
             seq: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -128,6 +136,20 @@ impl AudioEngine {
 
     pub fn queue(&self) -> QueueSnapshot {
         self.queue.lock().unwrap().clone()
+    }
+
+    /// Compact snapshot of what is loaded/playing right now, cheap enough to poll periodically
+    /// and persist as "restore last session".
+    pub fn session_state(&self) -> PlaybackSession {
+        self.session.lock().unwrap().clone()
+    }
+
+    /// Loads a previous session paused at `position_ms` so the user can resume where they left off.
+    pub fn restore_session(&self, tracks: Vec<PlayableTrack>, index: usize, position_ms: u64, repeat: RepeatMode, shuffle: bool) {
+        if tracks.is_empty() {
+            return;
+        }
+        self.send(PlayerCommand::Restore { tracks, index, position_ms, repeat, shuffle });
     }
 
     pub fn state_seq(&self) -> u64 {
@@ -251,6 +273,8 @@ struct Inner {
     rng: u64,
     error: Option<String>,
     engine_tx: Sender<EngineMsg>,
+    /// Shared with `AudioEngine::session_state()` so the shell can persist "last session".
+    session: Arc<Mutex<PlaybackSession>>,
 }
 
 const HISTORY_STOP: i64 = 3000;
@@ -314,6 +338,7 @@ fn audio_loop(
     tx: Sender<EngineMsg>,
     snapshot: Arc<Mutex<PlayerSnapshot>>,
     queue_snap: Arc<Mutex<QueueSnapshot>>,
+    session: Arc<Mutex<PlaybackSession>>,
     initial_volume: f32,
     initial_effect: SoundEffect,
     eq: EqHandle,
@@ -394,6 +419,7 @@ fn audio_loop(
         rng: seed,
         error: None,
         engine_tx: tx.clone(),
+        session,
     };
     inner.out_set_volume(inner.volume);
     inner.publish(&snapshot, &queue_snap);
@@ -610,6 +636,14 @@ impl Inner {
 
     fn publish(&self, snapshot: &Arc<Mutex<PlayerSnapshot>>, queue_snap: &Arc<Mutex<QueueSnapshot>>) {
         {
+            let mut sess = self.session.lock().unwrap();
+            sess.queue.clear();
+            sess.queue.extend(self.queue.iter().map(|t| t.id));
+            sess.index = self.index;
+            sess.repeat = self.repeat;
+            sess.shuffle = self.shuffle;
+        }
+        {
             let mut q = queue_snap.lock().unwrap();
             q.items = self.queue.clone();
             q.index = self.index;
@@ -738,6 +772,7 @@ impl Inner {
         if let Ok(mut s) = snapshot.lock() {
             s.position_ms = 0;
         }
+        self.session.lock().unwrap().position_ms = 0;
         if announce {
             events(EngineEvent::TrackStarted(track));
         }
@@ -751,6 +786,7 @@ impl Inner {
         self.vis.set_active(false);
         self.status = Status::Stopped;
         self.error = None;
+        self.session.lock().unwrap().position_ms = 0;
         self.publish(snapshot, queue_snap);
         events(EngineEvent::StateChanged);
     }
@@ -760,6 +796,8 @@ impl Inner {
             let pos = self.out_pos_ms().max(0);
             let mut s = snapshot.lock().unwrap();
             s.position_ms = pos;
+            drop(s);
+            self.session.lock().unwrap().position_ms = pos;
         }
     }
 
@@ -823,6 +861,41 @@ impl Inner {
                 }
                 self.start_index(start, snapshot, queue_snap, events);
             }
+            PlayerCommand::Restore { tracks, index, position_ms, repeat, shuffle } => {
+                if tracks.is_empty() {
+                    return true;
+                }
+                self.queue = tracks;
+                self.index = index.min(self.queue.len() - 1);
+                self.repeat = repeat;
+                self.shuffle = shuffle;
+                if self.shuffle {
+                    self.order = self.shuffled_order(self.queue.len(), Some(self.index));
+                    self.pos = 0;
+                } else {
+                    self.order = (0..self.queue.len()).collect();
+                    self.pos = self.index;
+                }
+                // Prepare the track like a normal start, then rewind, pause and mark the tap idle:
+                // the restored session is loaded but silent until the user presses play, and it
+                // does not count as a new play (announce = false).
+                if self.start_index_ex(self.index, snapshot, queue_snap, events, false) {
+                    let dur = self.queue.get(self.index).map(|t| t.duration_ms).unwrap_or(0).max(0) as u64;
+                    let pos = position_ms.min(dur);
+                    if pos > 0 {
+                        self.out_seek(pos);
+                    }
+                    self.out_pause();
+                    self.vis.set_active(false);
+                    self.status = Status::Paused;
+                    if let Ok(mut s) = snapshot.lock() {
+                        s.position_ms = pos as i64;
+                    }
+                    self.session.lock().unwrap().position_ms = pos as i64;
+                    self.publish(snapshot, queue_snap);
+                    events(EngineEvent::StateChanged);
+                }
+            }
             PlayerCommand::Toggle => match self.status {
                 Status::Playing => {
                     self.out_pause();
@@ -832,6 +905,7 @@ impl Inner {
                 }
                 Status::Paused => {
                     self.out_resume();
+                    self.vis.set_active(true);
                     self.status = Status::Playing;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);
@@ -854,6 +928,7 @@ impl Inner {
             PlayerCommand::Resume => {
                 if self.status == Status::Paused {
                     self.out_resume();
+                    self.vis.set_active(true);
                     self.status = Status::Playing;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);

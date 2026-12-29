@@ -221,6 +221,25 @@ pub enum RepeatMode {
     One,
 }
 
+/// Compact playback session persisted between launches so the app can pick up where it left off.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSession {
+    /// Track ids in queue order.
+    #[serde(default)]
+    pub queue: Vec<i64>,
+    /// Index of the loaded track inside `queue`.
+    #[serde(default)]
+    pub index: usize,
+    /// Saved position of the loaded track, in milliseconds.
+    #[serde(default)]
+    pub position_ms: i64,
+    #[serde(default)]
+    pub repeat: RepeatMode,
+    #[serde(default)]
+    pub shuffle: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputPrefs {
