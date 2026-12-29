@@ -12,7 +12,12 @@ const PORT = process.env.CDP_PORT || '9222';
 async function pageTarget() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
   const list = await res.json();
-  const page = list.find((t) => t.type === 'page');
+  const pages = list.filter((t) => t.type === 'page');
+  const match = process.env.CDP_MATCH || '';
+  const idx = Number(process.env.CDP_INDEX || 0);
+  const page = match
+    ? pages.find((t) => (t.url || '').includes(match) || (t.title || '').includes(match))
+    : pages[idx];
   if (!page) throw new Error('no page target');
   return page;
 }

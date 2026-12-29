@@ -18,7 +18,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State};
 
+mod dlyrics;
 mod shell_integration;
+mod shortcuts;
 
 /// Audio-only FFmpeg 7.1 (see `vendor/ffmpeg/README.md`), embedded so transcoding export
 /// works out of the box on Windows without a separate installation.
@@ -90,6 +92,7 @@ pub struct AppState {
     /// Tray menu items whose labels follow the live player state.
     pub tray_play: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
     pub tray_compact: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
+    pub tray_dlyrics: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
     /// Set when the user picked "quit" from the tray menu so close-to-tray lets the exit through.
     pub quitting: Arc<AtomicBool>,
 }
@@ -621,6 +624,9 @@ fn update_tray_ui(app: &AppHandle) {
     if let Some(item) = state.tray_compact.lock().unwrap().as_ref() {
         let _ = item.set_text(if compact { "退出精简模式" } else { "精简模式" });
     }
+    if let Some(item) = state.tray_dlyrics.lock().unwrap().as_ref() {
+        let _ = item.set_text(if dlyrics::is_open(app) { "关闭桌面歌词" } else { "桌面歌词" });
+    }
     let _ = tray.set_tooltip(Some(tray_tooltip(&snap)));
 }
 
@@ -638,12 +644,17 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let next = MenuItem::with_id(app, "tray_next", "下一首", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let compact = MenuItem::with_id(app, "tray_compact", "精简模式", true, None::<&str>)?;
+    let dlyrics_item = MenuItem::with_id(app, "tray_dlyrics", "桌面歌词", true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "tray_quit", "退出琥珀", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &sep1, &play, &prev, &next, &sep2, &compact, &sep3, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &sep1, &play, &prev, &next, &sep2, &compact, &dlyrics_item, &sep3, &quit],
+    )?;
     if let Some(state) = app.try_state::<AppState>() {
         *state.tray_play.lock().unwrap() = Some(play.clone());
         *state.tray_compact.lock().unwrap() = Some(compact.clone());
+        *state.tray_dlyrics.lock().unwrap() = Some(dlyrics_item.clone());
     }
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("琥珀音乐 · 本地音乐播放器")
@@ -674,6 +685,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     .map(|s| s.compact.lock().unwrap().is_some())
                     .unwrap_or(false);
                 let _ = app.emit("tray:action", if in_compact { "compact-exit" } else { "compact-enter" });
+            }
+            "tray_dlyrics" => {
+                dlyrics::toggle_from_shortcut(app);
             }
             "tray_quit" => {
                 if let Some(state) = app.try_state::<AppState>() {
@@ -1572,9 +1586,27 @@ pub fn run() {
     startup_log("single-instance plugin added");
     let result = builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // Kugou-style close-to-tray: the close button hides the window and keeps playing.
         // Disable with the `close_to_tray=0` setting, or quit explicitly from the tray menu.
         .on_window_event(|window, event| {
+            // Desktop lyrics window keeps its own lifecycle: remember where it was dragged to,
+            // and tell the main window when it disappears (closed from its toolbar / tray).
+            if window.label() == dlyrics::DL_LABEL {
+                match event {
+                    tauri::WindowEvent::Moved(pos) => {
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        dlyrics::remember_position(window.app_handle(), pos.x as f64 / scale, pos.y as f64 / scale);
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        let app = window.app_handle();
+                        let _ = app.emit("dlyrics:closed", ());
+                        schedule_tray_ui(app);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
             let app = window.app_handle();
             let Some(state) = app.try_state::<AppState>() else { return };
@@ -1648,6 +1680,7 @@ pub fn run() {
                 compact: Arc::new(Mutex::new(None)),
                 tray_play: Arc::new(Mutex::new(None)),
                 tray_compact: Arc::new(Mutex::new(None)),
+                tray_dlyrics: Arc::new(Mutex::new(None)),
                 quitting: Arc::new(AtomicBool::new(false)),
             });
             startup_log("setup: tray");
@@ -1658,6 +1691,8 @@ pub fn run() {
                     startup_log(&format!("setup: tray failed: {e}"));
                 }
             }
+            // Build the desktop-lyrics overlay hidden up front so toggling it later is instant.
+            dlyrics::precreate(app.handle());
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(e) = apply_taskbar_icon(&window) {
@@ -1713,6 +1748,15 @@ pub fn run() {
             compact_window,
             window_control,
             window_maximized,
+            shortcuts::global_shortcuts_apply,
+            dlyrics::dlyrics_show,
+            dlyrics::dlyrics_hide,
+            dlyrics::dlyrics_toggle,
+            dlyrics::dlyrics_status,
+            dlyrics::dlyrics_set_height,
+            dlyrics::dlyrics_set_click_through,
+            dlyrics::dlyrics_drag,
+            dlyrics::dlyrics_reset_position,
             export_audio_preview,
             export_audio_start,
             export_audio_cancel,

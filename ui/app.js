@@ -106,7 +106,326 @@ const S = {
   },
   // 精简模式（酷狗式迷你播放条）
   compact: { on: false, queue: false },
+  // 桌面歌词窗口
+  dlyrics: { enabled: false, on: false, style: {} },
 };
+
+// 皮肤：只换 token，不改布局。id 对应 styles.css 里 body[data-skin="…"] 的配色块。
+const SKINS = [
+  { id: 'amber', name: '琥珀暖金', desc: '默认 · 暖黑底与琥珀橙', bg: '#1a1412', panel: '#231b18', accent: '#e8a33d', ink: '#241507', text: '#f2e9de' },
+  { id: 'midnight', name: '午夜蓝调', desc: '深海蓝底 · 星空蓝', bg: '#0c111c', panel: '#141b2a', accent: '#6fa8ff', ink: '#07152b', text: '#e9effa' },
+  { id: 'forest', name: '松林晨雾', desc: '墨绿底 · 松针青', bg: '#0c1512', panel: '#13201b', accent: '#58c48e', ink: '#062016', text: '#e7f1eb' },
+  { id: 'kugou', name: '极客荧光', desc: '纯黑底 · 荧光绿', bg: '#0e0e10', panel: '#161618', accent: '#1fd67f', ink: '#04190e', text: '#f0f1f2' },
+  { id: 'sakura', name: '夜樱绯红', desc: '暗梅底 · 樱花粉', bg: '#170f14', panel: '#22161e', accent: '#ff7a9c', ink: '#2a0712', text: '#f9ebf0' },
+  { id: 'graphite', name: '石墨银灰', desc: '中性灰底 · 银白', bg: '#121314', panel: '#1a1c1e', accent: '#d5dae1', ink: '#16181b', text: '#eef0f2' },
+];
+
+function currentSkin() {
+  return SKINS.find((s) => s.id === S.settings.skin) || SKINS[0];
+}
+
+// 桌面歌词默认样式（与设置页「桌面歌词」一致；持久化在 settings 的同名键里）
+const DLYRICS_DEFAULTS = {
+  dlyrics_lines: '2',
+  dlyrics_align: 'center',
+  dlyrics_font: 'Microsoft YaHei',
+  dlyrics_size: '36',
+  dlyrics_color_played: '#ffe45c',
+  dlyrics_color_unplayed: '#5ab4ff',
+  dlyrics_border: '1',
+  dlyrics_bold: '1',
+  dlyrics_opacity: '0.92',
+  dlyrics_locked: '0',
+};
+const DLYRICS_FONTS = [
+  ['Microsoft YaHei', '微软雅黑'],
+  ['Noto Sans SC', '思源黑体'],
+  ['PingFang SC', '苹方'],
+  ['SimHei', '黑体'],
+  ['SimSun', '宋体'],
+  ['KaiTi', '楷体'],
+  ['YouYuan', '幼圆'],
+  ['Segoe UI', 'Segoe UI'],
+];
+const DLYRICS_SIZES = [24, 28, 32, 36, 40, 44, 48, 52, 56, 64];
+
+// 全局快捷键动作定义（顺序即设置页展示顺序）
+const SHORTCUT_DEFS = [
+  { action: 'toggle', label: '播放 / 暂停', icon: 'play', group: '播放控制' },
+  { action: 'prev', label: '上一首', icon: 'prev', group: '播放控制' },
+  { action: 'next', label: '下一首', icon: 'next', group: '播放控制' },
+  { action: 'vol_up', label: '增大音量', icon: 'volume', group: '播放控制' },
+  { action: 'vol_down', label: '减小音量', icon: 'volume', group: '播放控制' },
+  { action: 'like', label: '添加喜欢', icon: 'heart', group: '其他' },
+  { action: 'show_hide', label: '显示/隐藏音乐界面', icon: 'compact', group: '其他' },
+  { action: 'dlyrics', label: '显示/隐藏桌面歌词', icon: 'monitorLyrics', group: '其他' },
+];
+// 默认使用 Ctrl+Alt+Shift 组合：常见输入法 / 聊天软件已大量占用 Ctrl+Alt+字母与方向键。
+const SHORTCUT_DEFAULTS = {
+  toggle: 'Ctrl+Alt+Shift+Space',
+  prev: 'Ctrl+Alt+Shift+Left',
+  next: 'Ctrl+Alt+Shift+Right',
+  vol_up: 'Ctrl+Alt+Shift+Up',
+  vol_down: 'Ctrl+Alt+Shift+Down',
+  like: 'Ctrl+Alt+Shift+V',
+  show_hide: 'Ctrl+Alt+Shift+Q',
+  dlyrics: 'Ctrl+Alt+Shift+W',
+};
+const SHORTCUT_LOCAL = [
+  { label: '快退', keys: 'Ctrl + Left', desc: '仅在客户端内生效' },
+  { label: '快进', keys: 'Ctrl + Right', desc: '仅在客户端内生效' },
+];
+
+// 设置页分区（参考 QQ 音乐的设置标签栏）
+const SETTINGS_TABS = [
+  ['general', '常规设置', 'settings'],
+  ['skin', '皮肤', 'palette'],
+  ['dlyrics', '桌面歌词', 'monitorLyrics'],
+  ['shortcuts', '快捷键', 'keyboard'],
+  ['network', '歌词与联网', 'wifi'],
+  ['about', '关于', 'info'],
+];
+
+// 给设置页 / 全局快捷键使用的运行时状态
+S.settingsTab = 'general';
+S.shortcuts = { config: {}, status: {}, recording: null };
+S.dlyrics = { enabled: false, style: {} };
+
+let dlPushAt = 0;
+
+function dlyricsConfig() {
+  const s = S.settings || {};
+  const pick = (k) => {
+    const v = s[k];
+    return v === undefined || v === null || v === '' ? DLYRICS_DEFAULTS[k] : String(v);
+  };
+  const clampNum = (v, lo, hi, fb) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb;
+  };
+  const size = Math.round(clampNum(pick('dlyrics_size'), 18, 84, 36));
+  const align = ['left', 'center', 'right'].includes(pick('dlyrics_align')) ? pick('dlyrics_align') : 'center';
+  const font = DLYRICS_FONTS.some(([id]) => id === pick('dlyrics_font')) ? pick('dlyrics_font') : 'Microsoft YaHei';
+  return {
+    lines: pick('dlyrics_lines') === '1' ? 1 : 2,
+    align,
+    font,
+    size,
+    played: /^#[0-9a-f]{6}$/i.test(pick('dlyrics_color_played')) ? pick('dlyrics_color_played') : DLYRICS_DEFAULTS.dlyrics_color_played,
+    unplayed: /^#[0-9a-f]{6}$/i.test(pick('dlyrics_color_unplayed')) ? pick('dlyrics_color_unplayed') : DLYRICS_DEFAULTS.dlyrics_color_unplayed,
+    border: pick('dlyrics_border') === '1',
+    bold: pick('dlyrics_bold') === '1',
+    opacity: clampNum(pick('dlyrics_opacity'), 0.15, 1, 0.92),
+    locked: pick('dlyrics_locked') === '1',
+  };
+}
+
+function dlyricsHeight(cfg) {
+  return cfg.lines === 1 ? Math.round(cfg.size * 1.45 + 46) : Math.round(cfg.size * 2.85 + 62);
+}
+
+function loadShortcutsConfig() {
+  const raw = S.settings.shortcuts_config;
+  let parsed = {};
+  if (raw) {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object') parsed = obj;
+    } catch {
+      parsed = {};
+    }
+  }
+  const cfg = {};
+  for (const def of SHORTCUT_DEFS) {
+    const v = parsed[def.action];
+    cfg[def.action] = typeof v === 'string' ? v : SHORTCUT_DEFAULTS[def.action];
+  }
+  S.shortcuts.config = cfg;
+}
+
+function shortcutsEnabled() {
+  return (S.settings || {}).shortcuts_enabled !== '0';
+}
+
+function shortcutsDuplicateMap() {
+  const seen = new Map();
+  const dups = new Set();
+  for (const def of SHORTCUT_DEFS) {
+    const acc = (S.shortcuts.config[def.action] || '').trim().toLowerCase();
+    if (!acc) continue;
+    if (seen.has(acc)) {
+      dups.add(def.action);
+      dups.add(seen.get(acc));
+    } else seen.set(acc, def.action);
+  }
+  return dups;
+}
+
+async function syncGlobalShortcuts() {
+  const enabled = shortcutsEnabled();
+  const bindings = SHORTCUT_DEFS.map((d) => ({ action: d.action, accelerator: S.shortcuts.config[d.action] || '' }));
+  try {
+    const res = await api.applyGlobalShortcuts(enabled, bindings);
+    const map = {};
+    for (const r of res || []) map[r.action] = r;
+    S.shortcuts.status = map;
+  } catch (e) {
+    console.warn('global shortcuts apply failed', e);
+  }
+}
+
+async function persistShortcuts() {
+  try {
+    await api.setSetting('shortcuts_config', JSON.stringify(S.shortcuts.config));
+    S.settings.shortcuts_config = JSON.stringify(S.shortcuts.config);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function shortcutStatus(action) {
+  if (!shortcutsEnabled()) return { cls: 'off', text: '未启用', title: '全局快捷键已关闭' };
+  const dups = shortcutsDuplicateMap();
+  if (dups.has(action)) return { cls: 'bad', text: '冲突', title: '与其他动作使用了相同的快捷键' };
+  const r = S.shortcuts.status?.[action];
+  if (!r) return { cls: 'off', text: '检查中', title: '正在检查快捷键状态' };
+  if (r.ok) return { cls: 'ok', text: '正常', title: '已注册，应用在后台或最小化时也生效' };
+  const err = r.error || '无法注册';
+  if (err === 'disabled') return { cls: 'off', text: '未启用', title: '全局快捷键已关闭' };
+  return { cls: 'bad', text: '冲突', title: err };
+}
+
+function formatAccelerator(acc) {
+  if (!acc) return '未设置';
+  const map = { Left: '←', Right: '→', Up: '↑', Down: '↓', Space: 'Space' };
+  return acc
+    .split('+')
+    .map((p) => map[p] || p)
+    .join(' + ');
+}
+
+function pushDesktopLyrics(force = false) {
+  if (!S.dlyrics?.enabled) return;
+  const now = performance.now();
+  if (!force && now - dlPushAt < 380) return;
+  dlPushAt = now;
+  const p = S.player || {};
+  const t = p.current;
+  const cfg = dlyricsConfig();
+  let lines = [];
+  let synced = false;
+  let empty = '';
+  if (!t) {
+    empty = '琥珀音乐 · 桌面歌词';
+  } else {
+    const doc = S.lyricsCache.get(t.id);
+    if (!doc) {
+      empty = S.lyricsLoading.has(t.id) ? '歌词加载中…' : '正在准备歌词…';
+    } else {
+      const raw = (doc.lines || []).filter((l) => l && l.text);
+      synced = doc.kind === 'synced' && raw.some((l) => l.timeMs > 0);
+      if (synced) lines = raw.filter((l) => l.timeMs > 0).map((l) => ({ t: l.timeMs, text: l.text }));
+      else lines = raw.map((l) => ({ t: 0, text: l.text }));
+      if (!lines.length) empty = `${t.title} - ${t.artist} · 暂无歌词`;
+    }
+  }
+  const payload = {
+    style: { ...cfg, clickThrough: cfg.locked, accent: currentSkin().accent },
+    title: t?.title || '',
+    artist: t?.artist || '',
+    playing: p.status === 'playing',
+    synced,
+    lines,
+    positionMs: p.positionMs || 0,
+    durationMs: p.durationMs || 0,
+    empty,
+  };
+  api.emit('dlyrics:state', payload).catch(() => {});
+}
+
+async function applyDlyricsWindow() {
+  if (!S.dlyrics?.enabled) return;
+  const cfg = dlyricsConfig();
+  try {
+    await api.dlyricsSetHeight(dlyricsHeight(cfg));
+    await api.dlyricsSetClickThrough(cfg.locked);
+  } catch {}
+}
+
+async function syncDlyricsOpen(open) {
+  const changed = S.dlyrics.enabled !== open;
+  S.dlyrics.enabled = open;
+  S.settings.dlyrics_enabled = open ? '1' : '0';
+  try {
+    await api.setSetting('dlyrics_enabled', open ? '1' : '0');
+  } catch {}
+  if (open) {
+    await applyDlyricsWindow();
+    pushDesktopLyrics(true);
+  }
+  renderDock();
+  if (changed && S.route.view === 'settings') await render();
+}
+
+async function setDesktopLyrics(on) {
+  try {
+    if (on) {
+      await api.dlyricsShow();
+      await syncDlyricsOpen(true);
+    } else {
+      await api.dlyricsHide();
+      await syncDlyricsOpen(false);
+    }
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+  }
+}
+
+async function toggleDesktopLyrics() {
+  const next = !S.dlyrics.enabled;
+  await setDesktopLyrics(next);
+  toast(next ? '桌面歌词已开启，可拖动歌词条调整位置' : '桌面歌词已关闭', 'ok', 2200);
+}
+
+async function saveDlyricsSetting(key, value) {
+  const v = String(value);
+  S.settings[key] = v;
+  try {
+    await api.setSetting(key, v);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  const cfg = dlyricsConfig();
+  if (S.dlyrics.enabled) {
+    try {
+      await api.dlyricsSetHeight(dlyricsHeight(cfg));
+      if (key === 'dlyrics_locked') await api.dlyricsSetClickThrough(cfg.locked);
+    } catch {}
+    pushDesktopLyrics(true);
+  }
+}
+
+async function resetDlyricsSettings() {
+  for (const [k, v] of Object.entries(DLYRICS_DEFAULTS)) {
+    S.settings[k] = v;
+    try {
+      await api.setSetting(k, v);
+    } catch {}
+  }
+  await applyDlyricsWindow();
+  pushDesktopLyrics(true);
+  rerenderSettingsPane();
+  toast('桌面歌词设置已恢复默认', 'ok', 1800);
+}
+
+async function resetDlyricsPosition() {
+  try {
+    await api.dlyricsResetPosition();
+    toast('桌面歌词已回到屏幕底部居中', 'ok', 1800);
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+  }
+}
 
 const SOURCE_LABELS = {
   embedded: '内嵌歌词',
@@ -192,6 +511,7 @@ async function init() {
   await ensureFxCatalog().catch(() => {});
   S.lastVolume = S.player.volume > 0 ? S.player.volume : 0.8;
   applySettingsToBody();
+  loadShortcutsConfig();
 
   const initial = parseHash();
   history.replaceState(initial, '', `#/${initial.view}`);
@@ -199,6 +519,16 @@ async function init() {
 
   await render();
   renderPlaybar();
+  // 恢复全局快捷键（失败/冲突状态会显示在设置页）与上次开启的桌面歌词窗口。
+  syncGlobalShortcuts().then(() => {
+    if (S.route.view === 'settings') rerenderSettingsPane();
+  });
+  if (S.settings.dlyrics_enabled === '1') {
+    api
+      .dlyricsShow()
+      .then(() => syncDlyricsOpen(true))
+      .catch(() => {});
+  }
   await registerBackendEvents();
   setInterval(() => refreshPlayer(), 500);
   maybeShowWelcome();
@@ -255,6 +585,7 @@ function applySettingsToBody() {
   S.pro = S.settings.pro_mode === '1';
   document.body.classList.toggle('pro', S.pro);
   document.body.classList.toggle('reduce-motion', S.settings.reduce_motion === '1');
+  document.body.dataset.skin = currentSkin().id;
 }
 
 // ---------------------------------------------------------------------------- data loading
@@ -324,7 +655,14 @@ async function refreshLibraryLight() {
 
 // ---------------------------------------------------------------------------- navigation
 
+function stopShortcutRecording() {
+  if (!S.shortcuts?.recording) return;
+  S.shortcuts.recording = null;
+  syncGlobalShortcuts();
+}
+
 function nav(view, params = {}) {
+  stopShortcutRecording();
   if (S.route.view === view && JSON.stringify(S.route.params) === JSON.stringify(params)) {
     return render();
   }
@@ -333,14 +671,17 @@ function nav(view, params = {}) {
   S.route = state;
   closeQueuePanel();
   closeFxPanel();
+  closeSkinsPanel();
   return render();
 }
 
 function onPopState(e) {
+  stopShortcutRecording();
   const st = e.state;
   S.route = st && st.view ? st : parseHash();
   closeQueuePanel();
   closeFxPanel();
+  closeSkinsPanel();
   render();
 }
 
@@ -402,15 +743,114 @@ function renderSidebar() {
     </nav>
     <div class="sidebar-foot">
       ${outputBadgeHTML()}
-      ${item('settings', 'settings', '设置')}
     </div>`;
   renderTopNav();
+  renderDock();
 }
 
 function updateSidebarOutput() {
   const foot = document.querySelector('.sidebar-foot');
   const badge = foot?.querySelector('.out-badge');
   if (badge) badge.outerHTML = outputBadgeHTML();
+}
+
+// ---------------------------------------------------------------------------- bottom dock & skins
+
+let skinOpen = false;
+
+function renderDock() {
+  const el = $('dockbar');
+  if (!el) return;
+  const d = S.dlyrics || {};
+  el.innerHTML = `
+    <button class="dock-btn ${S.route.view === 'settings' ? 'active' : ''}" data-action="nav" data-nav="settings" title="设置" aria-label="设置">${icon('settings', 20)}</button>
+    <button class="dock-btn ${skinOpen ? 'active' : ''}" data-action="open-skins" title="皮肤" aria-label="皮肤" aria-haspopup="dialog">${icon('palette', 20)}</button>
+    <button class="dock-btn ${d.enabled ? 'active' : ''}" data-action="toggle-dlyrics" title="${d.enabled ? '关闭桌面歌词' : '开启桌面歌词'}" aria-label="桌面歌词">${icon('monitorLyrics', 20)}</button>
+    <button class="dock-btn" data-action="compact-enter" title="精简模式 (Ctrl+M)" aria-label="精简模式">${icon('compact', 20)}</button>`;
+}
+
+function skinCardHTML(s, active) {
+  const on = s.id === active;
+  return `<button class="skin-card ${on ? 'on' : ''}" data-action="set-skin" data-skin="${s.id}" aria-pressed="${on}" title="${esc(s.desc)}">
+    <span class="skin-prev" style="--p-bg:${s.bg};--p-panel:${s.panel};--p-accent:${s.accent};--p-ink:${s.ink};--p-text:${s.text}">
+      <span class="sp-side"><i></i><i></i><i></i><i></i></span>
+      <span class="sp-main"><b class="sp-title"></b><i class="sp-line"></i><i class="sp-line short"></i><span class="sp-play"></span></span>
+    </span>
+    <span class="skin-meta"><span class="skin-name">${esc(s.name)}</span><span class="skin-desc">${esc(s.desc)}</span></span>
+    ${on ? `<span class="skin-check">${icon('check', 12)}</span>` : ''}
+  </button>`;
+}
+
+function skinPanelInner() {
+  const active = currentSkin().id;
+  return `<div class="skin-head">
+      <div class="skin-emblem">${icon('palette', 18)}</div>
+      <div>
+        <h2>皮肤</h2>
+        <div class="skin-sub">选一套配色立即生效，重启后继续使用</div>
+      </div>
+      <button class="icon-btn" data-action="close-skins" title="关闭 (Esc)">${icon('x', 17)}</button>
+    </div>
+    <div class="skin-grid">${SKINS.map((s) => skinCardHTML(s, active)).join('')}</div>
+    <div class="skin-foot">${icon('sparkle', 13)} 皮肤会同时改变背景、强调色与各处细节，桌面歌词同步换色</div>`;
+}
+
+function renderSkinsPanel() {
+  const layer = $('layer');
+  if (!layer) return;
+  if (!skinOpen) {
+    layer.querySelectorAll('.skin-wrap').forEach((el) => el.remove());
+    return;
+  }
+  const existing = layer.querySelector('.skin-wrap .skin-panel');
+  if (existing) {
+    existing.innerHTML = skinPanelInner();
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'skin-wrap';
+  wrap.innerHTML = `<div class="skin-scrim" data-action="close-skins"></div>
+    <div class="skin-panel" role="dialog" aria-modal="true" aria-label="皮肤">${skinPanelInner()}</div>`;
+  layer.appendChild(wrap);
+}
+
+function closeSkinsPanel() {
+  skinOpen = false;
+  document.querySelectorAll('.skin-wrap').forEach((el) => el.remove());
+  renderDock();
+}
+
+function toggleSkinsPanel() {
+  if (skinOpen) {
+    closeSkinsPanel();
+    return;
+  }
+  closeFxPanel();
+  closeQueuePanel();
+  skinOpen = true;
+  renderSkinsPanel();
+  renderDock();
+}
+
+async function applySkin(id) {
+  const skin = SKINS.find((s) => s.id === id);
+  if (!skin) return;
+  if (currentSkin().id === skin.id && S.settings.skin === skin.id) {
+    closeSkinsPanel();
+    return;
+  }
+  S.settings.skin = skin.id;
+  applySettingsToBody();
+  renderSkinsPanel();
+  renderDock();
+  if (S.route.view === 'settings') await render();
+  pushDesktopLyrics(true);
+  try {
+    await api.setSetting('skin', skin.id);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  toast(`已切换皮肤：${skin.name}`, 'ok', 1800);
 }
 
 function topbarMeta() {
@@ -1530,10 +1970,48 @@ function qqMusicStatusInfo() {
   };
 }
 
+function settingsTabsHTML() {
+  return `<div class="settings-tabs" role="tablist" aria-label="设置分区">${SETTINGS_TABS.map(
+    ([id, label, ic]) =>
+      `<button class="settings-tab ${S.settingsTab === id ? 'active' : ''}" data-action="settings-tab" data-tab="${id}" role="tab" aria-selected="${S.settingsTab === id}">${icon(ic, 16)}<span>${label}</span></button>`
+  ).join('')}</div>`;
+}
+
 function viewSettings() {
+  return `<div class="settings-shell">${settingsTabsHTML()}<div class="settings-pane" id="settingsPane">${settingsPaneHTML()}</div></div>`;
+}
+
+function rerenderSettingsPane() {
+  const pane = $('settingsPane');
+  if (!pane) return;
+  const top = $('view')?.scrollTop || 0;
+  pane.innerHTML = settingsPaneHTML();
+  const view = $('view');
+  if (view) view.scrollTop = top;
+  if (S.settingsTab === 'dlyrics') syncDlPreview();
+}
+
+function settingsPaneHTML() {
+  switch (S.settingsTab) {
+    case 'skin':
+      return skinTabHTML();
+    case 'dlyrics':
+      return dlTabHTML();
+    case 'shortcuts':
+      return scTabHTML();
+    case 'network':
+      return networkTabHTML();
+    case 'about':
+      return aboutTabHTML();
+    default:
+      return generalTabHTML();
+  }
+}
+
+// ---- 常规设置
+
+function generalTabHTML() {
   const s = S.stats || {};
-  const online = S.settings.online_lyrics_enabled === '1';
-  const artistPhotos = S.settings.online_artist_images !== '0';
   const reduce = S.settings.reduce_motion === '1';
   const closeToTray = S.settings.close_to_tray !== '0';
   const out = S.player.output;
@@ -1552,18 +2030,48 @@ function viewSettings() {
           ? `已注册的路径与当前程序不同：${esc(assoc.registeredExe)}。点击“重新注册”会更新为当前程序。`
           : '尚未注册。点击“注册到打开方式”后，右键音频文件即可看到 琥珀 Amber（不会修改当前默认播放器）。';
   const rootRows = S.roots.length
-    ? S.roots
-        .map(
-          (r) => `<div class="root-row">
+    ? S.roots.map(
+        (r) => `<div class="root-row">
             <div class="folder-ic">${icon('folder', 18)}</div>
             <div class="root-main"><div class="root-path" title="${esc(r.path)}">${esc(r.path)}</div><div class="root-meta">${r.trackCount} 首 · 上次扫描：${esc(fmtRelative(r.lastScanAt))}</div></div>
             <button class="icon-btn" data-action="remove-root" data-path="${esc(r.path)}" title="从索引移除（不会删除文件）">${icon('trash', 16)}</button>
           </div>`
-        )
-        .join('')
+      ).join('')
     : `<p class="card-desc" style="margin-top:10px">还没有添加任何音乐文件夹。</p>`;
 
   return `<div class="cards">
+    <div class="card">
+      <h3>${icon('speaker', 18)} 播放与外观</h3>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">当前输出</div><div class="sr-desc">${out ? `${esc(out.backend)} · ${esc(out.device)} · ${out.sampleRate} Hz / ${out.channels} 声道 / ${esc(out.sampleFormat)}` : '未找到音频输出设备'}</div></div>
+        <div class="sr-side"><button class="btn soft sm" data-action="open-pro">${icon('wave', 15)} 技术信息</button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">皮肤</div><div class="sr-desc">当前：<b>${esc(currentSkin().name)}</b> · ${esc(currentSkin().desc)}。皮肤会改变背景、强调色与各处细节，桌面歌词也会同步换色。</div></div>
+        <div class="sr-side"><button class="btn soft sm" data-action="settings-tab" data-tab="skin">${icon('palette', 15)} 更换皮肤</button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">桌面歌词</div><div class="sr-desc">悬浮在桌面上的歌词条：卡拉OK进度、单 / 双行、字号字体与颜色、透明度、鼠标穿透锁定与拖动位置记忆。</div></div>
+        <div class="sr-side"><button class="btn soft sm" data-action="settings-tab" data-tab="dlyrics">${icon('monitorLyrics', 15)} 桌面歌词设置</button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">快捷键</div><div class="sr-desc">全局快捷键：播放 / 暂停、上一首 / 下一首、音量调节、添加喜欢、显示隐藏窗口与桌面歌词。</div></div>
+        <div class="sr-side"><button class="btn soft sm" data-action="settings-tab" data-tab="shortcuts">${icon('keyboard', 15)} 快捷键设置</button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">专业模式</div><div class="sr-desc">展示输出后端、技术信息与专业工具；界面会降低暖色饱和度并提高信息密度。快捷键 Ctrl/Cmd+K 预留。</div></div>
+        <div class="sr-side"><button class="switch ${S.pro ? 'on' : ''}" data-action="toggle-pro" role="switch" aria-checked="${S.pro}" aria-label="专业模式"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">减少动态效果</div><div class="sr-desc">关闭过渡动画与呼吸效果；系统开启“减少动态效果”时自动生效。</div></div>
+        <div class="sr-side"><button class="switch ${reduce ? 'on' : ''}" data-action="toggle-reduce-motion" role="switch" aria-checked="${reduce}" aria-label="减少动态效果"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">系统托盘与关闭按钮</div><div class="sr-desc">开启后，点击窗口右上角关闭按钮会把琥珀隐藏到任务栏通知区域（托盘），音乐继续播放。左键单击托盘图标恢复窗口，右键可切换播放 / 上一首 / 下一首 / 精简模式 / 桌面歌词 / 退出琥珀；托盘提示会显示当前播放的歌曲。关闭此开关后，点关闭按钮将直接退出应用。</div></div>
+        <div class="sr-side"><button class="switch ${closeToTray ? 'on' : ''}" data-action="toggle-close-to-tray" role="switch" aria-checked="${closeToTray}" aria-label="关闭窗口时最小化到托盘"></button></div>
+      </div>
+    </div>
+
     <div class="card">
       <h3>${icon('folder', 18)} 曲库与文件夹</h3>
       <p class="card-desc">Amber 只读取这些文件夹里的音频文件与标签。移除文件夹只会清理索引，<b>永远不会删除你的文件</b>。</p>
@@ -1604,6 +2112,205 @@ function viewSettings() {
     </div>
 
     <div class="card">
+      <h3>${icon('play', 18)} 打开方式</h3>
+      <p class="card-desc">让琥珀出现在 Windows 资源管理器的“打开方式”里，双击或右键音频文件即可用琥珀播放。只写入当前用户的注册表，不会修改你现有的默认播放器。</p>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">在“打开方式”中显示 琥珀 Amber</div>
+          <div class="sr-desc">${assocState}${assocSupported && assoc.extensions && assoc.extensions.length ? `<br/>已声明扩展名：${esc(assoc.extensions.slice(0, 12).join(' '))}${assoc.extensions.length > 12 ? ` 等 ${assoc.extensions.length} 种格式（含加密音频）` : ''}` : ''}</div>
+        </div>
+        <div class="sr-side" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+          ${assocSupported ? `<button class="btn soft sm" data-action="register-assoc">${assocRegistered ? '重新注册' : '注册到打开方式'}</button><button class="btn soft sm" data-action="open-default-apps">设为默认应用…</button>${assocRegistered ? '<button class="btn ghost sm" data-action="unregister-assoc">移除注册</button>' : ''}` : ''}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ---- 皮肤
+
+function skinTabHTML() {
+  const cur = currentSkin();
+  return `<div class="cards">
+    <div class="card">
+      <h3>${icon('palette', 18)} 皮肤</h3>
+      <p class="card-desc">换一套配色方案，立即生效并记住上次选择。皮肤会同时改变背景、标题栏、侧边栏、播放栏、按钮与强调色，桌面歌词的悬浮工具条也会同步换色。当前使用：<b>${esc(cur.name)}</b>（${esc(cur.desc)}）。</p>
+      <div class="skin-grid wide" style="margin-top:16px">${SKINS.map((s) => skinCardHTML(s, cur.id)).join('')}</div>
+      <div class="skin-foot" style="border-top:1px solid var(--line-soft);padding-top:12px;margin-top:16px">${icon('sparkle', 14)} 也可以点击底部左侧工具坞的调色盘图标快速切换皮肤</div>
+    </div>
+  </div>`;
+}
+
+// ---- 桌面歌词
+
+function dlPreviewHTML(cfg) {
+  const fs = Math.max(18, Math.round(cfg.size * 0.62));
+  const style = `font-family:'${cfg.font}','Microsoft YaHei',sans-serif;font-size:${fs}px;font-weight:${cfg.bold ? 700 : 500};line-height:1.35;letter-spacing:.02em;`;
+  const shadow = cfg.border
+    ? '1px 0 0 #000,-1px 0 0 #000,0 1px 0 #000,0 -1px 0 #000,1px 1px 0 #000,-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,0 2px 8px rgba(0,0,0,.6)'
+    : '0 2px 10px rgba(0,0,0,.45)';
+  return `<div class="dl-preview" id="dlPreview" data-align="${cfg.align}">
+    <div class="dlp-lines" id="dlPrevLines" style="${style}text-shadow:${shadow};opacity:${cfg.opacity};">
+      <div class="dlp-line"><span class="dlp-kara"><span class="dlp-base" id="dlPrevBase" style="color:${cfg.unplayed}">琥珀音乐 听我想听</span><span class="dlp-played" id="dlPrevPlayed" style="color:${cfg.played};width:48%"><span>琥珀音乐 听我想听</span></span></span></div>
+      <div class="dlp-line dlp-next" id="dlPrevNext" style="color:${cfg.unplayed};${cfg.lines === 1 ? 'display:none' : ''}">把喜欢的歌收进一个夜晚</div>
+    </div>
+  </div>`;
+}
+
+function syncDlPreview() {
+  const box = $('dlPreview');
+  const lines = $('dlPrevLines');
+  if (!box || !lines) return;
+  const cfg = dlyricsConfig();
+  const fs = Math.max(18, Math.round(cfg.size * 0.62));
+  lines.style.fontFamily = `'${cfg.font}','Microsoft YaHei',sans-serif`;
+  lines.style.fontSize = `${fs}px`;
+  lines.style.fontWeight = cfg.bold ? '700' : '500';
+  lines.style.opacity = String(cfg.opacity);
+  lines.style.textShadow = cfg.border
+    ? '1px 0 0 #000,-1px 0 0 #000,0 1px 0 #000,0 -1px 0 #000,1px 1px 0 #000,-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,0 2px 8px rgba(0,0,0,.6)'
+    : '0 2px 10px rgba(0,0,0,.45)';
+  box.dataset.align = cfg.align;
+  const base = $('dlPrevBase');
+  const played = $('dlPrevPlayed');
+  const next = $('dlPrevNext');
+  if (base) base.style.color = cfg.unplayed;
+  if (played) played.style.color = cfg.played;
+  if (next) {
+    next.style.color = cfg.unplayed;
+    next.style.display = cfg.lines === 1 ? 'none' : '';
+  }
+  const val = $('dlOpacityVal');
+  if (val) val.textContent = `${Math.round(cfg.opacity * 100)}%`;
+}
+
+function dlTabHTML() {
+  const cfg = dlyricsConfig();
+  const enabled = !!S.dlyrics.enabled;
+  const radio = (key, value, label) => {
+    const cur = key === 'dlyrics_lines' ? String(cfg.lines) : cfg.align;
+    const on = cur === value;
+    return `<button class="radio-row ${on ? 'on' : ''}" data-action="dl-radio" data-key="${key}" data-value="${value}" role="radio" aria-checked="${on}"><span class="radio-dot"></span><span>${label}</span></button>`;
+  };
+  const colorField = (key, label, value) =>
+    `<label class="dl-color"><span>${label}</span><span class="dl-swatch" style="background:${esc(value)}"><input class="dl-color-input" type="color" data-dl-key="${key}" value="${esc(value)}" aria-label="${label}" /></span></label>`;
+  const fontOpts = DLYRICS_FONTS.map(([id, name]) => `<option value="${id}" ${cfg.font === id ? 'selected' : ''}>${name}</option>`).join('');
+  const sizeOpts = DLYRICS_SIZES.map((n) => `<option value="${n}" ${cfg.size === n ? 'selected' : ''}>${n}</option>`).join('');
+  return `<div class="cards">
+    <div class="card">
+      <div class="dl-card-head">
+        <h3>${icon('monitorLyrics', 18)} 桌面歌词</h3>
+        <span class="dl-head-spacer"></span>
+        <button class="btn soft sm" data-action="dl-reset">${icon('refresh', 15)} 恢复默认</button>
+      </div>
+      <p class="card-desc">桌面歌词以独立透明悬浮窗显示在屏幕最上层，可按住空白处拖动位置。悬浮到歌词条上会出现工具条（锁定 / 上一首 / 播放暂停 / 下一首 / 关闭）。全局快捷键 <b>Ctrl+Alt+Shift+W</b> 可随时显示或隐藏，可在「快捷键」中修改。</p>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">显示桌面歌词</div><div class="sr-desc">开关悬浮歌词条；关闭只会隐藏悬浮窗，再次开启立即恢复，并保留上次拖动的位置。</div></div>
+        <div class="sr-side"><button class="switch ${enabled ? 'on' : ''}" data-action="toggle-dlyrics" role="switch" aria-checked="${enabled}" aria-label="显示桌面歌词"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">锁定（鼠标穿透）</div><div class="sr-desc">开启后鼠标点击会直接穿透歌词条落到下方窗口，避免遮挡操作；悬浮工具条上的锁形按钮也会开启此模式，开启后需回到这里或在快捷键中解除。</div></div>
+        <div class="sr-side"><button class="switch ${cfg.locked ? 'on' : ''}" data-action="dl-lock" role="switch" aria-checked="${cfg.locked}" aria-label="锁定鼠标穿透"></button></div>
+      </div>
+      <div class="dl-grid">
+        <div class="dl-key">行数</div>
+        <div class="dl-field">${radio('dlyrics_lines', '2', '双行显示')}${radio('dlyrics_lines', '1', '单行显示')}</div>
+        <div class="dl-key">对齐</div>
+        <div class="dl-field">${radio('dlyrics_align', 'center', '居中对齐')}${radio('dlyrics_align', 'left', '左对齐')}${radio('dlyrics_align', 'right', '右对齐')}</div>
+        <div class="dl-key">字体字号</div>
+        <div class="dl-field">
+          <select class="dl-select" data-dl-key="dlyrics_font" aria-label="字体">${fontOpts}</select>
+          <select class="dl-select" data-dl-key="dlyrics_size" style="min-width:96px" aria-label="字号">${sizeOpts}</select>
+        </div>
+        <div class="dl-key">颜色（非气泡）</div>
+        <div class="dl-field">
+          ${colorField('dlyrics_color_played', '已播放字色', cfg.played)}
+          ${colorField('dlyrics_color_unplayed', '未播放字色', cfg.unplayed)}
+          <button class="dl-check ${cfg.border ? 'on' : ''}" data-action="dl-check" data-key="dlyrics_border" role="checkbox" aria-checked="${cfg.border}"><span class="box">${icon('check', 12)}</span><span>边框</span></button>
+          <button class="dl-check ${cfg.bold ? 'on' : ''}" data-action="dl-check" data-key="dlyrics_bold" role="checkbox" aria-checked="${cfg.bold}"><span class="box">${icon('check', 12)}</span><span>粗体</span></button>
+        </div>
+        <div class="dl-key">文字透明度</div>
+        <div class="dl-field">
+          <div class="dl-slider-row">
+            <input type="range" class="dl-range" data-dl-key="dlyrics_opacity" min="20" max="100" step="1" value="${Math.round(cfg.opacity * 100)}" aria-label="文字透明度" />
+            <span class="dl-slider-val" id="dlOpacityVal">${Math.round(cfg.opacity * 100)}%</span>
+          </div>
+        </div>
+        <div class="dl-key">预览</div>
+        <div class="dl-field dl-preview-field">${dlPreviewHTML(cfg)}</div>
+        <div class="dl-key">窗口位置</div>
+        <div class="dl-field">
+          <button class="btn soft sm" data-action="dl-reset-pos">${icon('expand', 15)} 回到屏幕底部居中</button>
+          <span class="dl-hint-inline">按住歌词条空白处即可拖动，位置会自动记住</span>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ---- 快捷键
+
+function scStatusHTML(action) {
+  const st = shortcutStatus(action);
+  return `<span class="sc-status ${st.cls}" title="${esc(st.title)}">${esc(st.text)}</span>`;
+}
+
+function scRowHTML(def) {
+  const acc = S.shortcuts.config[def.action] || '';
+  const recording = S.shortcuts.recording === def.action;
+  const st = shortcutStatus(def.action);
+  const conflict = st.cls === 'bad' && !recording;
+  return `<div class="sc-row" data-sc-row="${def.action}">
+    <div class="sc-label">${icon(def.icon, 16)}<span>${def.label}</span></div>
+    <div class="sc-cell ${recording ? 'recording' : ''} ${conflict ? 'conflict' : ''}" data-action="sc-record" data-action-key="${def.action}" title="${recording ? '按下新的快捷键，Esc 取消' : '点击后按下新的快捷键组合'}" role="button" tabindex="0">
+      ${recording ? `<span class="sc-rec">请按下快捷键…（Esc 取消）</span>` : `<span class="sc-keys">${esc(formatAccelerator(acc))}</span><span class="sc-edit">${icon('edit', 14)}</span>`}
+    </div>
+    <span class="sc-status-wrap" data-sc-status="${def.action}">${scStatusHTML(def.action)}</span>
+  </div>`;
+}
+
+function scTabHTML() {
+  const enabled = shortcutsEnabled();
+  const groups = ['播放控制', '其他'];
+  return `<div class="cards">
+    <div class="card">
+      <h3>${icon('keyboard', 18)} 快捷键</h3>
+      <p class="card-desc">全局快捷键在琥珀最小化或隐藏在托盘时也生效。点击快捷键框后直接按下新的组合键即可修改（组合需包含 Ctrl / Alt / Super，或使用 F1–F12 功能键；Esc 取消）。若组合键与系统或其他程序占用冲突，会显示“冲突”并保留原注册状态。</p>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">全局设置 · 启用全局快捷键</div><div class="sr-desc">关闭后不再向系统注册任何全局热键；播放器窗口内的空格、方向键、Ctrl+←/→ 快退快进等本地按键仍然可用。</div></div>
+        <div class="sr-side"><button class="switch ${enabled ? 'on' : ''}" data-action="toggle-shortcuts-global" role="switch" aria-checked="${enabled}" aria-label="启用全局快捷键"></button></div>
+      </div>
+      ${groups
+        .map(
+          (g) =>
+            `<div class="sc-group-title">${g}</div>${SHORTCUT_DEFS.filter((d) => d.group === g)
+              .map(scRowHTML)
+              .join('')}`
+        )
+        .join('')}
+      <div class="sc-group-title">功能键</div>
+      ${SHORTCUT_LOCAL.map(
+        (k) => `<div class="sc-row">
+          <div class="sc-label">${icon(k.label === '快退' ? 'prev' : 'next', 16)}<span>${k.label}</span></div>
+          <div class="sc-cell sc-fixed-cell"><span class="sc-keys">${esc(k.keys)}</span></div>
+          <span class="sc-fixed">${k.desc}</span>
+        </div>`
+      ).join('')}
+      <div class="setting-row" style="margin-top:10px">
+        <div class="sr-main"><div class="sr-title">恢复默认快捷键</div><div class="sr-desc">恢复为 Ctrl+Alt+Shift+Space 播放 / 暂停、Ctrl+Alt+Shift+←/→ 上一首 / 下一首、Ctrl+Alt+Shift+↑/↓ 音量、Ctrl+Alt+Shift+V 喜欢、Ctrl+Alt+Shift+Q 显示 / 隐藏界面、Ctrl+Alt+Shift+W 桌面歌词。</div></div>
+        <div class="sr-side"><button class="btn soft sm" data-action="sc-reset">${icon('refresh', 15)} 恢复默认</button></div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ---- 歌词与联网
+
+function networkTabHTML() {
+  const online = S.settings.online_lyrics_enabled === '1';
+  const artistPhotos = S.settings.online_artist_images !== '0';
+  return `<div class="cards">
+    <div class="card">
       <h3>${icon('lyrics', 18)} 歌词与联网</h3>
       <div class="setting-row">
         <div class="sr-main">
@@ -1627,54 +2334,147 @@ function viewSettings() {
         <div class="sr-side"><button class="switch ${artistPhotos ? 'on' : ''}" data-action="toggle-artist-images" role="switch" aria-checked="${artistPhotos}" aria-label="自动获取歌手照片"></button></div>
       </div>
     </div>
+  </div>`;
+}
 
-    <div class="card">
-      <h3>${icon('speaker', 18)} 播放与外观</h3>
-      <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">当前输出</div><div class="sr-desc">${out ? `${esc(out.backend)} · ${esc(out.device)} · ${out.sampleRate} Hz / ${out.channels} 声道 / ${esc(out.sampleFormat)}` : '未找到音频输出设备'}</div></div>
-        <div class="sr-side"><button class="btn soft sm" data-action="open-pro">${icon('wave', 15)} 技术信息</button></div>
-      </div>
-      <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">专业模式</div><div class="sr-desc">展示输出后端、技术信息与专业工具；界面会降低暖色饱和度并提高信息密度。快捷键 Ctrl/Cmd+K 预留。</div></div>
-        <div class="sr-side"><button class="switch ${S.pro ? 'on' : ''}" data-action="toggle-pro" role="switch" aria-checked="${S.pro}" aria-label="专业模式"></button></div>
-      </div>
-      <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">减少动态效果</div><div class="sr-desc">关闭过渡动画与呼吸效果；系统开启“减少动态效果”时自动生效。</div></div>
-        <div class="sr-side"><button class="switch ${reduce ? 'on' : ''}" data-action="toggle-reduce-motion" role="switch" aria-checked="${reduce}" aria-label="减少动态效果"></button></div>
-      </div>
-      <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">系统托盘与关闭按钮</div><div class="sr-desc">开启后，点击窗口右上角关闭按钮会把琥珀隐藏到任务栏通知区域（托盘），音乐继续播放。左键单击托盘图标恢复窗口，右键可切换播放 / 上一首 / 下一首 / 精简模式 / 退出琥珀；托盘提示会显示当前播放的歌曲。关闭此开关后，点关闭按钮将直接退出应用。</div></div>
-        <div class="sr-side"><button class="switch ${closeToTray ? 'on' : ''}" data-action="toggle-close-to-tray" role="switch" aria-checked="${closeToTray}" aria-label="关闭窗口时最小化到托盘"></button></div>
-      </div>
-    </div>
+// ---- 关于
 
+function aboutTabHTML() {
+  return `<div class="cards">
     <div class="card">
-      <h3>${icon('play', 18)} 打开方式</h3>
-      <p class="card-desc">让琥珀出现在 Windows 资源管理器的“打开方式”里，双击或右键音频文件即可用琥珀播放。只写入当前用户的注册表，不会修改你现有的默认播放器。</p>
-      <div class="setting-row">
-        <div class="sr-main">
-          <div class="sr-title">在“打开方式”中显示 琥珀 Amber</div>
-          <div class="sr-desc">${assocState}${assocSupported && assoc.extensions && assoc.extensions.length ? `<br/>已声明扩展名：${esc(assoc.extensions.slice(0, 12).join(' '))}${assoc.extensions.length > 12 ? ` 等 ${assoc.extensions.length} 种格式（含加密音频）` : ''}` : ''}</div>
-        </div>
-        <div class="sr-side" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-          ${assocSupported ? `<button class="btn soft sm" data-action="register-assoc">${assocRegistered ? '重新注册' : '注册到打开方式'}</button><button class="btn soft sm" data-action="open-default-apps">设为默认应用…</button>${assocRegistered ? '<button class="btn ghost sm" data-action="unregister-assoc">移除注册</button>' : ''}` : ''}
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>${icon('lock', 18)} 隐私与关于</h3>
+      <h3>${icon('info', 18)} 隐私与关于</h3>
       <p class="card-desc">没有账号、没有广告、没有内购、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、获取歌手照片或检查更新时。源文件除你确认的写回外不会被修改，永不删除音频文件。</p>
       <div class="kv">
         <div class="k">应用</div><div class="v">${esc(S.info.name || '琥珀 Amber')} v${esc(S.info.version || '0.1.0')}</div>
         <div class="k">核心引擎</div><div class="v">${esc(S.info.engine || 'Rust · rodio/symphonia · SQLite')}</div>
         <div class="k">数据位置</div><div class="v">系统应用数据目录（可在系统设置中查看与备份）</div>
-        <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）</div>
+        <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）· tauri-plugin-global-shortcut（MIT / Apache-2.0）</div>
         <div class="k">歌词在线来源</div><div class="v">LRCLIB（公开接口）；QQ 音乐、酷狗、网易云音乐（非官方可移除适配层）</div>
         <div class="k">歌手照片来源</div><div class="v">QQ 音乐（仅按歌手名搜索，非官方可移除适配层，可在设置中关闭）</div>
       </div>
     </div>
   </div>`;
+}
+
+// ---- 快捷键录制
+
+const RECORD_KEY_MAP = {
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  Space: 'Space',
+  Enter: 'Enter',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Insert: 'Insert',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  Minus: '-',
+  Equal: '=',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backquote: '`',
+};
+
+function keyTokenFromEvent(e) {
+  const c = e.code || '';
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3);
+  if (/^Digit[0-9]$/.test(c)) return c.slice(5);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(c)) return c;
+  if (/^Numpad[0-9]$/.test(c)) return c.replace('Numpad', 'Num');
+  return RECORD_KEY_MAP[c] || null;
+}
+
+function flashShortcutHint(msg) {
+  const el = document.querySelector('.sc-cell.recording .sc-rec');
+  if (el) el.textContent = msg;
+}
+
+function startShortcutRecording(action) {
+  if (!SHORTCUT_DEFS.some((d) => d.action === action)) return;
+  // 临时释放已注册的全局热键，避免录制时按下旧组合直接触发动作。
+  api.applyGlobalShortcuts(false, []).catch(() => {});
+  S.shortcuts.recording = action;
+  rerenderSettingsPane();
+  requestAnimationFrame(() => {
+    document.querySelector('.sc-cell.recording')?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function cancelShortcutRecording() {
+  if (!S.shortcuts.recording) return false;
+  S.shortcuts.recording = null;
+  rerenderSettingsPane();
+  syncGlobalShortcuts().then(() => {
+    if (S.route.view === 'settings' && S.settingsTab === 'shortcuts') rerenderSettingsPane();
+  });
+  return true;
+}
+
+async function finishShortcutRecording(action, acc) {
+  S.shortcuts.recording = null;
+  const dup = SHORTCUT_DEFS.find(
+    (d) => d.action !== action && (S.shortcuts.config[d.action] || '').toLowerCase() === acc.toLowerCase()
+  );
+  S.shortcuts.config[action] = acc;
+  await persistShortcuts();
+  await syncGlobalShortcuts();
+  rerenderSettingsPane();
+  if (dup) {
+    toast(`快捷键 ${formatAccelerator(acc)} 与「${dup.label}」重复，已标记为冲突`, 'warn', 2600);
+    return;
+  }
+  if (!shortcutsEnabled()) {
+    toast('已保存快捷键；当前未启用全局快捷键', 'info', 2200);
+    return;
+  }
+  const st = shortcutStatus(action);
+  if (st.cls === 'bad') toast(`无法注册 ${formatAccelerator(acc)}：${st.title}`, 'warn', 3200);
+  else toast(`快捷键已更新：${formatAccelerator(acc)}`, 'ok', 1800);
+}
+
+function onShortcutRecordKey(e) {
+  const action = S.shortcuts.recording;
+  if (!action) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.repeat) return;
+  if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+    cancelShortcutRecording();
+    return;
+  }
+  const key = keyTokenFromEvent(e);
+  if (!key) return;
+  const strong = e.ctrlKey || e.altKey || e.metaKey;
+  if (!strong && !/^F\d+$/.test(key)) {
+    flashShortcutHint('请同时按下 Ctrl / Alt / Super 之一（或使用 F1–F12）');
+    return;
+  }
+  const mods = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+  finishShortcutRecording(action, [...mods, key].join('+'));
+}
+
+async function resetShortcuts() {
+  S.shortcuts.config = { ...SHORTCUT_DEFAULTS };
+  S.shortcuts.recording = null;
+  await persistShortcuts();
+  await syncGlobalShortcuts();
+  rerenderSettingsPane();
+  toast('已恢复默认快捷键', 'ok', 1800);
 }
 
 // ---- Now Playing (listen)
@@ -1796,6 +2596,7 @@ function ensureLyrics(track, force = false) {
       S.lyricsLoading.delete(track.id);
       if (S.player.current?.id === track.id && S.route.view === 'listen') renderLyricsPanelOnly();
       if (S.compact.on) updateCompactTick();
+      if (S.dlyrics.enabled) pushDesktopLyrics(true);
     });
 }
 
@@ -2213,6 +3014,7 @@ async function applySnapshot(snap) {
     if (S.route.view === 'listen' && !trackChanged) render();
     if (fxOpen) renderFxPanel();
   }
+  if (S.dlyrics?.enabled) pushDesktopLyrics();
 }
 
 // ---------------------------------------------------------------------------- playback helpers
@@ -5094,6 +5896,42 @@ async function registerBackendEvents() {
       const paths = Array.isArray(e?.payload) ? e.payload : [];
       await openAndPlayFiles(paths);
     });
+    // 桌面歌词窗口生命周期（由托盘、全局快捷键、悬浮工具条或主窗口按钮触发）
+    await api.listen('dlyrics:opened', () => {
+      syncDlyricsOpen(true).catch(() => {});
+    });
+    await api.listen('dlyrics:closed', () => {
+      if (S.dlyrics.enabled) syncDlyricsOpen(false).catch(() => {});
+      else renderDock();
+    });
+    await api.listen('dlyrics:hello', () => {
+      pushDesktopLyrics(true);
+    });
+    await api.listen('dlyrics:error', (e) => {
+      S.dlyrics.enabled = false;
+      S.settings.dlyrics_enabled = '0';
+      renderDock();
+      toast(String(e?.payload || '桌面歌词窗口创建失败'), 'err', 3200);
+      if (S.route.view === 'settings') rerenderSettingsPane();
+    });
+    await api.listen('dlyrics:lock', async (e) => {
+      const locked = !!e?.payload;
+      S.settings.dlyrics_locked = locked ? '1' : '0';
+      try {
+        await api.setSetting('dlyrics_locked', locked ? '1' : '0');
+      } catch {}
+      if (S.route.view === 'settings') rerenderSettingsPane();
+      toast('桌面歌词已锁定（鼠标穿透），可在设置 → 桌面歌词中解除', 'info', 2600);
+    });
+    await api.listen('shortcut:liked', async (e) => {
+      const p = e?.payload || {};
+      if (p.id != null) {
+        if (p.liked) S.liked.add(p.id);
+        else S.liked.delete(p.id);
+        syncLikeButtons(p.id);
+      }
+      toast(p.liked ? '已添加到喜欢' : '已取消喜欢', 'ok', 1600);
+    });
     await api.listen('scan:progress', (e) => {
       if (e?.payload) onScanProgress(e.payload);
     });
@@ -5163,6 +6001,15 @@ let seekDrag = null;
 
 function bindGlobalEvents() {
   window.addEventListener('popstate', onPopState);
+
+  // 快捷键录制期间独占键盘：在捕获阶段拦截，避免触发搜索、Esc 关面板等其他快捷键。
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (S.shortcuts?.recording) onShortcutRecordKey(e);
+    },
+    true
+  );
 
   // Never show the WebView's built-in browser menu (back / refresh / print / inspect) inside the app.
   window.addEventListener('contextmenu', (e) => {
@@ -5269,12 +6116,39 @@ function bindGlobalEvents() {
       render();
       return;
     }
+    if (e.target.matches('select[data-dl-key]')) {
+      const key = e.target.dataset.dlKey;
+      if (key === 'dlyrics_font' || key === 'dlyrics_size') {
+        saveDlyricsSetting(key, e.target.value).then(() => syncDlPreview());
+      }
+      return;
+    }
+    if (e.target.matches('input.dl-color-input[data-dl-key]')) {
+      const key = e.target.dataset.dlKey;
+      const v = String(e.target.value || '').toLowerCase();
+      if (!['dlyrics_color_played', 'dlyrics_color_unplayed'].includes(key) || !/^#[0-9a-f]{6}$/.test(v)) return;
+      const sw = e.target.closest('.dl-swatch');
+      if (sw) sw.style.background = v;
+      saveDlyricsSetting(key, v).then(() => syncDlPreview());
+      return;
+    }
+    if (e.target.matches('input.dl-range[data-dl-key="dlyrics_opacity"]')) {
+      const pct = Math.max(20, Math.min(100, Number(e.target.value) || 92));
+      saveDlyricsSetting('dlyrics_opacity', (pct / 100).toFixed(2)).then(() => syncDlPreview());
+      return;
+    }
     if (e.target.matches('[data-unlock-check]')) {
       onUnlockCheckChange(e.target);
     }
   });
 
   document.addEventListener('input', (e) => {
+    if (e.target.matches('input.dl-range[data-dl-key="dlyrics_opacity"]')) {
+      const pct = Math.max(20, Math.min(100, Number(e.target.value) || 92));
+      S.settings.dlyrics_opacity = (pct / 100).toFixed(2);
+      syncDlPreview();
+      return;
+    }
     if (e.target.matches('.vol-slider')) {
       const v = parseFloat(e.target.value);
       e.target.style.setProperty('--vol', `${v * 100}%`);
@@ -5333,7 +6207,16 @@ function bindGlobalEvents() {
   document.addEventListener('pointercancel', endSeek);
 
   document.addEventListener('keydown', (e) => {
+    if (S.shortcuts?.recording) {
+      onShortcutRecordKey(e);
+      return;
+    }
     const t = e.target;
+    if (t && t.matches && t.matches('.sc-cell[data-action]') && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      handleAction(t.dataset.action, t, e);
+      return;
+    }
     const editing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     // Filter boxes: Esc clears (then blurs), Enter plays from the first match.
     if (t && e.key === 'Escape') {
@@ -5399,6 +6282,10 @@ function bindGlobalEvents() {
       }
       if (fxOpen) {
         closeFxPanel();
+        return;
+      }
+      if (skinOpen) {
+        closeSkinsPanel();
         return;
       }
       if (ctxMenuEl) {
@@ -5883,6 +6770,95 @@ async function handleAction(action, el, e) {
         break;
       case 'close-fx':
         closeFxPanel();
+        break;
+      case 'open-skins':
+        toggleSkinsPanel();
+        break;
+      case 'close-skins':
+        closeSkinsPanel();
+        break;
+      case 'set-skin':
+        await applySkin(d.skin);
+        break;
+      case 'settings-tab': {
+        const tab = d.tab;
+        if (!SETTINGS_TABS.some((t) => t[0] === tab) || S.settingsTab === tab) break;
+        stopShortcutRecording();
+        S.settingsTab = tab;
+        document.querySelectorAll('.settings-tab').forEach((b) => {
+          const on = b.dataset.tab === tab;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        const pane = $('settingsPane');
+        if (pane) {
+          pane.innerHTML = settingsPaneHTML();
+          if (tab === 'dlyrics') syncDlPreview();
+          if (tab === 'shortcuts' && shortcutsEnabled() && !Object.keys(S.shortcuts.status || {}).length) {
+            syncGlobalShortcuts().then(() => {
+              if (S.route.view === 'settings' && S.settingsTab === 'shortcuts') rerenderSettingsPane();
+            });
+          }
+          $('view')?.scrollTo({ top: 0 });
+        } else {
+          await render();
+        }
+        break;
+      }
+      case 'toggle-dlyrics':
+        await toggleDesktopLyrics();
+        if (S.route.view === 'settings') rerenderSettingsPane();
+        break;
+      case 'dl-lock': {
+        if (!S.dlyrics.enabled) {
+          toast('请先开启桌面歌词，再设置鼠标穿透锁定', 'info', 2200);
+          break;
+        }
+        await saveDlyricsSetting('dlyrics_locked', dlyricsConfig().locked ? '0' : '1');
+        rerenderSettingsPane();
+        break;
+      }
+      case 'dl-radio': {
+        const key = d.key || '';
+        const value = d.value || '';
+        if (!['dlyrics_lines', 'dlyrics_align'].includes(key)) break;
+        if (key === 'dlyrics_align' && !['left', 'center', 'right'].includes(value)) break;
+        await saveDlyricsSetting(key, value);
+        rerenderSettingsPane();
+        break;
+      }
+      case 'dl-check': {
+        const key = d.key || '';
+        if (!['dlyrics_border', 'dlyrics_bold'].includes(key)) break;
+        const cur = key === 'dlyrics_border' ? dlyricsConfig().border : dlyricsConfig().bold;
+        await saveDlyricsSetting(key, cur ? '0' : '1');
+        rerenderSettingsPane();
+        break;
+      }
+      case 'dl-reset':
+        await resetDlyricsSettings();
+        break;
+      case 'dl-reset-pos':
+        await resetDlyricsPosition();
+        break;
+      case 'toggle-shortcuts-global': {
+        const next = !shortcutsEnabled();
+        try {
+          await api.setSetting('shortcuts_enabled', next ? '1' : '0');
+          S.settings.shortcuts_enabled = next ? '1' : '0';
+          await syncGlobalShortcuts();
+          rerenderSettingsPane();
+          toast(next ? '已启用全局快捷键' : '已关闭全局快捷键', 'ok', 2000);
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
+        break;
+      }
+      case 'sc-record':
+        startShortcutRecording(d.actionKey);
+        break;
+      case 'sc-reset':
+        await resetShortcuts();
         break;
       case 'set-effect': {
         const id = d.effect || 'off';

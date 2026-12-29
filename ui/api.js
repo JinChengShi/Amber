@@ -195,8 +195,22 @@ export const api = {
   doctor: () => call('doctor_summary'),
   info: () => call('app_info'),
 
+  // global shortcuts
+  applyGlobalShortcuts: (enabled, bindings) => call('global_shortcuts_apply', { enabled, bindings }),
+
+  // desktop lyrics floating window
+  dlyricsShow: () => call('dlyrics_show'),
+  dlyricsHide: () => call('dlyrics_hide'),
+  dlyricsToggle: () => call('dlyrics_toggle'),
+  dlyricsStatus: () => call('dlyrics_status'),
+  dlyricsSetHeight: (height) => call('dlyrics_set_height', { height }),
+  dlyricsSetClickThrough: (on) => call('dlyrics_set_click_through', { on }),
+  dlyricsDrag: () => call('dlyrics_drag'),
+  dlyricsResetPosition: () => call('dlyrics_reset_position'),
+
   // events
   listen: (event, handler) => window.__TAURI__?.event?.listen(event, handler),
+  emit: (event, payload) => window.__TAURI__?.event?.emit(event, payload),
 
   // native dialogs
   lastPickDir: (key) => lastPickDir(key) || null,

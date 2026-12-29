@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>琥珀桌面歌词</title>
+    <link rel="stylesheet" href="dlyrics.css" />
+  </head>
+  <body>
+    <div class="stage" id="stage">
+      <div class="lyric-wrap" id="lyricWrap">
+        <div class="line line-cur" id="lineCur">
+          <span class="kara" id="kara">
+            <span class="k-base" id="curBase"></span>
+            <span class="k-play" id="curPlay"><span class="k-play-text" id="curPlayText"></span></span>
+          </span>
+        </div>
+        <div class="line line-next" id="lineNext"><span class="k-next" id="curNext"></span></div>
+      </div>
+      <div class="dl-tools" id="tools">
+        <button class="dl-tool" id="btnLock" title="锁定（鼠标穿透，可在设置或快捷键中解除）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.6" width="14" height="9.6" rx="2.4" /><path d="M8.2 10.6V8.2a3.8 3.8 0 0 1 7.6 0v2.4" /></svg>
+        </button>
+        <button class="dl-tool" id="btnPrev" title="上一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5.2" width="2.4" height="13.6" rx="1.2" /><path d="M19.4 6.4c0-.96-1.02-1.53-1.82-1.04l-8.2 5.1a1.22 1.22 0 0 0 0 2.08l8.2 5.1c.8.49 1.82-.08 1.82-1.04z" /></svg>
+        </button>
+        <button class="dl-tool" id="btnPlay" title="播放 / 暂停">
+          <svg class="ic-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.6c0-.95.99-1.53 1.8-1.06l9.65 5.86c.8.49.8 1.66 0 2.15L9.8 18.4c-.81.47-1.8-.11-1.8-1.06z" /></svg>
+          <svg class="ic-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6.7" y="4.8" width="3.9" height="14.4" rx="1.5" /><rect x="13.4" y="4.8" width="3.9" height="14.4" rx="1.5" /></svg>
+        </button>
+        <button class="dl-tool" id="btnNext" title="下一首">
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="16.6" y="5.2" width="2.4" height="13.6" rx="1.2" /><path d="M4.6 6.4c0-.96 1.02-1.53 1.82-1.04l8.2 5.1a1.22 1.22 0 0 1 0 2.08l-8.2 5.1c-.8.49-1.82-.08-1.82-1.04z" /></svg>
+        </button>
+        <button class="dl-tool dl-close" id="btnClose" title="关闭桌面歌词">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6.2 6.2l11.6 11.6" /><path d="M17.8 6.2 6.2 17.8" /></svg>
+        </button>
+      </div>
+    </div>
+    <script type="module" src="dlyrics.js"></script>
+  </body>
+</html>
