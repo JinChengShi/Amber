@@ -102,6 +102,16 @@ impl Default for ExportSidecars {
     }
 }
 
+fn d_volume_percent() -> u32 {
+    100
+}
+fn d_normalize_target() -> u32 {
+    90
+}
+fn d_channels() -> String {
+    "keep".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscodeOptions {
@@ -115,12 +125,24 @@ pub struct TranscodeOptions {
     pub mp3_vbr: bool,
     #[serde(default = "d_flac_level")]
     pub flac_level: u8,
-    /// "keep" | "44100" | "48000"
+    /// "keep" | numeric sample rate in Hz (e.g. "44100", "48000", "96000")
     #[serde(default = "d_sample_rate")]
     pub sample_rate: String,
     /// 16 | 24 (WAV / FLAC)
     #[serde(default = "d_bit_depth")]
     pub bit_depth: u16,
+    /// "keep" | "1" (mono) | "2" (stereo)
+    #[serde(default = "d_channels")]
+    pub channels: String,
+    /// Output volume multiplier in percent (100 = unchanged).
+    #[serde(default = "d_volume_percent")]
+    pub volume_percent: u32,
+    /// Normalize loudness to a common target (EBU R128 via ffmpeg loudnorm).
+    #[serde(default)]
+    pub normalize: bool,
+    /// Target loudness on a 0-100 scale (90 ≈ -14 LUFS).
+    #[serde(default = "d_normalize_target")]
+    pub normalize_target: u32,
     /// 0 = auto (min(cpu - 1, 4))
     #[serde(default)]
     pub concurrency: usize,
@@ -135,8 +157,43 @@ impl Default for TranscodeOptions {
             flac_level: 5,
             sample_rate: "keep".into(),
             bit_depth: 16,
+            channels: "keep".into(),
+            volume_percent: 100,
+            normalize: false,
+            normalize_target: 90,
             concurrency: 0,
         }
+    }
+}
+
+/// Metadata fields the user optionally overrides for a single exported track (transcode only).
+/// Empty/whitespace fields keep the original tag value.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackMetaOverride {
+    pub track_id: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    #[serde(default)]
+    pub genre: Option<String>,
+}
+
+impl TrackMetaOverride {
+    fn clean(v: &Option<String>) -> Option<&str> {
+        v.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    pub fn is_empty(&self) -> bool {
+        Self::clean(&self.title).is_none()
+            && Self::clean(&self.artist).is_none()
+            && Self::clean(&self.album).is_none()
+            && Self::clean(&self.year).is_none()
+            && Self::clean(&self.genre).is_none()
     }
 }
 
@@ -161,6 +218,9 @@ pub struct AudioExportRequest {
     pub custom_template: Option<String>,
     #[serde(default)]
     pub transcode: TranscodeOptions,
+    /// Optional per-track metadata overrides (transcode mode only).
+    #[serde(default)]
+    pub metadata_overrides: Vec<TrackMetaOverride>,
     #[serde(default)]
     pub sidecars: ExportSidecars,
     /// "rename" | "skip" | "overwrite"
@@ -188,6 +248,7 @@ impl Default for AudioExportRequest {
             template: d_template(),
             custom_template: None,
             transcode: TranscodeOptions::default(),
+            metadata_overrides: Vec::new(),
             sidecars: ExportSidecars::default(),
             conflict: d_conflict(),
             verify: true,
@@ -273,6 +334,10 @@ pub struct AudioExportEntry {
     pub note: Option<String>,
     pub cover_key: Option<String>,
     pub has_lyrics: bool,
+    #[serde(default)]
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub channels: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1280,10 +1345,19 @@ fn estimate_bytes(t: &Track, src_size: u64, dur_ms: i64, mode: &str, out_fmt: &s
         return src_size;
     }
     let dur = if dur_ms > 0 { dur_ms as f64 / 1000.0 } else { 180.0 };
-    let ch = if t.channels > 0 { t.channels as f64 } else { 2.0 };
-    let sr = match tc.sample_rate.trim() {
-        "44100" => 44100.0,
-        "48000" => 48000.0,
+    let ch = match tc.channels.trim() {
+        "1" => 1.0,
+        "2" => 2.0,
+        _ => {
+            if t.channels > 0 {
+                t.channels as f64
+            } else {
+                2.0
+            }
+        }
+    };
+    let sr = match tc.sample_rate.trim().parse::<u32>() {
+        Ok(v) if v > 0 => v as f64,
         _ => {
             if t.sample_rate > 0 {
                 t.sample_rate as f64
@@ -1339,12 +1413,42 @@ fn transcode_summary(req: &AudioExportRequest, plan: &AudioExportPlan) -> String
     if matches!(fmt, "wav" | "flac") {
         parts.push(format!("{} bit", if tc.bit_depth >= 24 { 24 } else { 16 }));
     }
-    match tc.sample_rate.trim() {
-        "44100" => parts.push("44.1 kHz".into()),
-        "48000" => parts.push("48 kHz".into()),
+    match tc.channels.trim() {
+        "1" => parts.push("单声道".into()),
+        "2" => parts.push("立体声".into()),
+        _ => {}
+    }
+    match tc.sample_rate.trim().parse::<u32>() {
+        Ok(v) if v > 0 => parts.push(format_sample_rate(v)),
         _ => parts.push("保持原采样率".into()),
     }
+    let vol = tc.volume_percent.clamp(1, 400);
+    if vol != 100 {
+        parts.push(format!("音量 {}%", vol));
+    }
+    if tc.normalize {
+        parts.push(format!(
+            "统一响度（目标 {}，约 {:.1} LUFS）",
+            tc.normalize_target.clamp(50, 100),
+            loudnorm_target_lufs(tc.normalize_target)
+        ));
+    }
     format!("转码为 {}", parts.join(" · "))
+}
+
+fn format_sample_rate(hz: u32) -> String {
+    if hz % 1000 == 0 {
+        format!("{} kHz", hz / 1000)
+    } else {
+        format!("{:.1} kHz", hz as f64 / 1000.0)
+    }
+}
+
+/// Maps the 0-100 "target volume" scale to EBU R128 integrated loudness (LUFS).
+/// 90 (default) → -14 LUFS, 100 → -12 LUFS, 50 → -22 LUFS.
+fn loudnorm_target_lufs(target: u32) -> f64 {
+    let t = target.clamp(50, 100) as f64;
+    -32.0 + 0.2 * t
 }
 
 fn vbr_q(tc: &TranscodeOptions) -> u32 {
@@ -1425,7 +1529,44 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
     let mut fat32_oversize = 0usize;
     let mut target_inside_source = false;
 
-    for (i, t) in tracks.iter().enumerate() {
+    let meta_map: HashMap<i64, &TrackMetaOverride> = req
+        .metadata_overrides
+        .iter()
+        .filter(|m| !m.is_empty())
+        .map(|m| (m.track_id, m))
+        .collect();
+
+    for (i, t_orig) in tracks.iter().enumerate() {
+        // Metadata overrides only apply to transcode exports (original mode is a byte-exact copy).
+        let t_override: Option<Track> = if mode == "transcode" {
+            meta_map.get(&t_orig.id).map(|ov| {
+                let mut c = t_orig.clone();
+                if let Some(v) = TrackMetaOverride::clean(&ov.title) {
+                    c.title = v.to_string();
+                }
+                if let Some(v) = TrackMetaOverride::clean(&ov.artist) {
+                    c.artist = v.to_string();
+                }
+                if let Some(v) = TrackMetaOverride::clean(&ov.album) {
+                    c.album = v.to_string();
+                }
+                if let Some(v) = TrackMetaOverride::clean(&ov.genre) {
+                    c.genre = v.to_string();
+                }
+                if let Some(v) = TrackMetaOverride::clean(&ov.year) {
+                    let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(y) = digits.parse::<i32>() {
+                        if y > 0 {
+                            c.year = y;
+                        }
+                    }
+                }
+                c
+            })
+        } else {
+            None
+        };
+        let t = t_override.as_ref().unwrap_or(t_orig);
         let orig_path = PathBuf::from(&t.path);
         let orig_meta = fs::metadata(&orig_path).ok().filter(|m| m.is_file());
         // Encrypted tracks are exported from their decoded plaintext copy.
@@ -1567,6 +1708,8 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
             note,
             cover_key: t.cover_key.clone(),
             has_lyrics: t.has_lyrics,
+            sample_rate: t.sample_rate.max(0) as u32,
+            channels: t.channels.max(0) as u16,
         });
     }
 
@@ -2026,14 +2169,42 @@ fn transcode_one(ctx: &RunCtx, entry: &AudioExportEntry, emit: &dyn Fn(u64, bool
         }
         _ => {}
     }
-    match tc.sample_rate.trim() {
-        "44100" => {
-            cmd.args(["-ar", "44100"]);
+    // Audio filters: volume multiplier first, then loudness normalization so the
+    // normalized target is not shifted by the gain change.
+    let mut filters: Vec<String> = Vec::new();
+    let vol = tc.volume_percent.clamp(1, 400);
+    if vol != 100 {
+        filters.push(format!("volume={:.4}", vol as f64 / 100.0));
+    }
+    if tc.normalize {
+        filters.push(format!(
+            "loudnorm=I={:.1}:TP=-1.5:LRA=11",
+            loudnorm_target_lufs(tc.normalize_target)
+        ));
+    }
+    if !filters.is_empty() {
+        cmd.args(["-af", &filters.join(",")]);
+    }
+    match tc.channels.trim() {
+        "1" => {
+            cmd.args(["-ac", "1"]);
         }
-        "48000" => {
-            cmd.args(["-ar", "48000"]);
+        "2" => {
+            cmd.args(["-ac", "2"]);
         }
         _ => {}
+    }
+    // loudnorm resamples internally to 192 kHz, so "keep" must pin the source rate
+    // explicitly when normalization is enabled.
+    let keep_rate = if entry.sample_rate > 0 { entry.sample_rate } else { 44100 };
+    let target_sr = tc.sample_rate.trim().parse::<u32>().ok().filter(|v| *v > 0);
+    let target_sr = match target_sr {
+        Some(v) => Some(v),
+        None if tc.normalize => Some(keep_rate),
+        None => None,
+    };
+    if let Some(sr) = target_sr {
+        cmd.args(["-ar", &sr.to_string()]);
     }
     cmd.args(["-f", muxer]).arg(&tmp);
 

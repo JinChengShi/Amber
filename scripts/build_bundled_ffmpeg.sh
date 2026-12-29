@@ -80,7 +80,7 @@ make distclean >/dev/null 2>&1 || true
   --enable-muxer=mp3,ipod,flac,opus,wav \
   --enable-parser=aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis,mjpeg \
   --enable-bsf=aac_adtstoasc,opus_metadata,extract_extradata \
-  --enable-filter=aresample,anull,aformat
+  --enable-filter=aresample,anull,aformat,volume,loudnorm
 make -j"$(nproc)"
 cp ffmpeg.exe "$WORK/ffmpeg-audio.exe"
 ls -la "$WORK/ffmpeg-audio.exe"

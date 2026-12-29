@@ -2684,10 +2684,32 @@ const EXPORT_DEFAULT_CFG = {
   conflict: 'rename',
   verify: true,
   skipOversizeFat32: false,
-  transcode: { format: 'mp3', bitrateKbps: 320, mp3Vbr: false, flacLevel: 5, sampleRate: 'keep', bitDepth: 16, concurrency: 0 },
+  transcode: {
+    format: 'mp3',
+    bitrateKbps: 320,
+    mp3Vbr: false,
+    flacLevel: 5,
+    sampleRate: 'keep',
+    bitDepth: 16,
+    channels: 'keep',
+    volumePercent: 100,
+    normalize: false,
+    normalizeTarget: 90,
+    concurrency: 0,
+  },
   presetId: 'portable',
   targetDir: '',
 };
+
+const EXPORT_SAMPLE_RATES = [
+  ['keep', '与源音频一致'],
+  ['44100', '44.1 kHz'],
+  ['48000', '48 kHz'],
+  ['88200', '88.2 kHz'],
+  ['96000', '96 kHz'],
+  ['176400', '176.4 kHz'],
+  ['192000', '192 kHz'],
+];
 
 const EXPORT_TC_FORMATS = [
   ['mp3', 'MP3', '兼容性最好（车机 / 便携播放器）'],
@@ -2733,6 +2755,14 @@ function loadExportCfg() {
   if (!['playlist', 'artist_album', 'flat', 'custom'].includes(cfg.template)) cfg.template = 'playlist';
   if (!['rename', 'skip', 'overwrite'].includes(cfg.conflict)) cfg.conflict = 'rename';
   if (!EXPORT_TC_FORMATS.some(([id]) => id === cfg.transcode.format)) cfg.transcode.format = 'mp3';
+  const tc = cfg.transcode;
+  if (!['keep', '1', '2'].includes(tc.channels)) tc.channels = 'keep';
+  const vol = Number(tc.volumePercent);
+  tc.volumePercent = Number.isFinite(vol) ? Math.max(1, Math.min(400, Math.round(vol))) : 100;
+  tc.normalize = !!tc.normalize;
+  const nt = Number(tc.normalizeTarget);
+  tc.normalizeTarget = Number.isFinite(nt) ? Math.max(50, Math.min(100, Math.round(nt))) : 90;
+  if (!EXPORT_SAMPLE_RATES.some(([id]) => id === tc.sampleRate)) tc.sampleRate = 'keep';
   return cfg;
 }
 
@@ -2822,6 +2852,7 @@ async function openAudioExportWizard(opts = {}) {
     .map((n) => `<option value="${n}">${n === 0 ? '自动（CPU−1，最多 4）' : `${n} 个并发`}</option>`)
     .join('');
   const flacOptions = Array.from({ length: 9 }, (_, i) => `<option value="${i}">${i}${i === 5 ? '（默认）' : i === 0 ? '（最快）' : i === 8 ? '（最小）' : ''}</option>`).join('');
+  const srOptions = EXPORT_SAMPLE_RATES.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
 
   const html = `<h2 data-role="hdr">导出音频</h2>
     <div class="exp-steps" data-role="steps">
@@ -2910,12 +2941,41 @@ async function openAudioExportWizard(opts = {}) {
           <div><div class="exp-sublabel">格式</div><select class="select" data-role="tc-format">${tcFormatOptions}</select></div>
           <div data-role="tc-br-wrap"><div class="exp-sublabel">码率</div><select class="select" data-role="tc-bitrate"></select></div>
           <div data-role="tc-flac-wrap" hidden><div class="exp-sublabel">FLAC 压缩级别</div><select class="select" data-role="tc-flac-level">${flacOptions}</select></div>
-          <div><div class="exp-sublabel">采样率</div><select class="select" data-role="tc-sr"><option value="keep">保持原采样率</option><option value="44100">44.1 kHz</option><option value="48000">48 kHz</option></select></div>
+          <div><div class="exp-sublabel">采样率</div><select class="select" data-role="tc-sr">${srOptions}</select></div>
+          <div><div class="exp-sublabel">声道数</div><select class="select" data-role="tc-channels"><option value="keep">与源音频一致</option><option value="2">立体声（2 声道）</option><option value="1">单声道（1 声道）</option></select></div>
           <div data-role="tc-depth-wrap" hidden><div class="exp-sublabel">位深</div><select class="select" data-role="tc-depth"><option value="16">16 bit</option><option value="24">24 bit</option></select></div>
           <div><div class="exp-sublabel">并发数</div><select class="select" data-role="tc-conc">${concOptions}</select></div>
         </div>
+        <div class="exp-vol-block">
+          <div class="exp-sublabel">音量倍数</div>
+          <div class="exp-vol-row">
+            <input type="range" min="50" max="200" step="5" data-role="tc-volume" aria-label="音量倍数">
+            <input class="input sm-input" type="number" min="1" max="400" step="5" data-role="tc-volume-num" aria-label="音量倍数百分比"><span class="exp-unit">%</span>
+          </div>
+        </div>
+        <div class="exp-norm-block">
+          <label class="exp-check"><input type="checkbox" data-role="tc-normalize"> 自动统一音量（EBU R128 响度归一化）</label>
+          <label class="exp-px exp-norm-target">目标音量 <input class="input sm-input" type="number" min="50" max="100" step="1" data-role="tc-norm-target" aria-label="目标音量"><span class="exp-unit">（90 ≈ −14 LUFS）</span></label>
+        </div>
         <label class="exp-check" data-role="tc-vbr-wrap"><input type="checkbox" data-role="tc-vbr"> MP3 使用 VBR 可变码率（同档位音质更稳）</label>
         <div class="exp-hint" data-role="tc-hint"></div>
+      </div>
+
+      <div class="exp-section" data-role="meta-panel" hidden>
+        <div class="exp-label">音乐文件信息（可选，按曲目编辑）</div>
+        <div class="exp-meta-top">
+          <select class="select" data-role="meta-track" aria-label="选择要编辑标签的曲目"></select>
+          <button class="btn soft sm" type="button" data-role="meta-apply-all">应用到全部</button>
+          <span class="exp-hint exp-meta-stat" data-role="meta-stat"></span>
+        </div>
+        <div class="exp-meta-grid">
+          <div><div class="exp-sublabel">标题</div><input class="input" type="text" data-role="meta-title" placeholder="留空保持原值" autocomplete="off" spellcheck="false"></div>
+          <div><div class="exp-sublabel">艺术家</div><input class="input" type="text" data-role="meta-artist" placeholder="留空保持原值" autocomplete="off" spellcheck="false"></div>
+          <div><div class="exp-sublabel">专辑</div><input class="input" type="text" data-role="meta-album" placeholder="留空保持原值" autocomplete="off" spellcheck="false"></div>
+          <div><div class="exp-sublabel">年份</div><input class="input" type="text" data-role="meta-year" placeholder="如 2025" autocomplete="off" spellcheck="false"></div>
+          <div><div class="exp-sublabel">流派</div><input class="input" type="text" data-role="meta-genre" placeholder="如 Pop / 流行" autocomplete="off" spellcheck="false"></div>
+        </div>
+        <div class="exp-hint">选择一首歌修改它在导出文件里的标签，留空沿用原标签；点“应用到全部”把当前填写值套用到全部曲目。仅转码导出生效，原样导出是字节级拷贝，不会改动标签。</div>
       </div>
 
       <div class="exp-preview" data-role="preview"></div>
@@ -3034,6 +3094,16 @@ async function openAudioExportWizard(opts = {}) {
         cfg.transcode.mp3Vbr = $('tc-vbr').checked;
         cfg.transcode.flacLevel = Number($('tc-flac-level').value);
         cfg.transcode.sampleRate = $('tc-sr').value;
+        cfg.transcode.channels = $('tc-channels').value;
+        const volN = Number($('tc-volume-num').value);
+        if (Number.isFinite(volN) && $('tc-volume-num').value !== '') {
+          cfg.transcode.volumePercent = Math.max(1, Math.min(400, Math.round(volN)));
+        }
+        cfg.transcode.normalize = $('tc-normalize').checked;
+        const ntN = Number($('tc-norm-target').value);
+        if (Number.isFinite(ntN) && $('tc-norm-target').value !== '') {
+          cfg.transcode.normalizeTarget = Math.max(50, Math.min(100, Math.round(ntN)));
+        }
         cfg.transcode.bitDepth = Number($('tc-depth').value);
         cfg.transcode.concurrency = Number($('tc-conc').value);
       };
@@ -3058,10 +3128,70 @@ async function openAudioExportWizard(opts = {}) {
         $('tc-format').value = cfg.transcode.format;
         $('tc-flac-level').value = String(cfg.transcode.flacLevel);
         $('tc-sr').value = cfg.transcode.sampleRate;
+        $('tc-channels').value = ['keep', '1', '2'].includes(cfg.transcode.channels) ? cfg.transcode.channels : 'keep';
+        $('tc-volume-num').value = String(cfg.transcode.volumePercent || 100);
+        $('tc-normalize').checked = !!cfg.transcode.normalize;
+        $('tc-norm-target').value = String(cfg.transcode.normalizeTarget || 90);
         $('tc-depth').value = String(cfg.transcode.bitDepth);
         $('tc-conc').value = String(cfg.transcode.concurrency);
         $('tc-vbr').checked = !!cfg.transcode.mp3Vbr;
         renderPresetOptions();
+      };
+
+      const syncVolumeUI = () => {
+        const vol = Math.max(1, Math.min(400, Number(cfg.transcode.volumePercent) || 100));
+        const slider = $('tc-volume');
+        if (slider) slider.value = String(Math.max(50, Math.min(200, vol)));
+        const num = $('tc-volume-num');
+        if (num && document.activeElement !== num) num.value = String(vol);
+        const nt = $('tc-norm-target');
+        if (nt) {
+          if (document.activeElement !== nt) nt.value = String(cfg.transcode.normalizeTarget || 90);
+          nt.disabled = !cfg.transcode.normalize;
+        }
+        $('tc-normalize').checked = !!cfg.transcode.normalize;
+      };
+
+      // Per-track metadata overrides (transcode only); kept in memory for this wizard session.
+      const meta = new Map();
+      const META_FIELDS = ['title', 'artist', 'album', 'year', 'genre'];
+      let metaCur = '';
+      const updateMetaStat = () => {
+        const n = meta.size;
+        $('meta-stat').textContent = n ? `已修改 ${n} 首的标签` : '';
+      };
+      const metaCommit = () => {
+        if (!metaCur) return;
+        const obj = {};
+        let any = false;
+        for (const k of META_FIELDS) {
+          const v = $(`meta-${k}`).value.trim();
+          obj[k] = v;
+          if (v) any = true;
+        }
+        if (any) meta.set(metaCur, obj);
+        else meta.delete(metaCur);
+        updateMetaStat();
+      };
+      const metaLoad = (id) => {
+        const cur = meta.get(String(id)) || {};
+        for (const k of META_FIELDS) {
+          const el = $(`meta-${k}`);
+          el.value = cur[k] || '';
+          el.placeholder = k === 'year' ? '如 2025' : k === 'genre' ? '如 Pop / 流行' : '留空保持原值';
+        }
+      };
+      const renderMetaTracks = () => {
+        const sel = $('meta-track');
+        sel.innerHTML = tracks
+          .map((t, i) => `<option value="${t.id}">${i + 1}. ${esc(t.title || '未命名')}${t.artist ? ` — ${esc(t.artist)}` : ''}</option>`)
+          .join('');
+        if (tracks.length) {
+          metaCur = String(tracks[0].id);
+          sel.value = metaCur;
+          metaLoad(metaCur);
+        }
+        updateMetaStat();
       };
 
       const refillBitrates = (fmt, preferred) => {
@@ -3077,6 +3207,7 @@ async function openAudioExportWizard(opts = {}) {
       const syncUI = () => {
         const isTc = cfg.mode === 'transcode';
         $('tc-panel').hidden = !isTc;
+        $('meta-panel').hidden = !isTc;
         $('verify-wrap').hidden = isTc;
         $('custom-tpl').hidden = cfg.template !== 'custom';
         $('ow-confirm-wrap').hidden = cfg.conflict !== 'overwrite';
@@ -3092,6 +3223,7 @@ async function openAudioExportWizard(opts = {}) {
           const cur = Number(cfg.transcode.bitrateKbps);
           $('tc-bitrate').value = String(brOpts.includes(cur) ? cur : brOpts[0]);
         }
+        syncVolumeUI();
         $('tc-hint').textContent =
           fmt === 'opus'
             ? 'Opus 不内嵌封面；建议同时勾选“封面 cover.jpg”。'
@@ -3121,6 +3253,12 @@ async function openAudioExportWizard(opts = {}) {
         cfg.customTemplate = p.customTemplate || '';
         if (p.sidecars) Object.assign(cfg.sidecars, p.sidecars);
         if (p.transcode) Object.assign(cfg.transcode, p.transcode);
+        if (!['keep', '1', '2'].includes(cfg.transcode.channels)) cfg.transcode.channels = 'keep';
+        const pv = Number(cfg.transcode.volumePercent);
+        cfg.transcode.volumePercent = Number.isFinite(pv) ? Math.max(1, Math.min(400, Math.round(pv))) : 100;
+        cfg.transcode.normalize = !!cfg.transcode.normalize;
+        const pnt = Number(cfg.transcode.normalizeTarget);
+        cfg.transcode.normalizeTarget = Number.isFinite(pnt) ? Math.max(50, Math.min(100, Math.round(pnt))) : 90;
         cfg.conflict = ['rename', 'skip', 'overwrite'].includes(p.conflict) ? p.conflict : 'rename';
         cfg.verify = !!p.verify;
         cfg.skipOversizeFat32 = !!p.skipOversizeFat32;
@@ -3212,6 +3350,20 @@ async function openAudioExportWizard(opts = {}) {
           template: cfg.template,
           customTemplate: cfg.template === 'custom' ? custom : null,
           transcode: { ...cfg.transcode },
+          metadataOverrides: (() => {
+            const list = [];
+            for (const [id, v] of meta) {
+              const o = { trackId: Number(id) };
+              let any = false;
+              for (const k of META_FIELDS) {
+                const val = (v && v[k] ? String(v[k]).trim() : '') || null;
+                o[k] = val;
+                if (val) any = true;
+              }
+              if (any) list.push(o);
+            }
+            return list;
+          })(),
           sidecars: { ...cfg.sidecars },
           conflict: cfg.conflict,
           verify: cfg.verify,
@@ -3319,6 +3471,44 @@ async function openAudioExportWizard(opts = {}) {
           syncUI();
           schedulePreview();
         }
+      });
+
+      $('tc-volume').addEventListener('input', () => {
+        $('tc-volume-num').value = $('tc-volume').value;
+        readForm();
+        saveExportLast(cfg).catch(() => {});
+      });
+      $('tc-volume-num').addEventListener('input', () => {
+        const v = Number($('tc-volume-num').value);
+        if ($('tc-volume-num').value !== '' && Number.isFinite(v)) {
+          $('tc-volume').value = String(Math.max(50, Math.min(200, v)));
+        }
+        readForm();
+        saveExportLast(cfg).catch(() => {});
+      });
+
+      $('meta-track').addEventListener('change', () => {
+        metaCommit();
+        metaCur = $('meta-track').value;
+        metaLoad(metaCur);
+      });
+      modal.querySelector('[data-role="meta-panel"]').addEventListener('input', (e) => {
+        if (e.target.matches('.input')) {
+          metaCommit();
+          schedulePreview();
+        }
+      });
+      $('meta-apply-all').addEventListener('click', () => {
+        metaCommit();
+        const cur = meta.get(metaCur);
+        if (!cur) {
+          toast('请先在上面填写要应用的标签字段', 'info');
+          return;
+        }
+        for (const t of tracks) meta.set(String(t.id), { ...cur });
+        updateMetaStat();
+        schedulePreview();
+        toast(`已把当前标签套用到 ${tracks.length} 首`, 'ok');
       });
 
       modal.querySelector('[data-panel="2"]').addEventListener('change', (e) => {
@@ -3641,6 +3831,7 @@ async function openAudioExportWizard(opts = {}) {
       refillBitrates(cfg.transcode.format, cfg.transcode.bitrateKbps);
       writeForm();
       syncUI();
+      renderMetaTracks();
       renderDevices();
       setDesc();
       showStep(1);

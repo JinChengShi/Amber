@@ -5,9 +5,9 @@ Windows executable (`include_bytes!` in `src-tauri/src/lib.rs`). Users do not ne
 FFmpeg: on first start Amber extracts the binary to
 `%APPDATA%\app.amber.player\bin\ffmpeg.exe` and uses it when no custom FFmpeg is configured.
 
-- **Size**: ~3.5 MB, statically linked (links only Windows system DLLs: kernel32, msvcrt,
+- **Size**: ~3.6 MB, statically linked (links only Windows system DLLs: kernel32, msvcrt,
   shell32, bcrypt).
-- **SHA-256**: `aabd98ee00d6e28129396d853c22369165273b288d24cb5c16c0059d6d822b65`
+- **SHA-256**: `910ff4ca2bda656c61636dbcf648d53db00d616acf1b526a26c701f8d62d8db0`
 - **Components**: FFmpeg 7.1 + libmp3lame (LAME 3.100) + libopus (Opus 1.5.2) + system zlib.
   No GPL components are enabled.
 - **Decoders / demuxers**: MP3, FLAC, WAV/W64, Ogg (Vorbis / Opus / FLAC), AAC & ALAC
@@ -15,6 +15,8 @@ FFmpeg: on first start Amber extracts the binary to
   common PCM formats, JPEG (attached covers).
 - **Encoders / muxers**: MP3 (`libmp3lame`, CBR & VBR), AAC (`aac`, `ipod`/M4A), FLAC
   (16/24-bit), Opus (`libopus`), WAV (`pcm_s16le` / `pcm_s24le`).
+- **Filters**: `aresample`, `anull`, `aformat`, `volume`, `loudnorm` (used by transcode export
+  for the volume multiplier and EBU R128 loudness normalization).
 - **License**: LGPL-2.1-or-later (see `COPYING.LGPLv2.1`); LAME is LGPL, Opus is BSD, zlib is
   zlib-licensed.
 - **Rebuild**: `scripts/build_bundled_ffmpeg.sh` downloads the three source tarballs and

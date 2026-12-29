@@ -62,9 +62,10 @@ node scripts/e2e.js
 
 导出 MP3 / AAC(M4A) / FLAC / Opus / WAV 时**不需要自己安装 ffmpeg**：
 
-- Windows 版 `amber.exe` 内嵌了一个仅音频的精简 FFmpeg 7.1（约 3.5 MB，静态链接、无 GPL 组件、只依赖系统 DLL），首次启动时释放到 `%APPDATA%\app.amber.player\bin\ffmpeg.exe`，之后直接复用（按内嵌内容的 SHA-256 标记更新）。
+- Windows 版 `amber.exe` 内嵌了一个仅音频的精简 FFmpeg 7.1（约 3.6 MB，静态链接、无 GPL 组件、只依赖系统 DLL），首次启动时释放到 `%APPDATA%\app.amber.player\bin\ffmpeg.exe`，之后直接复用（按内嵌内容的 SHA-256 标记更新）。
 - 探测顺序：设置里的自定义路径 → 环境变量 `AMBER_FFMPEG` → 程序目录旁的 `ffmpeg.exe` / `ffmpeg\bin` / `bin` → **内置版本** → `PATH`。在导出向导的“转码导出”面板里会显示“内置 ffmpeg 已就绪（无需安装）”，也可以点“自定义…”指定自己的 ffmpeg 覆盖内置版本。
-- 内置版支持读取 MP3 / FLAC / WAV / Ogg(Vorbis·Opus·FLAC) / M4A·MP4(AAC·ALAC) / AAC / AIFF / APE / WavPack / DSF / MKA / WMA；输出 MP3（CBR/VBR）、AAC、FLAC、Opus、WAV（含标签与内嵌封面）。
+- 内置版支持读取 MP3 / FLAC / WAV / Ogg(Vorbis·Opus·FLAC) / M4A·MP4(AAC·ALAC) / AAC / AIFF / APE / WavPack / DSF / MKA / WMA；输出 MP3（CBR/VBR）、AAC、FLAC、Opus、WAV（含标签与内嵌封面）；内置 `volume`、`loudnorm` 滤镜用于导出时的音量倍数与响度归一化。
+- 导出向导「转码设置」还支持：采样率（保持源 / 44.1k / 48k / 88.2k / 96k / 176.4k / 192k）、声道数（与源一致 / 单声道 / 立体声）、音量倍数（1–400%）、自动统一音量（EBU R128 响度归一化，目标音量 50–100，90 ≈ −14 LUFS，近似值）；另有按曲目编辑的「音乐文件信息」（标题 / 艺术家 / 专辑 / 年份 / 流派，留空沿用原标签，可「应用到全部」，仅转码导出生效）。
 - 来源与许可证：FFmpeg 7.1（LGPL-2.1-or-later）+ LAME 3.100（LGPL）+ Opus 1.5.2（BSD）+ zlib；文件与说明见 `src-tauri/vendor/ffmpeg/`，重新构建脚本见 `scripts/build_bundled_ffmpeg.sh`。
 - macOS / Linux 构建未内嵌二进制，仍按上述顺序查找系统或自定义的 ffmpeg。
 
