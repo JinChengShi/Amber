@@ -13,6 +13,12 @@ use amber_core::{covers, lyrics, Amber, EngineEvent, EventCallback};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+/// Audio-only FFmpeg 7.1 (see `vendor/ffmpeg/README.md`), embedded so transcoding export
+/// works out of the box on Windows without a separate installation.
+#[cfg(target_os = "windows")]
+const BUNDLED_FFMPEG: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ffmpeg/ffmpeg.exe"));
+
 pub struct ExportJobSlot {
     req: AudioExportRequest,
     plan: AudioExportPlan,
@@ -657,6 +663,7 @@ async fn export_ffmpeg_info(custom: Option<String>) -> FfmpegInfo {
         path: None,
         version: String::new(),
         encoders: Vec::new(),
+        bundled: false,
     })
 }
 
@@ -937,6 +944,10 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("无法定位应用数据目录：{e}"))?;
             std::fs::create_dir_all(&data_dir).ok();
+            #[cfg(target_os = "windows")]
+            if let Some(ffmpeg) = audio_export::ensure_bundled_ffmpeg(&data_dir, BUNDLED_FFMPEG) {
+                audio_export::set_bundled_ffmpeg_path(ffmpeg);
+            }
             let handle = app.handle().clone();
             let events: EventCallback = Arc::new(move |ev| match ev {
                 EngineEvent::TrackStarted(track) => {

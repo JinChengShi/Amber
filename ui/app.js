@@ -2356,7 +2356,7 @@ async function openAudioExportWizard(opts = {}) {
   const totalSize = tracks.reduce((s, t) => s + (t.fileSize || 0), 0);
   const modeCards = [
     ['original', '原样导出音频文件（默认）', '字节级拷贝，不解码不转码，保留原扩展名、标签与内嵌封面；可选 SHA-256 逐文件校验。'],
-    ['transcode', '转码导出', '转成 MP3 / AAC / FLAC / Opus / WAV，适合车机、便携播放器或节省空间（需要 ffmpeg）。'],
+    ['transcode', '转码导出', '转成 MP3 / AAC / FLAC / Opus / WAV，适合车机、便携播放器或节省空间（使用内置 ffmpeg，无需安装）。'],
   ]
     .map(
       ([v, t, d]) => `<label class="fmt-card">
@@ -2729,7 +2729,12 @@ async function openAudioExportWizard(opts = {}) {
           return;
         }
         if (info.found) {
-          row.innerHTML = `<span class="exp-ffmpeg-ok">${icon('check', 14)} ffmpeg 已就绪</span><span class="exp-ffmpeg-path" title="${esc(info.path || '')}">${esc(info.path || '')}</span><button class="btn ghost sm" type="button" data-role="pick-ffmpeg">更改…</button>`;
+          const label = info.bundled ? '内置 ffmpeg 已就绪（无需安装）' : 'ffmpeg 已就绪';
+          const detail = info.bundled
+            ? (String(info.version || '').replace(/^ffmpeg version\s+/i, '').split(' Copyright')[0] || 'audio build')
+            : (info.path || '');
+          const pickLabel = info.bundled ? '自定义…' : '更改…';
+          row.innerHTML = `<span class="exp-ffmpeg-ok">${icon('check', 14)} ${label}</span><span class="exp-ffmpeg-path" title="${esc(info.path || '')}">${esc(detail)}</span><button class="btn ghost sm" type="button" data-role="pick-ffmpeg" title="指定自己的 ffmpeg 替代内置版本">${pickLabel}</button>`;
         } else {
           row.innerHTML = `<span class="exp-bad">${icon('info', 14)} 未检测到 ffmpeg，暂时无法转码。</span><button class="btn soft sm" type="button" data-role="pick-ffmpeg">选择 ffmpeg…</button>`;
         }

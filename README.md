@@ -58,11 +58,21 @@ node scripts/e2e.js
 - `scripts/cdp.js` 是调试小工具：`node scripts/cdp.js eval "<js>"`、`node scripts/cdp.js shot out.png`、`node scripts/cdp.js targets`。
 - 在线歌词链路可单独探测（不依赖界面与代理环境）：`scripts\cargo.bat run -p amber-core --example lyrics_probe -- "标题" "艺人" "专辑" 时长毫秒`。
 
+## 内置 ffmpeg（音频导出转码）
+
+导出 MP3 / AAC(M4A) / FLAC / Opus / WAV 时**不需要自己安装 ffmpeg**：
+
+- Windows 版 `amber.exe` 内嵌了一个仅音频的精简 FFmpeg 7.1（约 3.5 MB，静态链接、无 GPL 组件、只依赖系统 DLL），首次启动时释放到 `%APPDATA%\app.amber.player\bin\ffmpeg.exe`，之后直接复用（按内嵌内容的 SHA-256 标记更新）。
+- 探测顺序：设置里的自定义路径 → 环境变量 `AMBER_FFMPEG` → 程序目录旁的 `ffmpeg.exe` / `ffmpeg\bin` / `bin` → **内置版本** → `PATH`。在导出向导的“转码导出”面板里会显示“内置 ffmpeg 已就绪（无需安装）”，也可以点“自定义…”指定自己的 ffmpeg 覆盖内置版本。
+- 内置版支持读取 MP3 / FLAC / WAV / Ogg(Vorbis·Opus·FLAC) / M4A·MP4(AAC·ALAC) / AAC / AIFF / APE / WavPack / DSF / MKA / WMA；输出 MP3（CBR/VBR）、AAC、FLAC、Opus、WAV（含标签与内嵌封面）。
+- 来源与许可证：FFmpeg 7.1（LGPL-2.1-or-later）+ LAME 3.100（LGPL）+ Opus 1.5.2（BSD）+ zlib；文件与说明见 `src-tauri/vendor/ffmpeg/`，重新构建脚本见 `scripts/build_bundled_ffmpeg.sh`。
+- macOS / Linux 构建未内嵌二进制，仍按上述顺序查找系统或自定义的 ffmpeg。
+
 ## 数据位置
 
-- Windows: `%APPDATA%\app.amber.player\`（`amber.db` 曲库索引 + `covers\` 封面缓存）
+- Windows: `%APPDATA%\app.amber.player\`（`amber.db` 曲库索引 + `covers\` 封面缓存 + `bin\ffmpeg.exe` 内置转码引擎）
 - macOS: `~/Library/Application Support/app.amber.player/`
-- 删除这两个目录即可完全重置；不会动你的音频文件。
+- 删除这两个目录即可完全重置（内置 ffmpeg 会在下次启动时自动重新释放）；不会动你的音频文件。
 
 ## 设计约束
 - 源文件只读；永不删除用户音频；写回必须事务化。

@@ -224,6 +224,8 @@ pub struct FfmpegInfo {
     pub path: Option<String>,
     pub version: String,
     pub encoders: Vec<String>,
+    /// True when the probed binary is the bundled copy extracted by the application.
+    pub bundled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -661,6 +663,60 @@ fn which_ffmpeg() -> Option<String> {
         .map(|s| s.to_string())
 }
 
+static BUNDLED_FFMPEG_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Registers the path where the shell extracted its embedded ffmpeg. Call once at startup,
+/// before the first probe. The bundled copy is tried after user-configured locations and
+/// before `PATH`.
+pub fn set_bundled_ffmpeg_path(path: PathBuf) {
+    let _ = BUNDLED_FFMPEG_PATH.set(path);
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// Extracts an embedded ffmpeg payload to `<data_dir>/bin/ffmpeg[.exe]` and returns its path.
+///
+/// The write is skipped when `ffmpeg.stamp` already matches the payload digest. Files are
+/// written under a temporary name and moved into place, so an interrupted extraction never
+/// leaves a truncated binary behind. Returns `None` when the payload is empty or cannot be
+/// materialised (the caller then falls back to external candidates).
+pub fn ensure_bundled_ffmpeg(data_dir: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let dir = data_dir.join("bin");
+    fs::create_dir_all(&dir).ok()?;
+    let exe_name = if cfg!(target_os = "windows") { "ffmpeg.exe" } else { "ffmpeg" };
+    let target = dir.join(exe_name);
+    let stamp = dir.join("ffmpeg.stamp");
+    let digest = sha256_bytes(bytes);
+    if target.is_file() && fs::read_to_string(&stamp).map(|s| s.trim() == digest).unwrap_or(false) {
+        return Some(target);
+    }
+    let tmp = dir.join(format!("ffmpeg.{}.tmp", std::process::id()));
+    if fs::write(&tmp, bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return if target.is_file() { Some(target) } else { None };
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+    }
+    if fs::rename(&tmp, &target).is_err() {
+        let _ = fs::remove_file(&tmp);
+        // A running copy can lock the destination on Windows; the previous extraction is
+        // still a valid ffmpeg, so keep using it instead of failing.
+        return if target.is_file() { Some(target) } else { None };
+    }
+    let _ = fs::write(&stamp, &digest);
+    Some(target)
+}
+
 fn ffmpeg_candidates(custom: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     let mut push = |s: String| {
@@ -686,6 +742,11 @@ fn ffmpeg_candidates(custom: &str) -> Vec<String> {
                     push(p.to_string_lossy().to_string());
                 }
             }
+        }
+    }
+    if let Some(p) = BUNDLED_FFMPEG_PATH.get() {
+        if p.is_file() {
+            push(p.to_string_lossy().to_string());
         }
     }
     push("ffmpeg".to_string());
@@ -728,9 +789,14 @@ fn ffmpeg_probe_uncached(custom: &str) -> FfmpegInfo {
             .output()
             .map(|o| parse_encoders(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default();
-        return FfmpegInfo { found: true, path: Some(path), version, encoders };
+        let bundled = BUNDLED_FFMPEG_PATH
+            .get()
+            .and_then(|p| p.to_str())
+            .map(|s| s == cand)
+            .unwrap_or(false);
+        return FfmpegInfo { found: true, path: Some(path), version, encoders, bundled };
     }
-    FfmpegInfo { found: false, path: None, version: String::new(), encoders: Vec::new() }
+    FfmpegInfo { found: false, path: None, version: String::new(), encoders: Vec::new(), bundled: false }
 }
 
 pub fn ffmpeg_probe(custom: Option<&str>) -> FfmpegInfo {
@@ -2965,5 +3031,39 @@ mod tests {
         assert!(data.starts_with(b"ID3") || (data[0] == 0xFF && (data[1] & 0xE0) == 0xE0));
         let sidecars = finalize_sidecars(&db.covers_dir, &plan, &req, &outcomes, &HashMap::new());
         assert!(sidecars.playlist_path.is_some());
+    }
+
+    #[test]
+    fn bundled_ffmpeg_extracts_once_and_refreshes_on_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "amber-bundled-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let first = b"fake ffmpeg payload v1";
+        let p1 = ensure_bundled_ffmpeg(&dir, first).expect("extract");
+        assert!(p1.is_file());
+        assert_eq!(fs::read(&p1).unwrap(), first);
+        let modified = fs::metadata(&p1).unwrap().modified().unwrap();
+
+        // Same payload: stamp matches, nothing is rewritten.
+        let p2 = ensure_bundled_ffmpeg(&dir, first).expect("reuse");
+        assert_eq!(p1, p2);
+        assert_eq!(fs::metadata(&p2).unwrap().modified().unwrap(), modified);
+
+        // New payload: replaced, stamp updated, no temporary files left behind.
+        let second = b"fake ffmpeg payload v2 longer";
+        let p3 = ensure_bundled_ffmpeg(&dir, second).expect("update");
+        assert_eq!(fs::read(&p3).unwrap(), second);
+        let leftovers: Vec<_> = fs::read_dir(dir.join("bin"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        assert_eq!(fs::read_to_string(dir.join("bin/ffmpeg.stamp")).unwrap(), sha256_bytes(second));
+
+        assert!(ensure_bundled_ffmpeg(&dir, b"").is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
