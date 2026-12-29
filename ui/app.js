@@ -3,6 +3,7 @@
 import { api } from './api.js';
 import {
   icon,
+  fxIcon,
   GEM_SVG,
   esc,
   fmtTime,
@@ -60,6 +61,7 @@ const S = {
     repeat: 'off',
     shuffle: false,
     output: null,
+    effect: 'off',
     error: null,
   },
   queue: { items: [], index: 0, order: [], shuffle: false },
@@ -152,6 +154,9 @@ function currentPlayMode(p) {
 let pollingBusy = false;
 let queueOpen = false;
 let queueRefreshBusy = false;
+let fxOpen = false;
+let fxCatalog = null;
+let fxCatalogLoading = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -183,6 +188,8 @@ async function init() {
   const [info, snap] = await Promise.all([api.info().catch(() => ({})), api.playerState().catch(() => null)]);
   S.info = info || {};
   if (snap) S.player = snap;
+  // The effect picker needs the catalog for labels on the very first paint (e.g. a persisted effect).
+  await ensureFxCatalog().catch(() => {});
   S.lastVolume = S.player.volume > 0 ? S.player.volume : 0.8;
   applySettingsToBody();
 
@@ -325,6 +332,7 @@ function nav(view, params = {}) {
   history.pushState(state, '', `#/${view}`);
   S.route = state;
   closeQueuePanel();
+  closeFxPanel();
   return render();
 }
 
@@ -332,6 +340,7 @@ function onPopState(e) {
   const st = e.state;
   S.route = st && st.view ? st : parseHash();
   closeQueuePanel();
+  closeFxPanel();
   render();
 }
 
@@ -1581,6 +1590,8 @@ function viewListen() {
   const playing = p.status === 'playing';
   const spec = fmtSpec(t);
   const outTxt = shortOutput(p.output);
+  const fx = fxActiveInfo();
+  const fxOn = fxActive() !== 'off';
   return `<div class="listen">
     <div class="listen-left">
       <div class="np-cover-wrap">${coverHTML(t.coverKey, t.album || t.title, 'np-cover')}</div>
@@ -1590,11 +1601,13 @@ function viewListen() {
       <div class="chips" style="justify-content:center">
         ${spec ? `<span class="chip">${esc(spec)}</span>` : ''}
         ${p.output ? `<span class="chip">${esc(outTxt)}</span>` : ''}
+        ${fxOn ? `<span class="chip amber">音效 · ${esc(fx.name)}</span>` : ''}
         ${liked ? '<span class="chip amber">已喜欢</span>' : ''}
       </div>
       <div class="np-actions">
         <button class="icon-btn ${liked ? 'liked' : ''}" data-action="like-current" title="${liked ? '取消喜欢' : '喜欢'}">${icon(liked ? 'heartFilled' : 'heart', 19)}</button>
         <button class="icon-btn" data-action="add-pl-current" title="添加到歌单">${icon('plus', 19)}</button>
+        <button class="icon-btn fx-btn ${fxOn ? 'on' : ''}" data-action="open-effects" title="音效：${esc(fx.name)}" aria-haspopup="dialog">${icon('wave', 19)}${fxOn ? '<span class="fx-dot"></span>' : ''}</button>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
       </div>
       <div class="np-play-row">
@@ -1937,6 +1950,7 @@ function renderPlaybar() {
       <div class="pb-right">
         <span class="pb-badge" data-action="open-pro">${esc(shortOutput(p.output))}</span>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
+        <button class="icon-btn fx-btn ${fxActive() !== 'off' ? 'on' : ''}" data-action="open-effects" title="${fxActive() !== 'off' ? `音效：${esc(fxActiveInfo().name)}` : '音效'}" aria-haspopup="dialog">${icon('wave', 19)}${fxActive() !== 'off' ? '<span class="fx-dot"></span>' : ''}</button>
       </div>`;
     return;
   }
@@ -1977,10 +1991,11 @@ function renderPlaybar() {
         <span class="time dur">${fmtTime(p.durationMs)}</span>
       </div>
     </div>
-    <div class="pb-right">
-      <span class="pb-badge" data-action="open-pro" title="${esc(p.output ? `${p.output.device} · ${p.output.backend}` : '没有输出设备')}">${esc(shortOutput(p.output))}</span>
-      <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
-      <button class="icon-btn" data-action="toggle-mute" title="静音">${icon((p.volume ?? 0.8) === 0 ? 'mute' : 'volume', 19)}</button>
+      <div class="pb-right">
+        <span class="pb-badge" data-action="open-pro" title="${esc(p.output ? `${p.output.device} · ${p.output.backend}` : '没有输出设备')}">${esc(shortOutput(p.output))}</span>
+        <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
+        <button class="icon-btn fx-btn ${fxActive() !== 'off' ? 'on' : ''}" data-action="open-effects" title="${fxActive() !== 'off' ? `音效：${esc(fxActiveInfo().name)}` : '音效'}" aria-haspopup="dialog">${icon('wave', 19)}${fxActive() !== 'off' ? '<span class="fx-dot"></span>' : ''}</button>
+        <button class="icon-btn" data-action="toggle-mute" title="静音">${icon((p.volume ?? 0.8) === 0 ? 'mute' : 'volume', 19)}</button>
       <input class="vol-slider" type="range" min="0" max="1" step="0.01" value="${p.volume ?? 0.8}" style="--vol:${(p.volume ?? 0.8) * 100}%" aria-label="音量" />
     </div>`;
   hydrateCovers(pb);
@@ -2041,11 +2056,13 @@ async function refreshPlayer() {
 async function applySnapshot(snap) {
   const prev = S.player || {};
   const trackChanged = (prev.current?.id ?? null) !== (snap.current?.id ?? null);
+  const fxChanged = (prev.effect || 'off') !== (snap.effect || 'off');
   const structural =
     trackChanged ||
     prev.status !== snap.status ||
     prev.repeat !== snap.repeat ||
     prev.shuffle !== snap.shuffle ||
+    fxChanged ||
     prev.error !== snap.error ||
     prev.queueLen !== snap.queueLen ||
     prev.index !== snap.index ||
@@ -2086,6 +2103,10 @@ async function applySnapshot(snap) {
     }
     if (S.route.view === 'listen') syncLyrics();
     if (S.compact.on) updateCompactTick();
+  }
+  if (fxChanged) {
+    if (S.route.view === 'listen' && !trackChanged) render();
+    if (fxOpen) renderFxPanel();
   }
 }
 
@@ -2159,6 +2180,109 @@ function syncLikeButtons(id) {
     b.innerHTML = icon(liked ? 'heartFilled' : 'heart', 14);
     b.title = liked ? '取消喜欢' : '喜欢';
   });
+}
+
+// ---------------------------------------------------------------------------- sound effects
+
+function fxActive() {
+  return S.player?.effect || 'off';
+}
+
+function fxActiveInfo() {
+  const id = fxActive();
+  if (id === 'off') return { id: 'off', name: '原声', desc: '关闭全部处理，保持原始音质', tag: '' };
+  return (fxCatalog || []).find((e) => e.id === id) || { id, name: id, desc: '', tag: '' };
+}
+
+function ensureFxCatalog() {
+  if (fxCatalog) return Promise.resolve(fxCatalog);
+  if (!fxCatalogLoading) {
+    fxCatalogLoading = api
+      .soundEffects()
+      .then((list) => {
+        fxCatalog = Array.isArray(list) ? list : [];
+        return fxCatalog;
+      })
+      .finally(() => {
+        fxCatalogLoading = null;
+      });
+  }
+  return fxCatalogLoading;
+}
+
+function fxCardHTML(e, active) {
+  const on = e.id === active;
+  return `<button class="fx-card ${on ? 'on' : ''}" data-action="set-effect" data-effect="${esc(e.id)}" aria-pressed="${on}" title="${esc(e.desc)}">
+      ${e.tag ? `<span class="fx-tag">${esc(e.tag)}</span>` : ''}
+      <span class="fx-card-ic">${fxIcon(e.id, 46)}</span>
+      <span class="fx-card-name">${esc(e.name)}</span>
+      ${on ? `<span class="fx-check">${icon('check', 13)}</span>` : ''}
+    </button>`;
+}
+
+function fxPanelInner() {
+  const active = fxActive();
+  const info = fxActiveInfo();
+  const list = fxCatalog || [];
+  return `<div class="fx-head">
+      <div class="fx-heading">
+        <div class="fx-emblem">${fxIcon('3d_plus', 22)}</div>
+        <div>
+          <h2>音效</h2>
+          <div class="fx-sub">实时改变正在播放的听感，导出文件不受影响</div>
+        </div>
+      </div>
+      <button class="icon-btn fx-close" data-action="close-fx" title="关闭 (Esc)">${icon('x', 18)}</button>
+    </div>
+    <div class="fx-now">
+      <div class="fx-now-info">
+        <span class="fx-now-tag">当前</span>
+        <span class="fx-now-name">${esc(info.name)}</span>
+        <span class="fx-now-desc">${esc(info.desc)}</span>
+      </div>
+      <button class="fx-origin ${active === 'off' ? 'on' : ''}" data-action="set-effect" data-effect="off" title="关闭音效，回到原声">
+        ${fxIcon('fx_off', 16)}<span>原声</span>${active === 'off' ? `<span class="fx-origin-check">${icon('check', 11)}</span>` : ''}
+      </button>
+    </div>
+    <div class="fx-grid">${list.map((e) => fxCardHTML(e, active)).join('')}</div>
+    <div class="fx-foot">点击卡片立即生效 · 会记住上次选择，重启后继续使用</div>`;
+}
+
+function renderFxPanel() {
+  const layer = $('layer');
+  if (!layer) return;
+  if (!fxOpen) {
+    layer.querySelectorAll('.fx-wrap').forEach((el) => el.remove());
+    return;
+  }
+  const existing = layer.querySelector('.fx-wrap .fx-panel');
+  if (existing) {
+    existing.innerHTML = fxPanelInner();
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'fx-wrap';
+  wrap.innerHTML = `<div class="fx-scrim" data-action="close-fx"></div>
+    <div class="fx-panel" role="dialog" aria-modal="true" aria-label="音效">${fxPanelInner()}</div>`;
+  layer.appendChild(wrap);
+}
+
+async function openFxPanel() {
+  fxOpen = true;
+  try {
+    await ensureFxCatalog();
+  } catch (e) {
+    fxOpen = false;
+    renderFxPanel();
+    toast(`无法读取音效列表：${e?.message || e}`, 'err');
+    return;
+  }
+  renderFxPanel();
+}
+
+function closeFxPanel() {
+  fxOpen = false;
+  document.querySelectorAll('.fx-wrap').forEach((el) => el.remove());
 }
 
 // ---------------------------------------------------------------------------- queue panel
@@ -5135,6 +5259,10 @@ function bindGlobalEvents() {
         else exitCompact();
         return;
       }
+      if (fxOpen) {
+        closeFxPanel();
+        return;
+      }
       if (ctxMenuEl) {
         closeCtxMenu();
         return;
@@ -5578,6 +5706,23 @@ async function handleAction(action, el, e) {
       case 'close-queue':
         closeQueuePanel();
         break;
+      case 'open-effects':
+        if (fxOpen) closeFxPanel();
+        else await openFxPanel();
+        break;
+      case 'close-fx':
+        closeFxPanel();
+        break;
+      case 'set-effect': {
+        const id = d.effect || 'off';
+        if (fxActive() === id) break;
+        const applied = await api.setEffect(id);
+        S.player = { ...S.player, effect: applied || id };
+        renderPlaybar();
+        if (S.route.view === 'listen') render();
+        if (fxOpen) renderFxPanel();
+        break;
+      }
       case 'close-scan-hud':
         S.scan = null;
         renderScanHud();
@@ -5766,6 +5911,7 @@ function compactNextMode(mode) {
 async function enterCompact() {
   if (S.compact.on) return;
   closeQueuePanel();
+  closeFxPanel();
   if (hasOpenModal()) closeTopModal();
   closeCtxMenu();
   S.modeMenuOpen = false;

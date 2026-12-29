@@ -8,6 +8,7 @@ pub mod audio_export;
 pub mod covers;
 pub mod credits;
 pub mod db;
+pub mod effects;
 pub mod lyrics;
 pub mod models;
 pub mod player;
@@ -41,7 +42,13 @@ impl Amber {
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(0.8)
             .clamp(0.0, 1.0);
-        let engine = AudioEngine::new(volume, events);
+        let effect = db
+            .get_setting("sound_effect")
+            .ok()
+            .flatten()
+            .and_then(|v| effects::SoundEffect::from_id(&v))
+            .unwrap_or(effects::SoundEffect::Off);
+        let engine = AudioEngine::new(volume, effect, events);
         Ok(Self {
             db: Mutex::new(db),
             engine,

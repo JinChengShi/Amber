@@ -2,7 +2,7 @@
 //! UI (and WebView) can never block decoding or output. The UI polls `snapshot()` / `queue()`.
 
 use std::fs::File;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -12,6 +12,7 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::source::EmptyCallback;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 
+use crate::effects::{EffectSource, SoundEffect};
 use crate::models::{OutputSpec, PlayableTrack, PlayerSnapshot, QueueSnapshot, RepeatMode};
 
 #[derive(Debug)]
@@ -24,6 +25,7 @@ pub enum PlayerCommand {
     Prev,
     Seek(i64),
     SetVolume(f32),
+    SetEffect(SoundEffect),
     CycleRepeat,
     ToggleShuffle,
     SetMode { repeat: RepeatMode, shuffle: bool },
@@ -56,13 +58,14 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(initial_volume: f32, events: EventCallback) -> Self {
+    pub fn new(initial_volume: f32, initial_effect: SoundEffect, events: EventCallback) -> Self {
         let (tx, rx) = mpsc::channel::<EngineMsg>();
         let volume = initial_volume.clamp(0.0, 1.0);
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
             status: "stopped".into(),
             volume,
             repeat: RepeatMode::Off,
+            effect: initial_effect.as_str().to_string(),
             ..Default::default()
         }));
         let queue = Arc::new(Mutex::new(QueueSnapshot::default()));
@@ -72,7 +75,7 @@ impl AudioEngine {
         let _ = thread::Builder::new()
             .name("amber-audio".into())
             .spawn(move || {
-                audio_loop(rx, tx_for_thread, snap_for_thread, queue_for_thread, volume, events);
+                audio_loop(rx, tx_for_thread, snap_for_thread, queue_for_thread, volume, initial_effect, events);
             });
         Self {
             tx,
@@ -122,6 +125,9 @@ impl AudioEngine {
     }
     pub fn set_volume(&self, volume: f32) {
         self.send(PlayerCommand::SetVolume(volume.clamp(0.0, 1.0)));
+    }
+    pub fn set_effect(&self, effect: SoundEffect) {
+        self.send(PlayerCommand::SetEffect(effect));
     }
     pub fn cycle_repeat(&self) {
         self.send(PlayerCommand::CycleRepeat);
@@ -178,6 +184,9 @@ struct Inner {
     volume: f32,
     repeat: RepeatMode,
     shuffle: bool,
+    effect: SoundEffect,
+    /// Shared with every effect-wrapped source so switching presets is lock-free and instant.
+    fx: Arc<AtomicU8>,
     rng: u64,
     error: Option<String>,
     engine_tx: Sender<EngineMsg>,
@@ -191,6 +200,7 @@ fn audio_loop(
     snapshot: Arc<Mutex<PlayerSnapshot>>,
     queue_snap: Arc<Mutex<QueueSnapshot>>,
     initial_volume: f32,
+    initial_effect: SoundEffect,
     events: EventCallback,
 ) {
     // Open the default output device once. If it fails, keep the control loop alive so the UI
@@ -266,6 +276,8 @@ fn audio_loop(
         volume: initial_volume,
         repeat: RepeatMode::Off,
         shuffle: false,
+        effect: initial_effect,
+        fx: Arc::new(AtomicU8::new(initial_effect as u8)),
         rng: seed,
         error: None,
         engine_tx: tx.clone(),
@@ -339,6 +351,7 @@ impl Inner {
             s.repeat = self.repeat;
             s.shuffle = self.shuffle;
             s.output = Some(self.output.clone());
+            s.effect = self.effect.as_str().to_string();
             s.error = self.error.clone();
             if self.status == Status::Stopped || self.status == Status::Error {
                 s.position_ms = 0;
@@ -377,7 +390,9 @@ impl Inner {
         };
 
         self.player.clear();
-        self.player.append(decoder);
+        // Wrap the decoder with the live effect chain. It always renders stereo f32 and reads the
+        // active preset from `fx` on every frame, so later effect changes apply without a restart.
+        self.player.append(EffectSource::new(decoder, self.fx.clone()));
         let done_tx = self.engine_tx.clone();
         self.player.append(EmptyCallback::new(Box::new(move || {
             let _ = done_tx.send(EngineMsg::Finished(gen));
@@ -579,6 +594,12 @@ impl Inner {
                 if let Ok(mut s) = snapshot.lock() {
                     s.volume = self.volume;
                 }
+            }
+            PlayerCommand::SetEffect(effect) => {
+                self.effect = effect;
+                self.fx.store(effect as u8, Ordering::Relaxed);
+                self.publish(snapshot, queue_snap);
+                events(EngineEvent::StateChanged);
             }
             PlayerCommand::CycleRepeat => {
                 self.repeat = match self.repeat {

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use amber_core::audio_export::{self, AudioExportPlan, AudioExportReport, AudioExportRequest, ExportPreset, ExportProgress, FfmpegInfo, ItemOutcome};
+use amber_core::effects::{self, EffectInfo, SoundEffect};
 use amber_core::models::*;
 use amber_core::scanner::{self};
 use amber_core::tag_edit::{self, TagReadResult, TagWriteItem, TagWriteResult};
@@ -1212,6 +1213,21 @@ async fn player_set_volume(state: State<'_, AppState>, volume: f32) -> CmdResult
     let _ = db.set_setting("volume", &format!("{v:.3}"));
     Ok(())
 }
+/// Selects a real-time playback sound effect and remembers it across restarts.
+/// Returns the canonical effect id that was applied.
+#[tauri::command]
+fn player_set_effect(state: State<'_, AppState>, effect: String) -> CmdResult<String> {
+    let fx = SoundEffect::from_id(&effect).ok_or_else(|| format!("未知音效：{effect}"))?;
+    state.amber.engine.set_effect(fx);
+    let db = state.amber.db.lock().unwrap();
+    let _ = db.set_setting("sound_effect", fx.as_str());
+    Ok(fx.as_str().to_string())
+}
+/// All selectable effects (excluding "off") in display order, for the effect picker UI.
+#[tauri::command]
+fn get_sound_effects() -> Vec<EffectInfo> {
+    effects::catalog()
+}
 #[tauri::command]
 fn player_cycle_repeat(state: State<'_, AppState>) {
     state.amber.engine.cycle_repeat();
@@ -1528,6 +1544,8 @@ pub fn run() {
             player_prev,
             player_seek,
             player_set_volume,
+            player_set_effect,
+            get_sound_effects,
             player_cycle_repeat,
             player_toggle_shuffle,
             player_set_mode,

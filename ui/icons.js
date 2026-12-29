@@ -59,6 +59,48 @@ export function icon(name, size = 20, cls = '') {
   return `<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }
 
+// Gold effect icons (44px grid) for the sound-effect picker, echoing the reference layout.
+// Most paths paint with the shared `#fxGold` gradient defined in index.html; fx_off adapts to text color.
+const FX_P = {
+  fx_off:
+    '<circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.6 10.2v3.6M11.6 8.2v7.6M14.6 10.6v2.8M17 11.4v1.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".8"/>',
+  '3d_plus':
+    '<path d="M12 2.8c5 0 8.9 3.7 8.9 8.4 0 4.4-3.3 7.9-7.7 7.9-3.4 0-6.1-2.3-6.1-5.5 0-2.5 1.9-4.4 4.3-4.4 1.8 0 3.2 1.2 3.2 2.9 0 1.3-1 2.3-2.3 2.3-1 0-1.8-.7-1.8-1.7" fill="none" stroke="url(#fxGold)" stroke-width="2.1" stroke-linecap="round"/>',
+  viper:
+    '<path d="M12 2.6 18.8 9.2 12 21.4 5.2 9.2z" fill="url(#fxGold)"/><path d="M5.2 9.2h13.6M12 2.6 9.2 9.2l2.8 12.2 2.8-12.2z" fill="none" stroke="#23160f" stroke-opacity=".5" stroke-width=".9"/><path d="M3.8 3.2l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z" fill="url(#fxGold)"/><circle cx="20.5" cy="4.6" r="1.05" fill="url(#fxGold)"/><circle cx="20.2" cy="9.2" r=".65" fill="url(#fxGold)"/>',
+  '3d':
+    '<circle cx="12" cy="8.2" r="3.2" fill="url(#fxGold)"/><path d="M6.2 20.2c.8-3.8 3.1-5.8 5.8-5.8s5 2 5.8 5.8z" fill="url(#fxGold)"/><path d="M4.2 12V9.4a7.8 7.8 0 0 1 15.6 0V12" fill="none" stroke="url(#fxGold)" stroke-width="2.2" stroke-linecap="round"/><rect x="2.4" y="10.4" width="3.4" height="5.4" rx="1.7" fill="url(#fxGold)"/><rect x="18.2" y="10.4" width="3.4" height="5.4" rx="1.7" fill="url(#fxGold)"/><path d="M20 15.8c0 1.7-1.4 2.8-3.2 3.1" fill="none" stroke="url(#fxGold)" stroke-width="1.6" stroke-linecap="round"/>',
+  surround:
+    '<path d="M12 3a9 9 0 1 0 9 9" fill="none" stroke="url(#fxGold)" stroke-width="2.5" stroke-linecap="round"/><path d="M12 6.6a5.4 5.4 0 1 1-5.4 5.4" fill="none" stroke="url(#fxGold)" stroke-width="2" stroke-linecap="round" opacity=".9"/><circle cx="12" cy="12" r="1.9" fill="url(#fxGold)"/>',
+  hifi_live:
+    '<path d="M6.4 11.2V8.6A2.6 2.6 0 0 1 9 6h6a2.6 2.6 0 0 1 2.6 2.6v2.6" fill="none" stroke="url(#fxGold)" stroke-width="2.2" stroke-linecap="round"/><path d="M4.4 11.6a1.9 1.9 0 0 1 3.8 0v3h7.6v-3a1.9 1.9 0 0 1 3.8 0v4.6a2.6 2.6 0 0 1-2.6 2.6H7a2.6 2.6 0 0 1-2.6-2.6z" fill="url(#fxGold)"/><path d="M7.4 19.8v1.4M16.6 19.8v1.4" stroke="url(#fxGold)" stroke-width="2" stroke-linecap="round"/><path d="M1.8 8.2c1-.9 2.2-.9 3.2 0M19 8.2c1-.9 2.2-.9 3.2 0" fill="none" stroke="url(#fxGold)" stroke-width="1.5" stroke-linecap="round"/>',
+  concert:
+    '<rect x="4.2" y="3.6" width="15.6" height="11" rx="2.2" fill="url(#fxGold)"/><circle cx="8.6" cy="9" r="2.1" fill="#23160f"/><circle cx="8.6" cy="9" r=".8" fill="url(#fxGold)"/><circle cx="15.4" cy="9" r="2.1" fill="#23160f"/><circle cx="15.4" cy="9" r=".8" fill="url(#fxGold)"/><path d="M6.6 14.6h10.8l1.8 3.6H4.8z" fill="url(#fxGold)"/><path d="M2.6 20.8h18.8" stroke="url(#fxGold)" stroke-width="2.1" stroke-linecap="round"/>',
+  classical:
+    '<circle cx="12" cy="12" r="9.2" fill="none" stroke="url(#fxGold)" stroke-width="1.3" opacity=".55"/><path d="M14.6 9.6 20.6 3.6" stroke="url(#fxGold)" stroke-width="2.6" stroke-linecap="round"/><path d="M18.6 2.2l3.2 3.2" stroke="url(#fxGold)" stroke-width="2.2" stroke-linecap="round"/><ellipse cx="10.8" cy="13.4" rx="5.2" ry="4.1" transform="rotate(-38 10.8 13.4)" fill="url(#fxGold)"/><circle cx="10.6" cy="13.6" r="1.5" fill="#23160f"/>',
+  vocal:
+    '<path d="M3.2 6.2a9.4 9.4 0 0 0 2.8 12.4" fill="none" stroke="url(#fxGold)" stroke-width="1.5" stroke-linecap="round" opacity=".65"/><path d="M20.8 6.2a9.4 9.4 0 0 1-2.8 12.4" fill="none" stroke="url(#fxGold)" stroke-width="1.5" stroke-linecap="round" opacity=".65"/><rect x="9" y="2.6" width="6" height="10.4" rx="3" fill="url(#fxGold)"/><path d="M6.2 10.6a5.8 5.8 0 0 0 11.6 0" fill="none" stroke="url(#fxGold)" stroke-width="2" stroke-linecap="round"/><path d="M12 16.6v3.2" stroke="url(#fxGold)" stroke-width="2"/><path d="M8.2 21.4h7.6" stroke="url(#fxGold)" stroke-width="2" stroke-linecap="round"/><path d="M9.6 6.2h4.8M9.6 8.6h4.8" stroke="#23160f" stroke-opacity=".45" stroke-width=".9"/>',
+  panorama:
+    '<path d="M4.2 13.6v-2.2a7.8 7.8 0 0 1 15.6 0v2.2" fill="none" stroke="url(#fxGold)" stroke-width="2.3" stroke-linecap="round"/><rect x="2.2" y="11.6" width="4.2" height="7.4" rx="2.1" fill="url(#fxGold)"/><rect x="17.6" y="11.6" width="4.2" height="7.4" rx="2.1" fill="url(#fxGold)"/><path d="M12 8.8a4.4 4.4 0 1 0 0 8.8" fill="none" stroke="url(#fxGold)" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="13.2" r="1.7" fill="url(#fxGold)"/>',
+  rotate:
+    '<circle cx="12" cy="12" r="2.2" fill="url(#fxGold)"/><ellipse cx="12" cy="12" rx="9.6" ry="3.9" fill="none" stroke="url(#fxGold)" stroke-width="1.7" transform="rotate(-28 12 12)"/><ellipse cx="12" cy="12" rx="9.6" ry="3.9" fill="none" stroke="url(#fxGold)" stroke-width="1.7" transform="rotate(32 12 12)"/><ellipse cx="12" cy="12" rx="9.6" ry="3.9" fill="none" stroke="url(#fxGold)" stroke-width="1.3" opacity=".7" transform="rotate(90 12 12)"/>',
+  surround3d:
+    '<circle cx="12" cy="12" r="7" fill="none" stroke="url(#fxGold)" stroke-width="2.2"/><ellipse cx="12" cy="12" rx="10.2" ry="3.7" fill="none" stroke="url(#fxGold)" stroke-width="1.7" transform="rotate(45 12 12)"/><ellipse cx="12" cy="12" rx="10.2" ry="3.7" fill="none" stroke="url(#fxGold)" stroke-width="1.7" transform="rotate(-45 12 12)"/><path d="M19.6 3.4l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z" fill="url(#fxGold)"/>',
+  spatial:
+    '<circle cx="12" cy="8.8" r="2.8" fill="url(#fxGold)"/><path d="M7 19.4c.9-3.3 2.7-5 5-5s4.1 1.7 5 5z" fill="url(#fxGold)"/><path d="M5.6 8.6a6.8 6.8 0 0 1 2.9-4.9M18.4 8.6a6.8 6.8 0 0 0-2.9-4.9" fill="none" stroke="url(#fxGold)" stroke-width="1.8" stroke-linecap="round"/><path d="M3.2 9.6a9.2 9.2 0 0 1 3.4-6.6M20.8 9.6a9.2 9.2 0 0 0-3.4-6.6" fill="none" stroke="url(#fxGold)" stroke-width="1.4" stroke-linecap="round" opacity=".7"/><path d="M3.4 19.6h17.2" stroke="url(#fxGold)" stroke-width="2" stroke-linecap="round"/><path d="M6.4 22.2h11.2" stroke="url(#fxGold)" stroke-width="1.4" stroke-linecap="round" opacity=".6"/>',
+  bass:
+    '<rect x="8.2" y="2.4" width="7.6" height="15.2" rx="2.3" fill="url(#fxGold)"/><circle cx="12" cy="12.8" r="2.6" fill="#23160f"/><circle cx="12" cy="12.8" r=".95" fill="url(#fxGold)"/><circle cx="12" cy="6" r="1.05" fill="#23160f"/><path d="M3 18.6c3 0 4.4-2.2 9-2.2s6 2.2 9 2.2" fill="none" stroke="url(#fxGold)" stroke-width="2" stroke-linecap="round"/><path d="M2.6 22.2c3.4 0 5-2 9.4-2s6 2 9.4 2" fill="none" stroke="url(#fxGold)" stroke-width="1.5" stroke-linecap="round" opacity=".65"/>',
+  vinyl:
+    '<circle cx="12" cy="12" r="9.2" fill="url(#fxGold)"/><circle cx="12" cy="12" r="7.4" fill="none" stroke="#23160f" stroke-opacity=".3" stroke-width=".8"/><circle cx="12" cy="12" r="5.6" fill="none" stroke="#23160f" stroke-opacity=".32" stroke-width="1"/><circle cx="12" cy="12" r="3.2" fill="#23160f"/><circle cx="12" cy="12" r="1.1" fill="url(#fxGold)"/><path d="M12 2.8a9.2 9.2 0 0 1 7.8 4.4" fill="none" stroke="#fff" stroke-opacity=".4" stroke-width=".9"/>',
+  virtual:
+    '<circle cx="12" cy="12" r="9" fill="none" stroke="url(#fxGold)" stroke-width="1.5" opacity=".6"/><path d="M6.2 14.8c3.2-.2 5.3-1.9 6.9-4.4.8-1.2 2.1-2.5 3.8-2.9-.2 1.5-.6 2.5-1.5 3.4 1.6.2 2.9 0 4.2-1.1-.3 1.7-1.3 2.9-2.9 3.6-2 .8-4.2 1-6.4.6l-2.8 3.1c-.6.7-1.8.3-1.5-.6z" fill="url(#fxGold)"/><circle cx="15.1" cy="9.9" r=".55" fill="#23160f"/>',
+};
+
+export function fxIcon(name, size = 46) {
+  const body = FX_P[name] || FX_P.fx_off;
+  return `<svg class="fx-ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">${body}</svg>`;
+}
+
 export const GEM_SVG = `<svg viewBox="0 0 48 48" class="gem-svg" aria-hidden="true">
   <defs>
     <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE3B8"/><stop offset="1" stop-color="#E8A33D"/></linearGradient>

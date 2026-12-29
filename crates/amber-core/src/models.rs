@@ -247,6 +247,9 @@ pub struct PlayerSnapshot {
     pub repeat: RepeatMode,
     pub shuffle: bool,
     pub output: Option<OutputSpec>,
+    /// Active playback sound effect id ("off" when bypassed).
+    #[serde(default)]
+    pub effect: String,
     pub error: Option<String>,
 }
 

@@ -1,8 +1,8 @@
 // Small UI helpers shared across views: formatting, placeholder art, toasts, dialogs.
 
-import { icon, GEM_SVG } from './icons.js';
+import { icon, fxIcon, GEM_SVG } from './icons.js';
 
-export { icon, GEM_SVG };
+export { icon, fxIcon, GEM_SVG };
 
 export function esc(v) {
   return String(v ?? '')
