@@ -1282,14 +1282,12 @@ a {
   display: grid;
   place-items: center;
   border-radius: 10px;
-  background: linear-gradient(145deg, var(--grad-a) 0%, var(--grad-b) 52%, var(--grad-c) 100%);
-  box-shadow: 0 4px 14px rgba(var(--amber-rgb), 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.4);
 }
 .tb-logo svg {
-  width: 22px;
-  height: 22px;
+  width: 34px;
+  height: 34px;
   display: block;
-  filter: brightness(0.42) saturate(0.6);
+  filter: drop-shadow(0 4px 12px rgba(var(--amber-rgb), 0.32));
 }
 .tb-name {
   font-family: var(--font-serif);
@@ -2703,6 +2701,20 @@ tr.playing .t-idx-eq {
   justify-content: center;
   margin-bottom: 6px;
   box-shadow: 0 14px 40px rgba(var(--amber-rgb), 0.12);
+}
+.empty .empty-icon.gem {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.empty .empty-icon .empty-gem {
+  width: 76px;
+  height: 76px;
+  display: block;
+  filter: drop-shadow(0 12px 26px rgba(var(--amber-rgb), 0.28));
 }
 .empty h2 {
   font-family: var(--font-serif);

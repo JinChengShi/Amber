@@ -114,23 +114,36 @@ export function fxIcon(name, size = 46) {
   return `<svg class="fx-ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">${body}</svg>`;
 }
 
-// Faceted amber gemstone brand mark. Facets use gradients so the mark reads as a cut stone.
+// Brand mark: the same amber vinyl record as the app icon (warm-dark squircle, grooves,
+// soft sheen and a dark centre label with glowing equalizer bars), self-contained in 48x48.
 export const GEM_SVG = `<svg viewBox="0 0 48 48" class="gem-svg" aria-hidden="true">
   <defs>
-    <linearGradient id="gm-table" x1="0.1" y1="0" x2="0.9" y2="1"><stop offset="0" stop-color="#fff4de"/><stop offset="1" stop-color="#ffd28c"/></linearGradient>
-    <linearGradient id="gm-crownL" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd89c"/><stop offset="1" stop-color="#f2a94c"/></linearGradient>
-    <linearGradient id="gm-crownR" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6b660"/><stop offset="1" stop-color="#d98c33"/></linearGradient>
-    <linearGradient id="gm-pavL" x1="0" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="#f0a746"/><stop offset="1" stop-color="#b76d22"/></linearGradient>
-    <linearGradient id="gm-pavC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe0a8"/><stop offset="0.55" stop-color="#f2a94a"/><stop offset="1" stop-color="#c97c27"/></linearGradient>
-    <linearGradient id="gm-pavR" x1="0" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="#c47c2c"/><stop offset="1" stop-color="#8a4f16"/></linearGradient>
+    <linearGradient id="gmv-bg" x1="0.2" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="#33221a"/><stop offset="0.46" stop-color="#1c130f"/><stop offset="1" stop-color="#110b09"/></linearGradient>
+    <radialGradient id="gmv-glow" cx="0.5" cy="0.48" r="0.5"><stop offset="0" stop-color="#ff9e2e" stop-opacity="0.5"/><stop offset="0.55" stop-color="#f0821a" stop-opacity="0.16"/><stop offset="1" stop-color="#f0821a" stop-opacity="0"/></radialGradient>
+    <linearGradient id="gmv-disc" x1="0.12" y1="0.06" x2="0.88" y2="0.94"><stop offset="0" stop-color="#ffd792"/><stop offset="0.26" stop-color="#f2a43c"/><stop offset="0.52" stop-color="#dc7f1c"/><stop offset="0.78" stop-color="#a85112"/><stop offset="1" stop-color="#692f0a"/></linearGradient>
+    <linearGradient id="gmv-sheen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fffaf0" stop-opacity="0.46"/><stop offset="1" stop-color="#fffaf0" stop-opacity="0"/></linearGradient>
+    <linearGradient id="gmv-sheen2" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff3dc" stop-opacity="0.3"/><stop offset="1" stop-color="#fff3dc" stop-opacity="0"/></linearGradient>
+    <linearGradient id="gmv-bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe8b2"/><stop offset="1" stop-color="#ee9f32"/></linearGradient>
+    <clipPath id="gmv-clip"><circle cx="24" cy="23.5" r="16.5"/></clipPath>
   </defs>
-  <path d="M15.2 7.6h17.6l9.6 10.2L24 43 5.6 17.8z" fill="url(#gm-crownL)"/>
-  <path d="M24 7.6h8.8l9.6 10.2L24 43z" fill="url(#gm-crownR)"/>
-  <path d="M15.2 7.6h17.6l-2.2 10.2H17.4z" fill="url(#gm-table)"/>
-  <path d="M5.6 17.8h11.8L24 43z" fill="url(#gm-pavL)"/>
-  <path d="M17.4 17.8h13.2L24 43z" fill="url(#gm-pavC)"/>
-  <path d="M30.6 17.8h11.8L24 43z" fill="url(#gm-pavR)"/>
-  <path d="M15.2 7.6h17.6l9.6 10.2H5.6z" fill="none" stroke="#fff3da" stroke-opacity=".38" stroke-width=".9"/>
-  <path d="M17.4 17.8h13.2M24 7.6v35.4" stroke="#fff3da" stroke-opacity=".42" stroke-width=".85" fill="none"/>
-  <path d="M12.2 12.6 16 10.2" stroke="#fff" stroke-opacity=".55" stroke-width="1.3" stroke-linecap="round"/>
+  <rect x="2" y="2" width="44" height="44" rx="10.6" fill="url(#gmv-bg)"/>
+  <rect x="2.6" y="2.6" width="42.8" height="42.8" rx="10.2" fill="none" stroke="#ffd9a0" stroke-opacity="0.22" stroke-width="0.6"/>
+  <circle cx="24" cy="23.5" r="18.5" fill="url(#gmv-glow)"/>
+  <circle cx="24" cy="23.5" r="16.5" fill="url(#gmv-disc)"/>
+  <g clip-path="url(#gmv-clip)">
+    <ellipse cx="24" cy="23.5" rx="17" ry="5.6" transform="rotate(-38 24 23.5)" fill="url(#gmv-sheen)"/>
+    <ellipse cx="24" cy="23.5" rx="17" ry="4.6" transform="rotate(52 24 23.5)" fill="url(#gmv-sheen2)"/>
+    <circle cx="24" cy="23.5" r="14.1" fill="none" stroke="#5c2c06" stroke-opacity="0.3" stroke-width="0.34"/>
+    <circle cx="24" cy="23.5" r="12.1" fill="none" stroke="#5c2c06" stroke-opacity="0.3" stroke-width="0.34"/>
+    <circle cx="24" cy="23.5" r="10.1" fill="none" stroke="#5c2c06" stroke-opacity="0.28" stroke-width="0.34"/>
+    <circle cx="24" cy="23.5" r="8.4" fill="none" stroke="#ffefd2" stroke-opacity="0.2" stroke-width="0.3"/>
+  </g>
+  <circle cx="24" cy="23.5" r="16.25" fill="none" stroke="#ffe6bc" stroke-opacity="0.42" stroke-width="0.5"/>
+  <circle cx="24" cy="23.5" r="6.1" fill="#1a100b"/>
+  <circle cx="24" cy="23.5" r="6.1" fill="none" stroke="#f2b055" stroke-opacity="0.55" stroke-width="0.42"/>
+  <rect x="20.36" y="22.3" width="1.2" height="2.4" rx="0.6" fill="url(#gmv-bar)"/>
+  <rect x="22.18" y="21.2" width="1.2" height="4.6" rx="0.6" fill="url(#gmv-bar)"/>
+  <rect x="24" y="20.1" width="1.2" height="6.8" rx="0.6" fill="url(#gmv-bar)"/>
+  <rect x="25.82" y="21.6" width="1.2" height="3.8" rx="0.6" fill="url(#gmv-bar)"/>
+  <rect x="27.64" y="22.4" width="1.2" height="2.2" rx="0.6" fill="url(#gmv-bar)"/>
 </svg>`;

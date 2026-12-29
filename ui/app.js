@@ -1288,8 +1288,9 @@ function sampleColor(url) {
 // ---------------------------------------------------------------------------- shared HTML bits
 
 function emptyState({ ic = 'gem', title, text, actions = '', small = false }) {
-  const iconHTML = ic === 'gem' ? `<span style="width:48px;height:48px;display:block">${GEM_SVG}</span>` : icon(ic, 34);
-  return `<div class="empty ${small ? 'small' : ''}"><div class="empty-icon">${iconHTML}</div><h2>${esc(title)}</h2><p>${text}</p>${actions ? `<div class="empty-actions">${actions}</div>` : ''}</div>`;
+  const isGem = ic === 'gem';
+  const iconHTML = isGem ? `<span class="empty-gem">${GEM_SVG}</span>` : icon(ic, 34);
+  return `<div class="empty ${small ? 'small' : ''}"><div class="empty-icon ${isGem ? 'gem' : ''}">${iconHTML}</div><h2>${esc(title)}</h2><p>${text}</p>${actions ? `<div class="empty-actions">${actions}</div>` : ''}</div>`;
 }
 
 function errorHTML(e) {
