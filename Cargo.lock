@@ -108,6 +108,7 @@ dependencies = [
  "sysinfo",
  "thiserror 2.0.27",
  "walkdir",
+ "windows",
 ]
 
 [[package]]

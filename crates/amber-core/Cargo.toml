@@ -24,3 +24,11 @@ sysinfo = "0.40"
 aes = "0.8"
 md-5 = "0.10"
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_System_Com",
+  "Win32_System_Threading",
+] }

@@ -1,5 +1,14 @@
 //! Audio playback engine. Owns the output device and rodio player on a dedicated thread so the
 //! UI (and WebView) can never block decoding or output. The UI polls `snapshot()` / `queue()`.
+//!
+//! Output backends:
+//! - **Shared** (default): rodio → cpal → WASAPI shared / CoreAudio / ALSA, mixed by the OS.
+//!   With "采样率跟随" enabled the stream is re-opened at the track's native sample rate when the
+//!   device supports it, so the audio engine does no resampling. `OutputSpec.resampled` reports
+//!   truthfully whether resampling happened.
+//! - **Exclusive** (Windows, opt-in): WASAPI Exclusive at the track's native rate and PCM format
+//!   (see `exclusive.rs`). Falls back to shared mode when the endpoint refuses; the reason is
+//!   surfaced in `OutputSpec.note`.
 
 use std::fs::File;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -10,11 +19,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::source::EmptyCallback;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 use crate::effects::{EffectSource, SoundEffect};
 use crate::eq::{EqHandle, EqSource};
-use crate::models::{OutputSpec, PlayableTrack, PlayerSnapshot, QueueSnapshot, RepeatMode};
+use crate::exclusive::ExclusiveOut;
+use crate::models::{OutputPrefs, OutputSpec, PlayableTrack, PlayerSnapshot, QueueSnapshot, RepeatMode};
+use crate::vis::{VisHandle, VisSource};
 
 #[derive(Debug)]
 pub enum PlayerCommand {
@@ -33,6 +44,8 @@ pub enum PlayerCommand {
     PlayIndex(usize),
     /// Inserts a track right after the current one (plays immediately when the queue is empty).
     PlayNext(PlayableTrack),
+    /// Changes the output backend preferences; re-opens the output for the current track if playing.
+    SetOutputPrefs(OutputPrefs),
     Stop,
     Shutdown,
 }
@@ -59,7 +72,14 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(initial_volume: f32, initial_effect: SoundEffect, eq: EqHandle, events: EventCallback) -> Self {
+    pub fn new(
+        initial_volume: f32,
+        initial_effect: SoundEffect,
+        eq: EqHandle,
+        vis: VisHandle,
+        prefs: OutputPrefs,
+        events: EventCallback,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<EngineMsg>();
         let volume = initial_volume.clamp(0.0, 1.0);
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
@@ -76,7 +96,18 @@ impl AudioEngine {
         let _ = thread::Builder::new()
             .name("amber-audio".into())
             .spawn(move || {
-                audio_loop(rx, tx_for_thread, snap_for_thread, queue_for_thread, volume, initial_effect, eq, events);
+                audio_loop(
+                    rx,
+                    tx_for_thread,
+                    snap_for_thread,
+                    queue_for_thread,
+                    volume,
+                    initial_effect,
+                    eq,
+                    vis,
+                    prefs,
+                    events,
+                );
             });
         Self {
             tx,
@@ -146,6 +177,9 @@ impl AudioEngine {
     pub fn play_next(&self, track: PlayableTrack) {
         self.send(PlayerCommand::PlayNext(track));
     }
+    pub fn set_output_prefs(&self, prefs: OutputPrefs) {
+        self.send(PlayerCommand::SetOutputPrefs(prefs));
+    }
     pub fn stop(&self) {
         self.send(PlayerCommand::Stop);
     }
@@ -170,10 +204,32 @@ impl Status {
     }
 }
 
-struct Inner {
+/// Shared-mode output: a rodio player fed into a cpal stream opened by the OS mixer.
+struct SharedPlayer {
+    // `player` must be dropped before `_sink` so the mixer detaches cleanly.
     player: Player,
     _sink: MixerDeviceSink,
+    rate: u32,
+    channels: u16,
+    sample_format: String,
+    device: String,
+    backend: String,
+}
+
+enum ActiveOut {
+    Shared(SharedPlayer),
+    Exclusive(ExclusiveOut),
+}
+
+struct Inner {
+    out: Option<ActiveOut>,
     output: OutputSpec,
+    prefs: OutputPrefs,
+    /// Set after an exclusive open fails so following tracks don't keep tearing down the device.
+    excl_blocked: bool,
+    /// Last exclusive failure reason, surfaced on the next shared OutputSpec.
+    excl_note: Option<String>,
+    device_name: String,
     queue: Vec<PlayableTrack>,
     /// Playback order over queue indices.
     order: Vec<usize>,
@@ -190,12 +246,68 @@ struct Inner {
     fx: Arc<AtomicU8>,
     /// Shared 10-band equalizer applied after the effect stage.
     eq: EqHandle,
+    /// Real-time visualisation tap at the end of the chain.
+    vis: VisHandle,
     rng: u64,
     error: Option<String>,
     engine_tx: Sender<EngineMsg>,
 }
 
 const HISTORY_STOP: i64 = 3000;
+
+fn backend_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "WASAPI"
+    } else if cfg!(target_os = "macos") {
+        "CoreAudio"
+    } else {
+        "ALSA"
+    }
+}
+
+/// Opens the default output device in shared mode. When `preferred_rate` is given the stream is
+/// opened at that sample rate; if the device refuses it, the device default rate is used instead.
+fn open_shared(preferred_rate: Option<u32>) -> Result<SharedPlayer, String> {
+    let host = rodio::cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "没有可用的音频输出设备".to_string())?;
+    let device_name = device
+        .description()
+        .ok()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|| "默认输出设备".to_string());
+    let try_open = |rate: Option<u32>| -> Result<MixerDeviceSink, String> {
+        let mut builder = DeviceSinkBuilder::from_device(device.clone()).map_err(|e| e.to_string())?;
+        if let Some(r) = rate {
+            if let Some(nz) = rodio::SampleRate::new(r) {
+                builder = builder.with_sample_rate(nz);
+            }
+        }
+        let mut sink = builder.open_stream().map_err(|e| e.to_string())?;
+        sink.log_on_drop(false);
+        Ok(sink)
+    };
+    let mut sink = match preferred_rate {
+        Some(r) => match try_open(Some(r)) {
+            Ok(s) => s,
+            Err(_) => try_open(None).map_err(|e| format!("无法打开音频输出设备：{e}"))?,
+        },
+        None => try_open(None).map_err(|e| format!("无法打开音频输出设备：{e}"))?,
+    };
+    let cfg = *sink.config();
+    let player = Player::connect_new(sink.mixer());
+    let _ = &mut sink;
+    Ok(SharedPlayer {
+        player,
+        _sink: sink,
+        rate: cfg.sample_rate().get(),
+        channels: cfg.channel_count().get(),
+        sample_format: format!("{:?}", cfg.sample_format()),
+        device: device_name,
+        backend: backend_name().to_string(),
+    })
+}
 
 fn audio_loop(
     rx: mpsc::Receiver<EngineMsg>,
@@ -205,36 +317,30 @@ fn audio_loop(
     initial_volume: f32,
     initial_effect: SoundEffect,
     eq: EqHandle,
+    vis: VisHandle,
+    prefs: OutputPrefs,
     events: EventCallback,
 ) {
     // Open the default output device once. If it fails, keep the control loop alive so the UI
     // can still show a clear error and recover on the next Play attempt.
-    let opened = DeviceSinkBuilder::open_default_sink();
-    let (sink, output) = match opened {
-        Ok(mut sink) => {
-            sink.log_on_drop(false);
-            let cfg = *sink.config();
-            let device = rodio::cpal::default_host()
-                .default_output_device()
-                .and_then(|d| d.description().ok())
-                .map(|d| d.name().to_string())
-                .unwrap_or_else(|| "默认输出设备".to_string());
-            let backend = if cfg!(target_os = "windows") {
-                "WASAPI"
-            } else if cfg!(target_os = "macos") {
-                "CoreAudio"
-            } else {
-                "ALSA"
-            };
-            let output = OutputSpec {
-                backend: format!("{backend} · 共享"),
-                device,
-                sample_rate: cfg.sample_rate().get(),
-                channels: cfg.channel_count().get(),
-                sample_format: format!("{:?}", cfg.sample_format()),
+    let opened = open_shared(None);
+    let (out, output, device_name) = match opened {
+        Ok(sp) => {
+            let spec = OutputSpec {
+                backend: format!("{} · 共享", sp.backend),
+                device: sp.device.clone(),
+                sample_rate: sp.rate,
+                channels: sp.channels,
+                sample_format: sp.sample_format.clone(),
                 mode: "shared".into(),
+                source_sample_rate: 0,
+                resampled: false,
+                bit_perfect: false,
+                follow_rate: prefs.follow_rate,
+                note: None,
             };
-            (Some(sink), Some(output))
+            let device = sp.device.clone();
+            (Some(ActiveOut::Shared(sp)), spec, device)
         }
         Err(e) => {
             let mut s = snapshot.lock().unwrap();
@@ -242,11 +348,11 @@ fn audio_loop(
             s.error = Some(format!("无法打开音频输出设备：{e}"));
             drop(s);
             events(EngineEvent::StateChanged);
-            (None, None)
+            (None, OutputSpec::default(), String::new())
         }
     };
 
-    let Some(sink) = sink else {
+    if out.is_none() {
         // No usable device at startup: drain commands so senders never block, and report errors.
         while let Ok(msg) = rx.recv() {
             if let EngineMsg::Cmd(PlayerCommand::Shutdown) = msg {
@@ -257,10 +363,8 @@ fn audio_loop(
             s.error = Some("音频输出设备不可用，请检查系统声音设置或连接扬声器/耳机后再试".to_string());
         }
         return;
-    };
+    }
 
-    let player = Player::connect_new(sink.mixer());
-    player.set_volume(initial_volume);
     let seed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -268,9 +372,12 @@ fn audio_loop(
         | 1;
 
     let mut inner = Inner {
-        player,
-        _sink: sink,
-        output: output.unwrap_or_default(),
+        out,
+        output,
+        prefs,
+        excl_blocked: false,
+        excl_note: None,
+        device_name,
         queue: Vec::new(),
         order: Vec::new(),
         pos: 0,
@@ -283,10 +390,12 @@ fn audio_loop(
         effect: initial_effect,
         fx: Arc::new(AtomicU8::new(initial_effect as u8)),
         eq,
+        vis,
         rng: seed,
         error: None,
         engine_tx: tx.clone(),
     };
+    inner.out_set_volume(inner.volume);
     inner.publish(&snapshot, &queue_snap);
     events(EngineEvent::StateChanged);
 
@@ -307,7 +416,8 @@ fn audio_loop(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    inner.player.stop();
+    inner.out_stop();
+    inner.vis.set_active(false);
 }
 
 impl Inner {
@@ -333,6 +443,169 @@ impl Inner {
             }
         }
         v
+    }
+
+    // ---- output backend helpers -------------------------------------------------------------
+
+    fn out_clear(&mut self) {
+        match &mut self.out {
+            Some(ActiveOut::Shared(s)) => s.player.clear(),
+            Some(ActiveOut::Exclusive(x)) => x.stop(),
+            None => {}
+        }
+    }
+
+    fn out_pause(&mut self) {
+        match &mut self.out {
+            Some(ActiveOut::Shared(s)) => s.player.pause(),
+            Some(ActiveOut::Exclusive(x)) => x.set_paused(true),
+            None => {}
+        }
+    }
+
+    fn out_resume(&mut self) {
+        match &mut self.out {
+            Some(ActiveOut::Shared(s)) => s.player.play(),
+            Some(ActiveOut::Exclusive(x)) => x.set_paused(false),
+            None => {}
+        }
+    }
+
+    fn out_stop(&mut self) {
+        match &mut self.out {
+            Some(ActiveOut::Shared(s)) => s.player.stop(),
+            Some(ActiveOut::Exclusive(x)) => x.stop(),
+            None => {}
+        }
+    }
+
+    fn out_set_volume(&mut self, v: f32) {
+        match &mut self.out {
+            Some(ActiveOut::Shared(s)) => s.player.set_volume(v),
+            Some(ActiveOut::Exclusive(x)) => x.set_volume(v),
+            None => {}
+        }
+    }
+
+    fn out_pos_ms(&self) -> i64 {
+        match &self.out {
+            Some(ActiveOut::Shared(s)) => s.player.get_pos().as_millis() as i64,
+            Some(ActiveOut::Exclusive(x)) => x.position_ms(),
+            None => 0,
+        }
+    }
+
+    fn out_seek(&mut self, ms: u64) {
+        match &mut self.out {
+            Some(ActiveOut::Shared(s)) => {
+                let _ = s.player.try_seek(Duration::from_millis(ms));
+            }
+            Some(ActiveOut::Exclusive(x)) => x.seek(ms),
+            None => {}
+        }
+    }
+
+    /// Makes sure the output backend is ready for a track with the given native sample rate and
+    /// bit depth, re-opening the stream when needed (rate following / exclusive mode / fallback).
+    fn prepare_output(&mut self, track_rate: u32, bit_depth: i32) -> Result<(), String> {
+        if self.prefs.exclusive && !self.excl_blocked {
+            // Exclusive mode needs the endpoint to itself, so release the shared stream first.
+            self.out = None;
+            match ExclusiveOut::open(track_rate, 2, bit_depth.max(0) as u32) {
+                Ok(x) => {
+                    x.set_volume(self.volume);
+                    let device = if self.device_name.is_empty() {
+                        "默认输出设备".to_string()
+                    } else {
+                        self.device_name.clone()
+                    };
+                    // Exclusive keeps the sample rate untouched, but the endpoint may only accept
+                    // a narrower PCM container than the source bit depth (e.g. 24-bit FLAC on a
+                    // 16-bit-only USB headset). Say so instead of silently claiming bit-perfect.
+                    let out_bits = match x.format_label.as_str() {
+                        "I16" => Some(16u32),
+                        "I24" => Some(24),
+                        "I32" | "F32" => Some(32),
+                        _ => None,
+                    };
+                    let note = match out_bits {
+                        Some(b) if bit_depth > 0 && bit_depth as u32 > b => Some(format!(
+                            "设备独占模式仅接受 {b} 位 PCM，{bit_depth} 位曲目已按 {b} 位输出（采样率保持 {} Hz）",
+                            track_rate
+                        )),
+                        _ => None,
+                    };
+                    // Bit-perfect only when the endpoint took a container at least as wide as the
+                    // source. The sample rate is always untouched on the exclusive path.
+                    let bit_perfect = match out_bits {
+                        Some(b) => bit_depth <= 0 || bit_depth as u32 <= b,
+                        None => true,
+                    };
+                    self.output = OutputSpec {
+                        backend: format!("{} · 独占", backend_name()),
+                        device,
+                        sample_rate: track_rate,
+                        channels: 2,
+                        sample_format: x.format_label.clone(),
+                        mode: "exclusive".into(),
+                        source_sample_rate: track_rate,
+                        resampled: false,
+                        bit_perfect,
+                        follow_rate: self.prefs.follow_rate,
+                        note,
+                    };
+                    self.out = Some(ActiveOut::Exclusive(x));
+                    return Ok(());
+                }
+                Err(msg) => {
+                    self.excl_blocked = true;
+                    self.excl_note = Some(msg);
+                }
+            }
+        }
+
+        let want_rate = if self.prefs.follow_rate { Some(track_rate) } else { None };
+        let need_open = match &self.out {
+            Some(ActiveOut::Shared(s)) => match want_rate {
+                Some(r) => s.rate != r,
+                None => false,
+            },
+            _ => true,
+        };
+        if need_open {
+            self.out = None;
+            let sp = open_shared(want_rate)?;
+            self.device_name = sp.device.clone();
+            self.out = Some(ActiveOut::Shared(sp));
+        }
+        let Some(ActiveOut::Shared(s)) = self.out.as_ref() else {
+            return Err("音频输出不可用".into());
+        };
+        let resampled = s.rate != track_rate;
+        let mut note = self
+            .excl_note
+            .take()
+            .map(|m| format!("独占输出不可用，已回退共享模式：{m}"));
+        if note.is_none() && self.prefs.follow_rate && resampled {
+            note = Some(format!(
+                "设备不接受跟随 {} Hz 输出，已改用 {} Hz 并重采样",
+                track_rate, s.rate
+            ));
+        }
+        self.output = OutputSpec {
+            backend: format!("{} · 共享", s.backend),
+            device: s.device.clone(),
+            sample_rate: s.rate,
+            channels: s.channels,
+            sample_format: s.sample_format.clone(),
+            mode: "shared".into(),
+            source_sample_rate: track_rate,
+            resampled,
+            bit_perfect: false,
+            follow_rate: self.prefs.follow_rate,
+            note,
+        };
+        Ok(())
     }
 
     fn publish(&self, snapshot: &Arc<Mutex<PlayerSnapshot>>, queue_snap: &Arc<Mutex<QueueSnapshot>>) {
@@ -365,7 +638,26 @@ impl Inner {
     }
 
     /// Loads and starts the queue item at `idx`. Returns false if it could not be decoded.
-    fn start_index(&mut self, idx: usize, snapshot: &Arc<Mutex<PlayerSnapshot>>, queue_snap: &Arc<Mutex<QueueSnapshot>>, events: &EventCallback) -> bool {
+    fn start_index(
+        &mut self,
+        idx: usize,
+        snapshot: &Arc<Mutex<PlayerSnapshot>>,
+        queue_snap: &Arc<Mutex<QueueSnapshot>>,
+        events: &EventCallback,
+    ) -> bool {
+        self.start_index_ex(idx, snapshot, queue_snap, events, true)
+    }
+
+    /// `announce = false` restarts the current track (e.g. after an output backend change) without
+    /// emitting `TrackStarted`, so it is not counted as a new play.
+    fn start_index_ex(
+        &mut self,
+        idx: usize,
+        snapshot: &Arc<Mutex<PlayerSnapshot>>,
+        queue_snap: &Arc<Mutex<QueueSnapshot>>,
+        events: &EventCallback,
+        announce: bool,
+    ) -> bool {
         let Some(track) = self.queue.get(idx).cloned() else {
             self.stop_playback(snapshot, queue_snap, events);
             return false;
@@ -378,14 +670,19 @@ impl Inner {
         }
         self.generation += 1;
         let gen = self.generation;
+        // Every track gets its own chance at exclusive mode: an earlier failure (rate not
+        // supported by the endpoint, device briefly busy with another app) must not pin the
+        // rest of the session to the shared path.
+        self.excl_blocked = false;
+        self.excl_note = None;
 
-        let opened = File::open(&track.path).map_err(|e| format!("无法打开文件：{e}")).and_then(|f| {
-            Decoder::try_from(f).map_err(|e| format!("无法解码此文件：{e}"))
-        });
+        let opened = File::open(&track.path)
+            .map_err(|e| format!("无法打开文件：{e}"))
+            .and_then(|f| Decoder::try_from(f).map_err(|e| format!("无法解码此文件：{e}")));
         let decoder = match opened {
             Ok(d) => d,
             Err(msg) => {
-                self.player.clear();
+                self.out_clear();
                 self.status = Status::Error;
                 self.error = Some(format!("{}：{}", track.filename, msg));
                 self.publish(snapshot, queue_snap);
@@ -394,30 +691,64 @@ impl Inner {
             }
         };
 
-        self.player.clear();
-        // Wrap the decoder with the live effect chain. It always renders stereo f32 and reads the
-        // active preset from `fx` on every frame, so later effect changes apply without a restart.
-        self.player.append(EqSource::new(EffectSource::new(decoder, self.fx.clone()), self.eq.clone()));
+        let track_rate = decoder.sample_rate().get();
+        if let Err(msg) = self.prepare_output(track_rate, track.bit_depth) {
+            self.out = None;
+            self.status = Status::Error;
+            self.error = Some(format!("无法打开音频输出：{msg}"));
+            self.publish(snapshot, queue_snap);
+            events(EngineEvent::StateChanged);
+            return false;
+        }
+        self.out_clear();
+        // Wrap the decoder with the live effect chain, the 10-band EQ and the visualisation tap.
+        // EffectSource/EqSource always render stereo f32 at the decoder's sample rate and read
+        // their live parameters on every frame, so changes apply without a restart.
+        let chain = VisSource::new(
+            EqSource::new(EffectSource::new(decoder, self.fx.clone()), self.eq.clone()),
+            self.vis.clone(),
+        );
         let done_tx = self.engine_tx.clone();
-        self.player.append(EmptyCallback::new(Box::new(move || {
+        let finish = move || {
             let _ = done_tx.send(EngineMsg::Finished(gen));
-        })));
-        self.player.set_volume(self.volume);
-        self.player.play();
+        };
+        match self.out.as_mut() {
+            Some(ActiveOut::Shared(s)) => {
+                s.player.append(chain);
+                s.player.append(EmptyCallback::new(Box::new(finish)));
+                s.player.set_volume(self.volume);
+                s.player.play();
+            }
+            Some(ActiveOut::Exclusive(x)) => {
+                x.set_paused(false);
+                x.set_volume(self.volume);
+                x.play_source(Box::new(chain), Box::new(finish));
+            }
+            None => {
+                self.status = Status::Error;
+                self.error = Some("音频输出设备不可用".into());
+                self.publish(snapshot, queue_snap);
+                events(EngineEvent::StateChanged);
+                return false;
+            }
+        }
         self.status = Status::Playing;
         self.error = None;
         self.publish(snapshot, queue_snap);
         if let Ok(mut s) = snapshot.lock() {
             s.position_ms = 0;
         }
-        events(EngineEvent::TrackStarted(track));
+        if announce {
+            events(EngineEvent::TrackStarted(track));
+        }
         events(EngineEvent::StateChanged);
         true
     }
 
     fn stop_playback(&mut self, snapshot: &Arc<Mutex<PlayerSnapshot>>, queue_snap: &Arc<Mutex<QueueSnapshot>>, events: &EventCallback) {
         self.generation += 1;
-        self.player.clear();
+        self.out_clear();
+        self.vis.set_active(false);
         self.status = Status::Stopped;
         self.error = None;
         self.publish(snapshot, queue_snap);
@@ -426,9 +757,9 @@ impl Inner {
 
     fn tick(&mut self, snapshot: &Arc<Mutex<PlayerSnapshot>>) {
         if self.status == Status::Playing || self.status == Status::Paused {
-            let pos = self.player.get_pos().as_millis() as i64;
+            let pos = self.out_pos_ms().max(0);
             let mut s = snapshot.lock().unwrap();
-            s.position_ms = pos.max(0);
+            s.position_ms = pos;
         }
     }
 
@@ -494,13 +825,13 @@ impl Inner {
             }
             PlayerCommand::Toggle => match self.status {
                 Status::Playing => {
-                    self.player.pause();
+                    self.out_pause();
                     self.status = Status::Paused;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);
                 }
                 Status::Paused => {
-                    self.player.play();
+                    self.out_resume();
                     self.status = Status::Playing;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);
@@ -514,7 +845,7 @@ impl Inner {
             },
             PlayerCommand::Pause => {
                 if self.status == Status::Playing {
-                    self.player.pause();
+                    self.out_pause();
                     self.status = Status::Paused;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);
@@ -522,7 +853,7 @@ impl Inner {
             }
             PlayerCommand::Resume => {
                 if self.status == Status::Paused {
-                    self.player.play();
+                    self.out_resume();
                     self.status = Status::Playing;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);
@@ -558,9 +889,9 @@ impl Inner {
                 if self.queue.is_empty() {
                     return true;
                 }
-                let pos = self.player.get_pos().as_millis() as i64;
+                let pos = self.out_pos_ms();
                 if pos > HISTORY_STOP && (self.status == Status::Playing || self.status == Status::Paused) {
-                    let _ = self.player.try_seek(Duration::from_millis(0));
+                    self.out_seek(0);
                     if let Ok(mut s) = snapshot.lock() {
                         s.position_ms = 0;
                     }
@@ -587,7 +918,7 @@ impl Inner {
                 if self.status == Status::Playing || self.status == Status::Paused {
                     let dur = self.queue.get(self.index).map(|t| t.duration_ms).unwrap_or(0);
                     let ms = ms.max(0).min(dur.max(0));
-                    let _ = self.player.try_seek(Duration::from_millis(ms as u64));
+                    self.out_seek(ms as u64);
                     if let Ok(mut s) = snapshot.lock() {
                         s.position_ms = ms;
                     }
@@ -595,7 +926,7 @@ impl Inner {
             }
             PlayerCommand::SetVolume(v) => {
                 self.volume = v.clamp(0.0, 1.0);
-                self.player.set_volume(self.volume);
+                self.out_set_volume(self.volume);
                 if let Ok(mut s) = snapshot.lock() {
                     s.volume = self.volume;
                 }
@@ -683,6 +1014,40 @@ impl Inner {
                     self.pos = self.index;
                     self.publish(snapshot, queue_snap);
                     events(EngineEvent::StateChanged);
+                }
+            }
+            PlayerCommand::SetOutputPrefs(prefs) => {
+                if self.prefs != prefs {
+                    let active = matches!(self.status, Status::Playing | Status::Paused);
+                    let was_paused = self.status == Status::Paused;
+                    let pos = self.out_pos_ms().max(0) as u64;
+                    self.prefs = prefs;
+                    self.excl_blocked = false;
+                    self.excl_note = None;
+                    if active && !self.queue.is_empty() {
+                        let idx = self.index;
+                        // Re-open the output with the new preference; keep the listening position
+                        // and do not count this as a new play.
+                        self.start_index_ex(idx, snapshot, queue_snap, events, false);
+                        if self.status == Status::Playing {
+                            if pos > 0 {
+                                self.out_seek(pos);
+                                if let Ok(mut s) = snapshot.lock() {
+                                    s.position_ms = pos as i64;
+                                }
+                            }
+                            if was_paused {
+                                self.out_pause();
+                                self.status = Status::Paused;
+                                self.publish(snapshot, queue_snap);
+                                events(EngineEvent::StateChanged);
+                            }
+                        }
+                    } else {
+                        self.output.follow_rate = prefs.follow_rate;
+                        self.publish(snapshot, queue_snap);
+                        events(EngineEvent::StateChanged);
+                    }
                 }
             }
             PlayerCommand::Stop => self.stop_playback(snapshot, queue_snap, events),

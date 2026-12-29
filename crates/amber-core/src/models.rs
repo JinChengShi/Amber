@@ -221,16 +221,48 @@ pub enum RepeatMode {
     One,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputPrefs {
+    /// Prefer WASAPI Exclusive (bit-perfect) output on Windows; falls back to shared when refused.
+    pub exclusive: bool,
+    /// Re-open the output stream at each track's native sample rate when the device supports it.
+    pub follow_rate: bool,
+}
+
+impl Default for OutputPrefs {
+    fn default() -> Self {
+        Self { exclusive: false, follow_rate: true }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputSpec {
     pub backend: String,
     pub device: String,
+    /// Sample rate the audio stream is actually running at.
     pub sample_rate: u32,
     pub channels: u16,
     pub sample_format: String,
-    /// "shared" for now; exclusive modes are on the roadmap (M1/G2).
+    /// "shared" (WASAPI/CoreAudio system mixer) or "exclusive" (bit-perfect, WASAPI Exclusive).
     pub mode: String,
+    /// Native sample rate of the track currently feeding the output (0 when idle).
+    #[serde(default)]
+    pub source_sample_rate: u32,
+    /// True when the engine resamples the track to the output rate (source rate ≠ output rate).
+    #[serde(default)]
+    pub resampled: bool,
+    /// True only when audio passes through the exclusive path untouched: exclusive mode, same
+    /// sample rate, and a PCM container wide enough for the track's bit depth.
+    #[serde(default)]
+    pub bit_perfect: bool,
+    /// Whether "采样率跟随" (follow the track's sample rate) is enabled.
+    #[serde(default)]
+    pub follow_rate: bool,
+    /// Why the preferred output mode could not be used (e.g. exclusive device busy → shared).
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

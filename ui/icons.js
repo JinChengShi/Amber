@@ -45,6 +45,7 @@ const P = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.6"/><circle cx="12" cy="7.8" r=".95" fill="currentColor" stroke="none"/>',
   speaker: '<rect x="5" y="3" width="14" height="18" rx="2.6"/><circle cx="12" cy="14.2" r="3.5"/><circle cx="12" cy="7.4" r="1.1" fill="currentColor" stroke="none"/>',
   wave: '<path d="M3.6 10.2v3.6" stroke-width="2.1"/><path d="M7.8 7.2v9.6" stroke-width="2.1"/><path d="M12 4.6v14.8" stroke-width="2.1"/><path d="M16.2 8.2v7.6" stroke-width="2.1"/><path d="M20.4 10.2v3.6" stroke-width="2.1"/>',
+  activity: '<path d="M2.6 12.4h3.6l2.3-6.6 4.1 12.4 2.7-8.2 1.6 2.4h4.5"/>',
   sparkle: '<path d="M11 3.4 12.9 8.6 18 10.5l-5.1 1.9L11 17.6l-1.9-5.2L4 10.5l5.1-1.9z"/><path d="m18.4 15 .7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z"/>',
   up: '<path d="M12 19V5.4"/><path d="m6.2 11.2 5.8-5.8 5.8 5.8"/>',
   down: '<path d="M12 5v13.6"/><path d="m6.2 12.8 5.8 5.8 5.8-5.8"/>',

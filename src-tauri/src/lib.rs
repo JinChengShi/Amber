@@ -12,6 +12,7 @@ use amber_core::eq::{self, EqConfig, EqPreset};
 use amber_core::models::*;
 use amber_core::scanner::{self};
 use amber_core::tag_edit::{self, TagReadResult, TagWriteItem, TagWriteResult};
+use amber_core::vis::VisFrame;
 use amber_core::{covers, lyrics, Amber, EngineEvent, EventCallback};
 use serde::Serialize;
 use tauri::image::Image;
@@ -1453,6 +1454,41 @@ async fn set_eq(state: State<'_, AppState>, config: EqConfig) -> CmdResult<EqCon
     db.set_setting("eq_config", &raw).map_err(e2s)?;
     Ok(cfg)
 }
+// ---------------------------------------------------------------------------- output prefs
+
+fn read_output_prefs(state: &State<'_, AppState>) -> OutputPrefs {
+    let db = state.amber.db.lock().unwrap();
+    OutputPrefs {
+        exclusive: db.get_setting("output_mode").ok().flatten().as_deref() == Some("exclusive"),
+        follow_rate: db.get_setting("rate_follow").ok().flatten().as_deref() != Some("0"),
+    }
+}
+
+/// Current output backend preferences (exclusive / sample-rate following).
+#[tauri::command]
+fn get_output_prefs(state: State<'_, AppState>) -> OutputPrefs {
+    read_output_prefs(&state)
+}
+
+/// Applies the output preferences immediately (re-opens the stream for the current track if
+/// playing, keeping the position) and persists them.
+#[tauri::command]
+async fn set_output_prefs(state: State<'_, AppState>, prefs: OutputPrefs) -> CmdResult<OutputPrefs> {
+    {
+        let db = state.amber.db.lock().unwrap();
+        db.set_setting("output_mode", if prefs.exclusive { "exclusive" } else { "shared" }).map_err(e2s)?;
+        db.set_setting("rate_follow", if prefs.follow_rate { "1" } else { "0" }).map_err(e2s)?;
+    }
+    state.amber.engine.set_output_prefs(prefs);
+    Ok(prefs)
+}
+
+/// Latest visualisation frame (spectrum bands, oscilloscope samples, stereo RMS/peak meters).
+#[tauri::command]
+fn get_vis_frame(state: State<'_, AppState>) -> VisFrame {
+    state.amber.vis.frame()
+}
+
 #[tauri::command]
 fn player_cycle_repeat(state: State<'_, AppState>) {
     state.amber.engine.cycle_repeat();
@@ -1844,6 +1880,9 @@ pub fn run() {
             get_sound_effects,
             get_eq,
             set_eq,
+            get_output_prefs,
+            set_output_prefs,
+            get_vis_frame,
             player_cycle_repeat,
             player_toggle_shuffle,
             player_set_mode,

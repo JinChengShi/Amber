@@ -12,7 +12,9 @@ import {
   fmtDate,
   fmtRelative,
   fmtSpec,
+  fmtHz,
   shortOutput,
+  sampleBits,
   paletteFor,
   coverHTML,
   avatarHTML,
@@ -113,6 +115,8 @@ const S = {
   dlyrics: { enabled: false, on: false, style: {} },
   // 10 段图形均衡器（实时 DSP，配置由后端在音频线程外持久化）
   eq: { enabled: false, gains: Array(10).fill(0), preset: 'flat', presets: [], custom: [] },
+  // 输出偏好：独占（WASAPI Exclusive）与采样率跟随
+  outputPrefs: { exclusive: false, followRate: true },
 };
 
 // 皮肤：只换 token，不改布局。id 对应 styles.css 里 body[data-skin="…"] 的配色块。
@@ -570,6 +574,7 @@ async function init() {
   // The effect picker needs the catalog for labels on the very first paint (e.g. a persisted effect).
   await ensureFxCatalog().catch(() => {});
   await loadEq().catch(() => {});
+  S.outputPrefs = await api.getOutputPrefs().catch(() => ({ exclusive: false, followRate: true }));
   S.lastVolume = S.player.volume > 0 ? S.player.volume : 0.8;
   applySettingsToBody();
   loadShortcutsConfig();
@@ -1950,6 +1955,24 @@ async function viewUnlock() {
   </div>`;
 }
 
+function outputModeLabel(out) {
+  if (out.mode !== 'exclusive') return '共享（经系统混音）';
+  return out.bitPerfect ? '独占（bit-perfect）' : `独占（未重采样，按 ${sampleBits(out.sampleFormat)} 位输出）`;
+}
+
+function outputResampleText(out) {
+  if (!out.sourceSampleRate) return '—（未播放）';
+  if (!out.resampled) {
+    if (out.mode === 'exclusive') {
+      return out.bitPerfect
+        ? '否 · 独占直通（bit-perfect）'
+        : `否 · 独占输出未重采样（设备仅接受 ${sampleBits(out.sampleFormat)} 位 PCM）`;
+    }
+    return out.followRate ? '否 · 采样率跟随，无重采样' : '否 · 曲目采样率与输出一致';
+  }
+  return `是（${fmtHz(out.sourceSampleRate)} → ${fmtHz(out.sampleRate)}，引擎重采样）`;
+}
+
 function viewPro() {
   const p = S.player;
   const t = p.current;
@@ -1958,11 +1981,14 @@ function viewPro() {
     ? `<div class="kv">
         <div class="k">输出后端</div><div class="v">${esc(out.backend)}</div>
         <div class="k">输出设备</div><div class="v">${esc(out.device)}</div>
-        <div class="k">混音采样率</div><div class="v">${out.sampleRate} Hz</div>
+        <div class="k">输出采样率</div><div class="v">${out.sampleRate} Hz</div>
         <div class="k">通道数</div><div class="v">${out.channels}</div>
         <div class="k">采样格式</div><div class="v">${esc(out.sampleFormat)}</div>
-        <div class="k">输出模式</div><div class="v">${esc(out.mode === 'exclusive' ? '独占（bit-perfect）' : '共享（经系统混音）')}</div>
-      </div>`
+        <div class="k">输出模式</div><div class="v">${esc(outputModeLabel(out))}</div>
+        <div class="k">曲目原始采样率</div><div class="v">${out.sourceSampleRate ? `${out.sourceSampleRate} Hz` : '—（未播放）'}</div>
+        <div class="k">引擎重采样</div><div class="v">${esc(outputResampleText(out))}</div>
+        <div class="k">采样率跟随</div><div class="v">${out.followRate ? '已开启' : '已关闭'}</div>
+      </div>${out.note ? `<div class="note" style="margin-top:10px">${icon('info', 17)}<div>${esc(out.note)}</div></div>` : ''}`
     : `<div class="note">${icon('info', 17)}<div>${esc(p.error || '当前没有可用的音频输出设备。连接扬声器或耳机后重试。')}</div></div>`;
   const techHTML =
     t && t.format
@@ -1981,18 +2007,18 @@ function viewPro() {
     ['本地曲库与索引', '增量扫描、SQLite 索引、搜索、歌单与收藏', true, '已完成'],
     ['共享输出', 'WASAPI / CoreAudio 默认设备，经音频引擎重采样', true, '已完成'],
     ['多源歌词', '本地 .lrc / .krc + QQ 音乐 / 酷狗 / 网易云 / LRCLIB 在线查找', true, '已完成'],
-    ['独占输出', 'WASAPI Exclusive / CoreAudio Hog Mode，bit-perfect', false, 'M1 · G2'],
-    ['采样率跟随', '文件采样率与输出设备一致时不做重采样，规格徽标如实显示', false, 'M1 · G2'],
+    ['独占输出', 'WASAPI Exclusive，按曲目原始采样率直通声卡（bit-perfect）', true, '已完成'],
+    ['采样率跟随', '切歌按曲目采样率重开输出，不做重采样；规格徽标如实显示', true, '已完成'],
     ['ASIO', '专业声卡低延迟输出（Windows）', false, 'P1'],
     ['10 段图形均衡', '31 Hz – 16 kHz 实时均衡，内置与自定义预设', true, '已完成'],
     ['卷积 / 房间校正', 'FIR 卷积与房间校正', false, 'P1'],
     ['DSD / DoP', 'DSF / DFF 原生或 DoP 输出', false, 'P1'],
-    ['高级可视化', '频谱分析、示波器、VU 表', false, 'v1.1'],
+    ['高级可视化', '实时频谱分析、示波器、立体声 VU 表', true, '已完成'],
   ];
   return `<div class="cards">
     <div class="card">
       <h3>${icon('speaker', 18)} 输出后端</h3>
-      <p class="card-desc">Amber 目前使用系统默认输出设备的<b>共享模式</b>：稳定、即插即用，由系统混音器统一管理音量。独占与 bit-perfect 属于下一阶段的输出后端工作，接入后会在这里如实显示是否发生重采样。</p>
+      <p class="card-desc">Amber 支持系统默认输出设备的<b>共享模式</b>与 Windows <b>WASAPI 独占模式</b>（bit-perfect，绕过系统混音器）。开启「采样率跟随」后，输出流会按曲目原始采样率重新打开；设备不接受或独占被占用时自动回退，并在下方如实标注是否发生重采样。可在 <b>设置 → 常规设置 → 输出模式 / 采样率跟随</b> 中切换。</p>
       ${outHTML}
     </div>
     ${eqProCardHTML()}
@@ -2105,6 +2131,7 @@ function generalTabHTML() {
   const reduce = S.settings.reduce_motion === '1';
   const closeToTray = S.settings.close_to_tray !== '0';
   const out = S.player.output;
+  const outPrefs = S.outputPrefs || { exclusive: false, followRate: true };
   const assoc = S.assoc;
   const unlockCache = S.unlockCache;
   const unlockQqHint = `本机 QQ 音乐状态：${qqMusicStatusInfo().short}。`;
@@ -2133,8 +2160,19 @@ function generalTabHTML() {
     <div class="card">
       <h3>${icon('speaker', 18)} 播放与外观</h3>
       <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">当前输出</div><div class="sr-desc">${out ? `${esc(out.backend)} · ${esc(out.device)} · ${out.sampleRate} Hz / ${out.channels} 声道 / ${esc(out.sampleFormat)}` : '未找到音频输出设备'}</div></div>
+        <div class="sr-main"><div class="sr-title">当前输出</div><div class="sr-desc">${out ? `${esc(out.backend)} · ${esc(out.device)} · ${out.sampleRate} Hz / ${out.channels} 声道 / ${esc(out.sampleFormat)}${out.sourceSampleRate ? ` · 曲目 ${fmtHz(out.sourceSampleRate)}${out.resampled ? '（已重采样）' : '（未重采样）'}` : ''}${out.note ? `<br/><span class="out-note">${esc(out.note)}</span>` : ''}` : '未找到音频输出设备'}</div></div>
         <div class="sr-side"><button class="btn soft sm" data-action="open-pro">${icon('wave', 15)} 技术信息</button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">输出模式</div><div class="sr-desc">共享：经系统混音器播放，稳定、多个程序可同时发声；独占：Windows WASAPI Exclusive，按曲目原始采样率与位深直接输出到声卡（bit-perfect），绕过系统混音器。设备被占用或不支持该格式时自动回退共享，并在「技术信息」中说明原因。切换立即生效并保持当前播放位置。</div></div>
+        <div class="sr-side"><div class="ul-seg" role="group" aria-label="输出模式">
+          <button class="ul-seg-btn${outPrefs.exclusive ? '' : ' active'}" data-action="output-mode" data-mode="shared">共享</button>
+          <button class="ul-seg-btn${outPrefs.exclusive ? ' active' : ''}" data-action="output-mode" data-mode="exclusive">独占</button>
+        </div></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">采样率跟随</div><div class="sr-desc">切歌时若曲目采样率与当前输出不同，会按曲目原始采样率（44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz…）重新打开输出，音频引擎不做重采样；设备不接受该采样率时自动回退到设备默认采样率，并在聆听页与专业页如实标注。关闭后始终使用设备默认采样率，必要时重采样。</div></div>
+        <div class="sr-side"><button class="switch ${outPrefs.followRate ? 'on' : ''}" data-action="toggle-rate-follow" role="switch" aria-checked="${outPrefs.followRate}" aria-label="采样率跟随"></button></div>
       </div>
       <div class="setting-row">
         <div class="sr-main"><div class="sr-title">皮肤</div><div class="sr-desc">当前：<b>${esc(currentSkin().name)}</b> · ${esc(currentSkin().desc)}。皮肤会改变背景、强调色与各处细节，桌面歌词也会同步换色。</div></div>
@@ -2585,6 +2623,16 @@ function viewListen() {
   const playing = p.status === 'playing';
   const spec = fmtSpec(t);
   const outTxt = shortOutput(p.output);
+  const outRateChip =
+    p.output && p.output.sourceSampleRate
+      ? p.output.resampled
+        ? `<span class="chip" title="曲目 ${fmtHz(p.output.sourceSampleRate)}，输出 ${fmtHz(p.output.sampleRate)}，由音频引擎重采样">重采样 ${fmtHz(p.output.sourceSampleRate)} → ${fmtHz(p.output.sampleRate)}</span>`
+        : p.output.mode === 'exclusive'
+          ? p.output.bitPerfect
+            ? `<span class="chip amber" title="独占输出直通声卡，未经过系统混音器，未重采样">独占直通 · ${fmtHz(p.output.sampleRate)}</span>`
+            : `<span class="chip amber" title="独占输出未重采样，但设备只接受 ${sampleBits(p.output.sampleFormat)} 位 PCM，曲目位深高于此值">独占 · ${fmtHz(p.output.sampleRate)} / ${sampleBits(p.output.sampleFormat)}bit</span>`
+          : `<span class="chip amber" title="输出采样率与曲目一致，未重采样">无重采样 · ${fmtHz(p.output.sampleRate)}</span>`
+      : '';
   const fx = fxActiveInfo();
   const fxOn = fxActive() !== 'off';
   const eqEnabled = !!S.eq.enabled;
@@ -2597,6 +2645,7 @@ function viewListen() {
       <div class="chips" style="justify-content:center">
         ${spec ? `<span class="chip">${esc(spec)}</span>` : ''}
         ${p.output ? `<span class="chip">${esc(outTxt)}</span>` : ''}
+        ${outRateChip}
         ${fxOn ? `<span class="chip amber">音效 · ${esc(fx.name)}</span>` : ''}
         <span class="chip amber eq-chip" data-eq-chip style="${eqEnabled ? '' : 'display:none'}">${esc(eqHintText())}</span>
         ${liked ? '<span class="chip amber">已喜欢</span>' : ''}
@@ -2606,6 +2655,7 @@ function viewListen() {
         <button class="icon-btn" data-action="add-pl-current" title="添加到歌单">${icon('plus', 19)}</button>
         <button class="icon-btn fx-btn ${fxOn ? 'on' : ''}" data-action="open-effects" title="音效：${esc(fx.name)}" aria-haspopup="dialog">${icon('wave', 19)}${fxOn ? '<span class="fx-dot"></span>' : ''}</button>
         <button class="icon-btn fx-btn eq-btn ${eqEnabled ? 'on' : ''}" data-action="open-eq" title="${esc(eqHintText())}" aria-haspopup="dialog">${icon('sliders', 19)}${eqEnabled ? '<span class="fx-dot"></span>' : ''}</button>
+        <button class="icon-btn vis-btn" data-action="open-vis" title="高级可视化：频谱分析 / 示波器 / VU 表" aria-haspopup="dialog">${icon('activity', 19)}</button>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
       </div>
       <div class="np-play-row">
@@ -3271,6 +3321,7 @@ function renderFxPanel() {
 
 async function openFxPanel() {
   if (eqOpen) closeEqPanel();
+  if (visOpen) closeVisPanel();
   fxOpen = true;
   try {
     await ensureFxCatalog();
@@ -3462,6 +3513,7 @@ function renderEqPanel() {
 
 async function openEqPanel() {
   if (fxOpen) closeFxPanel();
+  if (visOpen) closeVisPanel();
   if (!S.eq.presets.length) {
     try {
       await loadEq();
@@ -3478,6 +3530,328 @@ function closeEqPanel() {
   if (!eqOpen) return;
   eqOpen = false;
   document.querySelectorAll('.eq-wrap').forEach((el) => el.remove());
+}
+
+// ---------------------------------------------------------------------------- output preferences
+
+async function applyOutputPrefs(patch) {
+  const cur = S.outputPrefs || { exclusive: false, followRate: true };
+  const next = { exclusive: !!cur.exclusive, followRate: !!cur.followRate, ...patch };
+  try {
+    S.outputPrefs = await api.setOutputPrefs(next);
+    // Let the engine finish re-opening the output, then pull a fresh snapshot so badges and the
+    // technical info page reflect the real backend (including any exclusive → shared fallback).
+    await new Promise((r) => setTimeout(r, 140));
+    const snap = await api.playerState().catch(() => null);
+    if (snap) S.player = snap;
+    if (S.route.view === 'settings') rerenderSettingsPane();
+    renderPlaybar();
+    updateSidebarOutput();
+    if (S.route.view === 'listen') render();
+    const out = S.player.output;
+    if (patch.exclusive !== undefined) {
+      if (next.exclusive && out && out.mode === 'exclusive') {
+        toast(
+          out.bitPerfect
+            ? '已切换到独占输出（bit-perfect），并保持当前播放位置'
+            : `已切换到独占输出（未重采样，按 ${sampleBits(out.sampleFormat)} 位输出），并保持当前播放位置`,
+          'ok'
+        );
+      }
+      else if (next.exclusive && out && out.note) toast(out.note, 'err', 5200);
+      else if (next.exclusive) toast('已启用独占输出，开始播放时按曲目格式直通声卡', 'ok');
+      else toast('已切换到共享输出', 'ok');
+    } else {
+      toast(next.followRate ? '采样率跟随已开启：切歌时按曲目原始采样率打开输出' : '采样率跟随已关闭：输出固定为设备默认采样率', 'ok');
+    }
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+  }
+}
+
+// ---------------------------------------------------------------------------- visualizer panel
+
+let visOpen = false;
+let visRaf = 0;
+let visBusy = false;
+let visLastAt = 0;
+let visPeaks = null;
+let visHold = [-120, -120];
+
+const VIS_BANDS = 64;
+const VIS_MONO = 'ui-monospace, Consolas, "Cascadia Mono", monospace';
+
+function visPanelHTML() {
+  return `<div class="eq-head">
+      <div class="eq-heading">
+        <div class="fx-emblem">${icon('activity', 22)}</div>
+        <div>
+          <h2>高级可视化</h2>
+          <div class="fx-sub">实时频谱分析（FFT 2048）· 示波器 · 立体声 VU 表 · 与当前播放同步</div>
+        </div>
+      </div>
+      <div class="eq-head-right">
+        <span class="vis-live" id="visLive"><span class="dot"></span>实时</span>
+        <button class="icon-btn fx-close" data-action="close-vis" title="关闭 (Esc)">${icon('x', 18)}</button>
+      </div>
+    </div>
+    <div class="vis-stage"><canvas id="visCanvas" class="vis-canvas"></canvas></div>
+    <div class="vis-legend">
+      <span>${icon('wave', 13)} 频谱：30 Hz – 16 kHz 对数分频 · 64 段</span>
+      <span>${icon('activity', 13)} 示波器：最近约 23 ms 波形</span>
+      <span>${icon('speaker', 13)} VU：立体声 RMS 与峰值保持（−60 – 0 dBFS）</span>
+    </div>`;
+}
+
+function renderVisPanel() {
+  const layer = $('layer');
+  if (!layer) return;
+  if (!visOpen) {
+    layer.querySelectorAll('.vis-wrap').forEach((el) => el.remove());
+    return;
+  }
+  if (layer.querySelector('.vis-wrap .vis-panel')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'vis-wrap';
+  wrap.innerHTML = `<div class="vis-scrim" data-action="close-vis"></div>
+    <div class="vis-panel" role="dialog" aria-modal="true" aria-label="高级可视化">${visPanelHTML()}</div>`;
+  layer.appendChild(wrap);
+}
+
+function stopVisLoop() {
+  if (visRaf) cancelAnimationFrame(visRaf);
+  visRaf = 0;
+}
+
+async function pollVis(ts) {
+  if (!visOpen) return;
+  visRaf = requestAnimationFrame(pollVis);
+  if (visBusy || ts - visLastAt < 30) return;
+  visLastAt = ts;
+  visBusy = true;
+  try {
+    const f = await api.visFrame();
+    if (visOpen) drawVis(f);
+  } catch {
+    // transient IPC failure: keep showing the last frame
+  } finally {
+    visBusy = false;
+  }
+}
+
+function openVisPanel() {
+  if (fxOpen) closeFxPanel();
+  if (eqOpen) closeEqPanel();
+  if (visOpen) return;
+  if (!visPeaks || visPeaks.length !== VIS_BANDS) visPeaks = new Float32Array(VIS_BANDS);
+  visOpen = true;
+  visLastAt = 0;
+  visHold = [-120, -120];
+  renderVisPanel();
+  stopVisLoop();
+  visRaf = requestAnimationFrame(pollVis);
+}
+
+function closeVisPanel() {
+  if (!visOpen) return;
+  visOpen = false;
+  stopVisLoop();
+  document.querySelectorAll('.vis-wrap').forEach((el) => el.remove());
+}
+
+function visRoundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function drawVis(f) {
+  const canvas = $('visCanvas');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const W = Math.max(320, Math.round(rect.width));
+  const H = Math.max(220, Math.round(rect.height) || 320);
+  const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const cs = getComputedStyle(document.body);
+  const amberRgb = cs.getPropertyValue('--amber-rgb').trim() || '232, 163, 61';
+  const textColor = cs.getPropertyValue('--text').trim() || '#f2e9de';
+  const text3 = cs.getPropertyValue('--text3').trim() || 'rgba(242,233,222,.55)';
+  const line = cs.getPropertyValue('--line').trim() || 'rgba(242,233,222,.12)';
+
+  const playing = S.player && (S.player.status === 'playing' || S.player.status === 'paused');
+  const active = !!(f && f.active && playing);
+  const live = $('visLive');
+  if (live) live.classList.toggle('on', !!active);
+
+  const padX = 16;
+  const specTop = 12;
+  const specBottom = Math.round(H * 0.52);
+  const specH = specBottom - specTop;
+  const lowerTop = specBottom + 30;
+  const lowerH = H - lowerTop - 36;
+  const waveW = Math.round((W - padX * 2) * 0.64);
+  const meterX = padX + waveW + 24;
+  const meterW = W - meterX - padX;
+  const innerW = W - padX * 2;
+  // Log-spaced grid lines at familiar frequencies.
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.font = `10px ${VIS_MONO}`;
+  ctx.textAlign = 'center';
+  for (const [freq, label] of [[60, '60'], [250, '250'], [1000, '1k'], [4000, '4k'], [12000, '12k']]) {
+    const t = Math.log(freq / 30) / Math.log(16000 / 30);
+    const x = Math.round(padX + t * innerW) + 0.5;
+    ctx.strokeStyle = line;
+    ctx.globalAlpha = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(x, specTop);
+    ctx.lineTo(x, specBottom);
+    ctx.stroke();
+    ctx.fillStyle = text3;
+    ctx.globalAlpha = 0.9;
+    ctx.fillText(label, x, specBottom + 14);
+  }
+  ctx.restore();
+
+  // ---- spectrum bars with peak-hold caps
+  const bands = f && f.bands && f.bands.length === VIS_BANDS ? f.bands : null;
+  const gap = 2;
+  const bw = Math.max(2, (innerW - gap * (VIS_BANDS - 1)) / VIS_BANDS);
+  const grad = ctx.createLinearGradient(0, specTop, 0, specBottom);
+  grad.addColorStop(0, `rgba(${amberRgb},0.96)`);
+  grad.addColorStop(0.55, `rgba(${amberRgb},0.72)`);
+  grad.addColorStop(1, `rgba(${amberRgb},0.22)`);
+  for (let i = 0; i < VIS_BANDS; i++) {
+    const v = bands ? Math.max(0, Math.min(1, bands[i])) : 0;
+    const x = padX + i * (bw + gap);
+    const pkPrev = visPeaks[i] || 0;
+    const pk = active ? Math.max(v, pkPrev - 0.011) : Math.max(0, pkPrev - 0.03);
+    visPeaks[i] = pk;
+    const bh = Math.max(1.5, Math.pow(v, 1.3) * specH);
+    const y = specBottom - bh;
+    const r = Math.min(2.4, bw / 2);
+    if (v > 0.004) {
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(x, specBottom);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.lineTo(x + bw - r, y);
+      ctx.quadraticCurveTo(x + bw, y, x + bw, y + r);
+      ctx.lineTo(x + bw, specBottom);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = line;
+      ctx.fillRect(x, specBottom - 1.5, bw, 1.5);
+    }
+    if (pk > 0.01) {
+      const py = specBottom - Math.max(1.5, Math.pow(pk, 1.3) * specH);
+      ctx.fillStyle = `rgba(${amberRgb},0.9)`;
+      ctx.fillRect(x, py - 1.5, bw, 1.5);
+    }
+  }
+  if (!active) {
+    ctx.save();
+    ctx.fillStyle = text3;
+    ctx.font = '12px system-ui, "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(playing ? '正在等待音频数据…' : '播放音乐后显示实时频谱', padX + innerW / 2, specTop + specH / 2);
+    ctx.restore();
+  }
+
+  // ---- oscilloscope
+  ctx.save();
+  ctx.fillStyle = `rgba(${amberRgb},0.035)`;
+  ctx.strokeStyle = line;
+  ctx.lineWidth = 1;
+  visRoundRect(ctx, padX, lowerTop, waveW, lowerH, 10);
+  ctx.fill();
+  ctx.stroke();
+  const midY = lowerTop + lowerH / 2;
+  ctx.beginPath();
+  ctx.moveTo(padX + 8, midY + 0.5);
+  ctx.lineTo(padX + waveW - 8, midY + 0.5);
+  ctx.stroke();
+  ctx.fillStyle = text3;
+  ctx.font = `10px ${VIS_MONO}`;
+  ctx.textAlign = 'left';
+  ctx.fillText('OSC', padX + 10, lowerTop + 14);
+  if (f && f.wave && f.wave.length > 1) {
+    const n = f.wave.length;
+    const drawW = waveW - 16;
+    const amp = lowerH / 2 - 10;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = padX + 8 + (i / (n - 1)) * drawW;
+      const wy = Math.max(-1, Math.min(1, f.wave[i] || 0));
+      const y = midY - wy * amp;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = `rgba(${amberRgb},0.95)`;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // ---- stereo VU meters (RMS bar + peak-hold marker)
+  const dbToY = (db) => lowerTop + lowerH - Math.max(0, Math.min(1, (db + 60) / 60)) * lowerH;
+  const chW = Math.max(8, (meterW - 8) / 2);
+  for (let c = 0; c < 2; c++) {
+    const x = meterX + c * (chW + 8);
+    ctx.fillStyle = `rgba(${amberRgb},0.06)`;
+    visRoundRect(ctx, x, lowerTop, chW, lowerH, 7);
+    ctx.fill();
+    const db = f && Number.isFinite(f.rms?.[c]) ? f.rms[c] : -120;
+    const pk = f && Number.isFinite(f.peak?.[c]) ? f.peak[c] : -120;
+    if (active && db > -96) {
+      const y = dbToY(db);
+      ctx.save();
+      visRoundRect(ctx, x, lowerTop, chW, lowerH, 7);
+      ctx.clip();
+      const g = ctx.createLinearGradient(0, lowerTop + lowerH, 0, lowerTop);
+      g.addColorStop(0, `rgba(${amberRgb},0.78)`);
+      g.addColorStop(0.72, `rgba(${amberRgb},0.96)`);
+      g.addColorStop(0.9, '#f0b155');
+      g.addColorStop(1, '#df6157');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, chW, lowerTop + lowerH - y);
+      ctx.restore();
+    }
+    if (active && pk > -96) {
+      const held = Math.max((visHold[c] || -120) - 0.45, -60);
+      visHold[c] = Math.max(pk, held);
+      const py = dbToY(Math.max(-60, Math.min(0, visHold[c])));
+      ctx.fillStyle = textColor;
+      ctx.globalAlpha = 0.82;
+      ctx.fillRect(x, Math.max(lowerTop, py - 1.2), chW, 2);
+      ctx.globalAlpha = 1;
+    } else {
+      visHold[c] = -120;
+    }
+    ctx.fillStyle = text3;
+    ctx.textAlign = 'center';
+    ctx.font = `600 11px ${VIS_MONO}`;
+    ctx.fillText(c === 0 ? 'L' : 'R', x + chW / 2, lowerTop + lowerH + 15);
+    ctx.font = `10px ${VIS_MONO}`;
+    ctx.fillText(active && db > -96 ? `${db.toFixed(1)}` : '-inf', x + chW / 2, lowerTop + lowerH + 28);
+  }
 }
 
 function refreshEqIndicators() {
@@ -6692,6 +7066,10 @@ function bindGlobalEvents() {
         else exitCompact();
         return;
       }
+      if (visOpen) {
+        closeVisPanel();
+        return;
+      }
       if (eqOpen) {
         closeEqPanel();
         return;
@@ -7202,6 +7580,19 @@ async function handleAction(action, el, e) {
         break;
       case 'close-eq':
         closeEqPanel();
+        break;
+      case 'open-vis':
+        if (visOpen) closeVisPanel();
+        else openVisPanel();
+        break;
+      case 'close-vis':
+        closeVisPanel();
+        break;
+      case 'output-mode':
+        await applyOutputPrefs({ exclusive: d.mode === 'exclusive' });
+        break;
+      case 'toggle-rate-follow':
+        await applyOutputPrefs({ followRate: !S.outputPrefs.followRate });
         break;
       case 'toggle-eq':
         S.eq.enabled = !S.eq.enabled;

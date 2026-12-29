@@ -76,12 +76,23 @@ export function fmtSpec(t) {
   return parts.join(' · ');
 }
 
+const SAMPLE_BITS = { F32: 32, F64: 64, I16: 16, I24: 24, I32: 32, U16: 16, I8: 8, U8: 8 };
+
+export function sampleBits(format) {
+  if (!format) return 0;
+  return SAMPLE_BITS[format] || Number(String(format).replace(/\D/g, '')) || 0;
+}
+
 export function shortOutput(output) {
   if (!output) return '没有输出设备';
   const khz = output.sampleRate ? (output.sampleRate % 1000 === 0 ? output.sampleRate / 1000 : (output.sampleRate / 1000).toFixed(1)) : '?';
-  const bitsMap = { F32: 32, F64: 64, I16: 16, I32: 32, U16: 16, I8: 8, U8: 8 };
-  const bits = bitsMap[output.sampleFormat] || output.sampleFormat || '';
+  const bits = sampleBits(output.sampleFormat) || output.sampleFormat || '';
   return `${khz}kHz/${bits}bit · ${output.mode === 'exclusive' ? '独占' : '共享'}`;
+}
+
+export function fmtHz(rate) {
+  if (!rate) return '—';
+  return `${rate % 1000 === 0 ? rate / 1000 : (rate / 1000).toFixed(1)} kHz`;
 }
 
 // ------------------------------------------------------------------ placeholder art

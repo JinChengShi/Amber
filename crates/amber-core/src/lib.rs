@@ -10,6 +10,7 @@ pub mod credits;
 pub mod db;
 pub mod effects;
 pub mod eq;
+pub mod exclusive;
 pub mod lyrics;
 pub mod models;
 pub mod player;
@@ -17,6 +18,7 @@ pub mod playlist_io;
 pub mod scanner;
 pub mod tag_edit;
 pub mod unlock;
+pub mod vis;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -33,6 +35,8 @@ pub struct Amber {
     pub engine: AudioEngine,
     /// Live 10-band equalizer shared with the audio thread.
     pub eq: eq::EqHandle,
+    /// Real-time visualisation tap shared with the audio thread.
+    pub vis: vis::VisHandle,
 }
 
 impl Amber {
@@ -59,11 +63,17 @@ impl Amber {
             .unwrap_or_default()
             .sanitized();
         let eq_handle = eq::EqHandle::new(&eq_config);
-        let engine = AudioEngine::new(volume, effect, eq_handle.clone(), events);
+        let vis_handle = vis::VisHandle::new();
+        let output_prefs = OutputPrefs {
+            exclusive: db.get_setting("output_mode").ok().flatten().as_deref() == Some("exclusive"),
+            follow_rate: db.get_setting("rate_follow").ok().flatten().as_deref() != Some("0"),
+        };
+        let engine = AudioEngine::new(volume, effect, eq_handle.clone(), vis_handle.clone(), output_prefs, events);
         Ok(Self {
             db: Mutex::new(db),
             engine,
             eq: eq_handle,
+            vis: vis_handle,
         })
     }
 
