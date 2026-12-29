@@ -617,9 +617,9 @@ async fn compact_window(app: AppHandle, state: State<'_, AppState>, mode: String
         }
         "exit" => {
             let saved = state.compact.lock().unwrap().take();
-            let _ = win.set_decorations(true);
+            // The main window is frameless (custom in-app title bar), so decorations stay off.
             let _ = win.set_always_on_top(false);
-            let _ = win.set_shadow(false);
+            let _ = win.set_shadow(true);
             let _ = win.set_min_size(Some(LogicalSize::new(1024.0, 680.0)));
             let _ = win.set_resizable(true);
             if let Some(s) = saved {
@@ -638,6 +638,32 @@ async fn compact_window(app: AppHandle, state: State<'_, AppState>, mode: String
         other => return Err(format!("未知的窗口模式：{other}")),
     }
     Ok(())
+}
+
+/// Controls the frameless main window from the custom title bar.
+#[tauri::command]
+async fn window_control(app: AppHandle, action: String) -> CmdResult<()> {
+    let win = app.get_webview_window("main").ok_or("找不到主窗口")?;
+    match action.as_str() {
+        "minimize" => win.minimize().map_err(e2s)?,
+        "toggle_maximize" => {
+            if win.is_maximized().unwrap_or(false) {
+                win.unmaximize().map_err(e2s)?;
+            } else {
+                win.maximize().map_err(e2s)?;
+            }
+        }
+        "close" => win.close().map_err(e2s)?,
+        "drag" => win.start_dragging().map_err(e2s)?,
+        other => return Err(format!("未知的窗口操作：{other}")),
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_maximized(app: AppHandle) -> CmdResult<bool> {
+    let win = app.get_webview_window("main").ok_or("找不到主窗口")?;
+    Ok(win.is_maximized().unwrap_or(false))
 }
 
 #[tauri::command]
@@ -1512,6 +1538,8 @@ pub fn run() {
             tag_cover_data,
             tag_read_image,
             compact_window,
+            window_control,
+            window_maximized,
             export_audio_preview,
             export_audio_start,
             export_audio_cancel,

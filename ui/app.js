@@ -381,13 +381,6 @@ function renderSidebar() {
     .join('');
 
   $('sidebar').innerHTML = `
-    <div class="brand">
-      <div class="brand-gem">${GEM_SVG}</div>
-      <div>
-        <div class="brand-name">琥珀</div>
-        <div class="brand-sub">AMBER · 本地音乐</div>
-      </div>
-    </div>
     <nav class="nav" aria-label="主导航">
       ${item('listen', 'disc', '聆听')}
       <div class="nav-label">曲库</div>
@@ -411,6 +404,7 @@ function renderSidebar() {
       ${outputBadgeHTML()}
       ${item('settings', 'settings', '设置')}
     </div>`;
+  renderTopNav();
 }
 
 function updateSidebarOutput() {
@@ -462,15 +456,121 @@ function topbarMeta() {
   }
 }
 
-function renderTopbar() {
-  const meta = topbarMeta();
-  $('topbar').innerHTML = `
-    <div class="topbar-title"><h1>${esc(meta.title)}</h1><span class="topbar-sub">${esc(meta.sub || '')}</span></div>
-    <div class="topbar-actions">
-      <button class="search-trigger" data-action="search" title="在歌曲列表中筛选 (Ctrl+F)">${icon('search', 16)}<span>搜索曲库</span><kbd>Ctrl F</kbd></button>
-      <button class="icon-btn" data-action="compact-enter" title="精简模式 (Ctrl+M)" aria-label="精简模式">${icon('compact', 19)}</button>
-      <button class="icon-btn ${S.pro ? 'on' : ''}" data-action="toggle-pro" title="${S.pro ? '退出专业模式' : '进入专业模式'}">${icon('wave', 19)}</button>
+const TOP_TABS = [
+  ['listen', '聆听'],
+  ['albums', '专辑'],
+  ['artists', '艺人'],
+  ['songs', '歌曲'],
+  ['genres', '流派'],
+  ['recent', '最近播放'],
+  ['top', '最常播放'],
+  ['liked', '已喜欢'],
+  ['playlists', '我的歌单'],
+];
+
+// Custom title bar for the frameless main window (Kugou-style header): brand block over the
+// sidebar column, history / search controls, quick tools and the window buttons.
+function mountTitlebar() {
+  const el = $('titlebar');
+  if (!el || el.dataset.mounted === '1') return;
+  el.dataset.mounted = '1';
+  el.innerHTML = `
+    <div class="tb-brand">
+      <div class="tb-logo">${GEM_SVG}</div>
+      <div class="tb-name">琥珀音乐</div>
+    </div>
+    <div class="tb-main">
+      <button class="tb-nav-btn" data-action="nav-back" title="后退" aria-label="后退">${icon('chevronLeft', 18)}</button>
+      <button class="tb-nav-btn" data-action="nav-forward" title="前进" aria-label="前进">${icon('chevronRight', 18)}</button>
+      <button class="tb-nav-btn" data-action="nav-refresh" title="刷新" aria-label="刷新">${icon('refresh', 17)}</button>
+      <div class="tb-search" title="搜索曲库 (Ctrl+F)">
+        ${icon('search', 15)}
+        <input id="globalSearchInput" type="text" placeholder="搜索歌曲、艺人或专辑" autocomplete="off" spellcheck="false" aria-label="搜索曲库" />
+        <kbd>Ctrl F</kbd>
+      </div>
+      <div class="tb-spacer"></div>
+      <div class="tb-right">
+        <button class="tb-tool" data-action="compact-enter" title="精简模式 (Ctrl+M)" aria-label="精简模式">${icon('compact', 18)}</button>
+        <button class="tb-tool" id="tbPro" data-action="toggle-pro" title="进入专业模式" aria-label="专业模式">${icon('wave', 18)}</button>
+      </div>
+      <div class="tb-sep"></div>
+      <div class="wc-group">
+        <button class="wc-btn" data-action="win-min" title="最小化" aria-label="最小化">${icon('winMin', 14)}</button>
+        <button class="wc-btn" id="wcMax" data-action="win-max" title="最大化" aria-label="最大化">${icon('winMax', 14)}</button>
+        <button class="wc-btn wc-close" data-action="win-close" title="关闭" aria-label="关闭">${icon('x', 15)}</button>
+      </div>
     </div>`;
+}
+
+function syncTitlebar() {
+  const pro = document.getElementById('tbPro');
+  if (pro) {
+    pro.classList.toggle('on', !!S.pro);
+    pro.title = S.pro ? '退出专业模式' : '进入专业模式';
+  }
+  refreshWindowState();
+}
+
+async function refreshWindowState() {
+  try {
+    const max = await api.windowMaximized();
+    const btn = document.getElementById('wcMax');
+    if (btn) {
+      const want = max ? 'winRestore' : 'winMax';
+      if (btn.dataset.k !== want) {
+        btn.dataset.k = want;
+        btn.innerHTML = icon(want, 14);
+      }
+      btn.title = max ? '还原' : '最大化';
+      btn.setAttribute('aria-label', max ? '还原' : '最大化');
+    }
+    document.body.classList.toggle('win-max', !!max);
+  } catch {}
+}
+
+function renderTopNav() {
+  const el = $('topnav');
+  if (!el) return;
+  const meta = topbarMeta();
+  const active = navActiveKey();
+  const tabs = TOP_TABS.map(
+    ([v, label]) =>
+      `<button class="nav-tab ${active === v ? 'active' : ''}" data-action="nav" data-nav="${v}"${active === v ? ' aria-current="page"' : ''}>${label}</button>`
+  ).join('');
+  const hasActive = TOP_TABS.some(([v]) => v === active);
+  const metaText = hasActive ? meta.sub || '' : `${meta.title}${meta.sub ? ' · ' + meta.sub : ''}`;
+  el.innerHTML = `<div class="topnav-tabs" role="tablist" aria-label="频道">${tabs}</div>${
+    metaText ? `<div class="topnav-meta" title="${esc(metaText)}">${esc(metaText)}</div>` : ''
+  }`;
+}
+
+function renderTopbar() {
+  mountTitlebar();
+  syncTitlebar();
+  renderTopNav();
+}
+
+function focusGlobalSearch() {
+  const input = document.getElementById('globalSearchInput');
+  if (input) {
+    input.focus();
+    input.select();
+    return;
+  }
+  focusSongsFilter().catch(() => {});
+}
+
+async function globalSearch() {
+  const input = document.getElementById('globalSearchInput');
+  const q = (input?.value || '').trim();
+  if (!q) {
+    focusSongsFilter().catch(() => {});
+    return;
+  }
+  S.songs.filter = q;
+  S.songs.limit = 300;
+  if (S.route.view !== 'songs' || S.route.params.genre) await nav('songs');
+  else await render();
 }
 
 // ---------------------------------------------------------------------------- covers / ambient
@@ -5092,7 +5192,10 @@ function bindGlobalEvents() {
     },
     true
   );
-  window.addEventListener('resize', () => closeCtxMenu());
+  window.addEventListener('resize', () => {
+    closeCtxMenu();
+    refreshWindowState();
+  });
   window.addEventListener('blur', () => closeCtxMenu());
 
   // Single click selects a row; double click plays it. Keyboard modifiers extend the selection.
@@ -5120,6 +5223,13 @@ function bindGlobalEvents() {
       if (e.target.closest('.cmp-bar') && !e.target.closest('button')) exitCompact();
       return;
     }
+    if (e.target.closest('.titlebar') && !e.target.closest('button, input, a, .tb-search')) {
+      api
+        .windowControl('toggle_maximize')
+        .then(() => setTimeout(refreshWindowState, 120))
+        .catch(() => {});
+      return;
+    }
     const row = rowOf(e.target);
     if (!row || fromRowControl(e.target)) return;
     const ctx = row.dataset.ctx;
@@ -5127,12 +5237,18 @@ function bindGlobalEvents() {
     playContext(ctx, Number(row.dataset.index || 0));
   });
 
-  // 精简模式窗口没有系统标题栏：在 .cmp-drag 区域按下左键即调用系统拖动
+  // 无边框窗口：精简模式拖动区与自定义标题栏的拖动（双击留给 dblclick 切换最大化）。
   document.addEventListener('mousedown', (e) => {
-    if (!S.compact.on || e.button !== 0) return;
-    const zone = e.target.closest('.cmp-drag');
-    if (!zone || e.target.closest('button')) return;
-    api.compactWindow('drag').catch(() => {});
+    if (e.button !== 0) return;
+    if (S.compact.on) {
+      const zone = e.target.closest('.cmp-drag');
+      if (!zone || e.target.closest('button')) return;
+      api.compactWindow('drag').catch(() => {});
+      return;
+    }
+    if (e.target.closest('.titlebar') && !e.target.closest('button, input, a, .tb-search') && e.detail <= 1) {
+      api.windowControl('drag').catch(() => {});
+    }
   });
 
   document.addEventListener('change', (e) => {
@@ -5210,6 +5326,12 @@ function bindGlobalEvents() {
     const editing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     // Filter boxes: Esc clears (then blurs), Enter plays from the first match.
     if (t && e.key === 'Escape') {
+      if (t.id === 'globalSearchInput') {
+        e.preventDefault();
+        if (t.value) t.value = '';
+        else t.blur();
+        return;
+      }
       if (t.id === 'songsFilterInput') {
         e.preventDefault();
         if (t.value) {
@@ -5232,6 +5354,11 @@ function bindGlobalEvents() {
       }
     }
     if (t && e.key === 'Enter') {
+      if (t.id === 'globalSearchInput') {
+        e.preventDefault();
+        globalSearch().catch(() => {});
+        return;
+      }
       if (t.id === 'songsFilterInput') {
         e.preventDefault();
         const ctx = songsCtxKey();
@@ -5301,7 +5428,7 @@ function bindGlobalEvents() {
     }
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
-      focusSongsFilter().catch(() => {});
+      focusGlobalSearch();
       return;
     }
     if (mod && e.key.toLowerCase() === 'l') {
@@ -5403,7 +5530,28 @@ async function handleAction(action, el, e) {
         nav('pro');
         break;
       case 'search':
-        focusSongsFilter().catch(() => {});
+        focusGlobalSearch();
+        break;
+      case 'nav-back':
+        if (history.length > 1) history.back();
+        break;
+      case 'nav-forward':
+        history.forward();
+        break;
+      case 'nav-refresh':
+        location.reload();
+        break;
+      case 'win-min':
+        api.windowControl('minimize').catch(() => {});
+        break;
+      case 'win-max':
+        api
+          .windowControl('toggle_maximize')
+          .then(() => setTimeout(refreshWindowState, 120))
+          .catch(() => {});
+        break;
+      case 'win-close':
+        api.windowControl('close').catch(() => {});
         break;
       case 'songs-filter-clear': {
         const input = document.getElementById('songsFilterInput');

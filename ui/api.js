@@ -146,6 +146,10 @@ export const api = {
   // compact (mini) window control
   compactWindow: (mode) => call('compact_window', { mode }),
 
+  // frameless main window (custom title bar)
+  windowControl: (action) => call('window_control', { action }),
+  windowMaximized: () => call('window_maximized'),
+
   // shell integration (Explorer "Open with" / file association)
   takePendingOpen: () => call('take_pending_open'),
   openAudioFiles: (paths) => call('open_audio_files', { paths }),

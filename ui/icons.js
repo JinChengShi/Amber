@@ -52,6 +52,9 @@ const P = {
   expand: '<path d="M9 4H4v5"/><path d="M15 20h5v-5"/><path d="M4 4l5.5 5.5"/><path d="M20 20l-5.5-5.5"/>',
   image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4.5 17l4.8-4.6 3.4 3.2 2.6-2.4 4.2 3.8"/>',
   tagEdit: '<path d="M4 7.2a2 2 0 0 1 2-2h6.3l4.7 4.7-6.3 6.3H8.4L4 11.9z"/><circle cx="8.3" cy="9.3" r="1.1" fill="currentColor" stroke="none"/><path d="M15.6 14.1l4.2-4.2a1.25 1.25 0 0 1 1.8 1.8l-4.2 4.2-2.4.6z"/>',
+  winMin: '<path d="M5 12h14"/>',
+  winMax: '<rect x="5" y="5" width="14" height="14" rx="1.6"/>',
+  winRestore: '<rect x="4.5" y="8.5" width="11" height="11" rx="1.6"/><path d="M8.5 8.5V6.8A1.8 1.8 0 0 1 10.3 5h6.9A1.8 1.8 0 0 1 19 6.8v6.9a1.8 1.8 0 0 1-1.8 1.8h-1.7"/>',
 };
 
 export function icon(name, size = 20, cls = '') {
