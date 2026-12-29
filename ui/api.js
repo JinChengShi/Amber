@@ -183,6 +183,7 @@ export const api = {
   listen: (event, handler) => window.__TAURI__?.event?.listen(event, handler),
 
   // native dialogs
+  lastPickDir: (key) => lastPickDir(key) || null,
   pickAudioFiles: async (title = '选择音频文件（含加密音乐）') => {
     const plain = ['mp3', 'flac', 'wav', 'wave', 'ogg', 'oga', 'opus', 'm4a', 'mp4', 'aac', 'aiff', 'aif', 'ape', 'wv', 'dsf', 'dff', 'mka', 'wma'];
     const enc = ['ncm', 'kgm', 'kgma', 'vpr', 'kgg', 'kwm', 'qmc0', 'qmc2', 'qmc3', 'qmc4', 'qmc6', 'qmc8', 'qmcflac', 'qmcogg', 'qflac', 'tkm', 'bkc', 'bkcmp3', 'bkcm4a', 'bkcflac', 'bkcwav', 'bkcape', 'bkcogg', 'bkcwma', 'mmp4', 'mflac', 'mflac0', 'mflac1', 'mflac2', 'mflac4', 'mflaca', 'mflach', 'mflacl', 'mflacm', 'mgg', 'mgg0', 'mgg1', 'mgg2', 'mgg4', 'mgga', 'mggl'];

@@ -149,7 +149,21 @@ async function init() {
   bindGlobalEvents();
   await refreshLibraryData();
   // Restore the last unlock export choices so a restart keeps the applied output directory/format.
-  S.unlock.destDir = (S.settings.unlock_dest_dir || '').trim();
+  // If no saved setting exists yet, carry over the folder remembered by the native picker.
+  if (S.settings.unlock_dest_dir === undefined) {
+    const legacy = api.lastPickDir('unlockExportDir');
+    S.unlock.destDir = legacy || '';
+    if (legacy) {
+      api
+        .setSetting('unlock_dest_dir', legacy)
+        .then(() => {
+          S.settings.unlock_dest_dir = legacy;
+        })
+        .catch(() => {});
+    }
+  } else {
+    S.unlock.destDir = (S.settings.unlock_dest_dir || '').trim();
+  }
   S.unlock.format = ['original', 'mp3', 'flac', 'wav'].includes(S.settings.unlock_format)
     ? S.settings.unlock_format
     : 'original';
@@ -2774,10 +2788,13 @@ async function openAudioExportWizard(opts = {}) {
     disks = await api.exportDisks();
   } catch {}
   if (!cfg.targetDir) {
-    try {
-      cfg.targetDir = await api.exportSuggestDir();
-    } catch {
-      cfg.targetDir = '';
+    cfg.targetDir = api.lastPickDir('exportDir') || '';
+    if (!cfg.targetDir) {
+      try {
+        cfg.targetDir = await api.exportSuggestDir();
+      } catch {
+        cfg.targetDir = '';
+      }
     }
   }
 
@@ -3756,7 +3773,11 @@ async function openExportModal(opts = {}) {
       className: 'modal-lg',
       onMount(modal, close) {
         const baseInput = modal.querySelector('[data-role="base"]');
-        baseInput.value = (S.settings.playlist_base_dir || '').trim();
+        baseInput.value = (
+          S.settings.playlist_base_dir !== undefined
+            ? S.settings.playlist_base_dir
+            : api.lastPickDir('baseDir') || ''
+        ).trim();
         const saveBase = () => {
           const val = baseInput.value.trim();
           S.settings.playlist_base_dir = val;
