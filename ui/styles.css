@@ -788,12 +788,21 @@ a {
 
 /* ---- settings shell with section tabs ---- */
 
+.settings-tabs-bar {
+  /* 吸顶：抵消 .view 的 16px 顶部内边距，滚动时标签栏固定、下方内容从遮罩下滚过 */
+  position: sticky;
+  top: -16px;
+  z-index: 30;
+  margin: -16px -36px 0;
+  padding: 16px 36px 16px;
+  background: var(--bg);
+}
 .settings-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
   max-width: 940px;
-  margin-bottom: 16px;
+  margin-bottom: 0;
   padding: 4px;
   border-radius: 12px;
   background: rgba(var(--text-rgb), 0.04);

@@ -2061,7 +2061,7 @@ function settingsTabsHTML() {
 }
 
 function viewSettings() {
-  return `<div class="settings-shell">${settingsTabsHTML()}<div class="settings-pane" id="settingsPane">${settingsPaneHTML()}</div></div>`;
+  return `<div class="settings-shell"><div class="settings-tabs-bar">${settingsTabsHTML()}</div><div class="settings-pane" id="settingsPane">${settingsPaneHTML()}</div></div>`;
 }
 
 function rerenderSettingsPane() {
