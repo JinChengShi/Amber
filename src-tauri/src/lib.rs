@@ -9,9 +9,10 @@ use std::time::Instant;
 use amber_core::audio_export::{self, AudioExportPlan, AudioExportReport, AudioExportRequest, ExportPreset, ExportProgress, FfmpegInfo, ItemOutcome};
 use amber_core::models::*;
 use amber_core::scanner::{self};
+use amber_core::tag_edit::{self, TagReadResult, TagWriteItem, TagWriteResult};
 use amber_core::{covers, lyrics, Amber, EngineEvent, EventCallback};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State};
 
 mod shell_integration;
 
@@ -80,7 +81,20 @@ pub struct AppState {
     /// Audio files passed on the command line at launch ("Open with" / double-click) that the
     /// frontend has not consumed yet.
     pub pending_open: Arc<Mutex<Vec<String>>>,
+    /// Saved main-window geometry while compact (mini) mode is active.
+    pub compact: Arc<Mutex<Option<CompactSaved>>>,
 }
+
+#[derive(Clone, Copy)]
+pub struct CompactSaved {
+    pos: Option<(i32, i32)>,
+    size: Option<(u32, u32)>,
+    maximized: bool,
+}
+
+const COMPACT_WIDTH: f64 = 380.0;
+const COMPACT_BAR_HEIGHT: f64 = 76.0;
+const COMPACT_QUEUE_HEIGHT: f64 = 552.0;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -438,6 +452,193 @@ async fn remove_pending_item(state: State<'_, AppState>, pending_id: i64) -> Cmd
 }
 
 /// Opens a file's folder (selecting it) or opens a folder in the system file manager.
+// ---------------------------------------------------------------------------- tag editor (MusicTag)
+
+/// Expands picked files/folders into a de-duplicated list of editable audio files.
+#[tauri::command]
+async fn tag_collect_paths(paths: Vec<String>) -> CmdResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || tag_edit::collect_audio_files(&paths))
+        .await
+        .map_err(|e| format!("收集文件任务异常：{e}"))
+}
+
+/// Reads editable tags for the given files; failures are reported per file instead of aborting.
+#[tauri::command]
+async fn tag_read_files(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<Vec<TagReadResult>> {
+    let amber = state.amber.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(paths.len());
+        for p in paths {
+            let path = std::path::PathBuf::from(&p);
+            match tag_edit::read_file(&path) {
+                Ok(info) => {
+                    let in_library = {
+                        let db = amber.db.lock().unwrap();
+                        db.track_id_by_path(&p).ok().flatten().is_some()
+                    };
+                    out.push(TagReadResult { path: p, ok: true, error: None, info: Some(info), in_library });
+                }
+                Err(e) => out.push(TagReadResult {
+                    path: p,
+                    ok: false,
+                    error: Some(e),
+                    info: None,
+                    in_library: false,
+                }),
+            }
+        }
+        out
+    })
+    .await
+    .map_err(|e| format!("读取标签任务异常：{e}"))
+}
+
+/// Writes tag fields (and optional cover change) into each file and refreshes library rows.
+/// Every file is written independently; one failure does not stop the rest.
+#[tauri::command]
+async fn tag_write_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<TagWriteItem>,
+) -> CmdResult<Vec<TagWriteResult>> {
+    let amber = state.amber.clone();
+    let (out, library_touched) = tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(items.len());
+        let mut library_touched = false;
+        for item in items {
+            let path = std::path::PathBuf::from(&item.path);
+            match tag_edit::write_file(&path, &item.fields, item.cover.as_ref()) {
+                Ok(info) => {
+                    let updated = {
+                        let db = amber.db.lock().unwrap();
+                        match tag_edit::sync_library_track(&db, &path) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                // The file itself was written; only the index refresh failed.
+                                let _ = e;
+                                false
+                            }
+                        }
+                    };
+                    library_touched |= updated;
+                    out.push(TagWriteResult {
+                        path: item.path,
+                        ok: true,
+                        error: None,
+                        info: Some(info),
+                        library_updated: updated,
+                    });
+                }
+                Err(e) => out.push(TagWriteResult {
+                    path: item.path,
+                    ok: false,
+                    error: Some(e),
+                    info: None,
+                    library_updated: false,
+                }),
+            }
+        }
+        (out, library_touched)
+    })
+    .await
+    .map_err(|e| format!("写入标签任务异常：{e}"))?;
+    if library_touched {
+        let _ = app.emit("library:changed", ());
+    }
+    Ok(out)
+}
+
+/// First embedded cover of a file as a data URL (for the tag editor cover preview).
+#[tauri::command]
+async fn tag_cover_data(path: String) -> CmdResult<Option<String>> {
+    let p = std::path::PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || tag_edit::embedded_cover_data_url(&p))
+        .await
+        .map_err(|e| format!("读取封面任务异常：{e}"))
+}
+
+/// Reads a local image selected as the new cover into a data URL for preview.
+#[tauri::command]
+async fn tag_read_image(path: String) -> CmdResult<String> {
+    let p = std::path::PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || tag_edit::image_data_url(&p))
+        .await
+        .map_err(|e| format!("读取图片任务异常：{e}"))?
+}
+
+// ---------------------------------------------------------------------------- compact (mini) window
+
+/// Controls the frameless compact player window. `mode` is one of:
+/// `enter` (save geometry + shrink to the floating bar), `queue` / `bar` (switch between the
+/// expanded queue panel and the bar), `drag` (let the user drag the frameless window), `exit`
+/// (restore decorations, geometry and maximized state).
+#[tauri::command]
+async fn compact_window(app: AppHandle, state: State<'_, AppState>, mode: String) -> CmdResult<()> {
+    let win = app.get_webview_window("main").ok_or("找不到主窗口")?;
+    match mode.as_str() {
+        "enter" => {
+            let already = state.compact.lock().unwrap().is_some();
+            if !already {
+                let maximized = win.is_maximized().unwrap_or(false);
+                if maximized {
+                    let _ = win.unmaximize();
+                    std::thread::sleep(std::time::Duration::from_millis(90));
+                }
+                let pos = win.outer_position().ok().map(|p| (p.x, p.y));
+                // `set_size` resizes the client (inner) area once decorations are back, so save the
+                // inner size here; restoring it reproduces the exact pre-compact client area.
+                let size = win.inner_size().ok().map(|s| (s.width, s.height));
+                *state.compact.lock().unwrap() = Some(CompactSaved { pos, size, maximized });
+                let _ = win.set_min_size(Some(LogicalSize::new(300.0, 56.0)));
+                let _ = win.set_resizable(false);
+                let _ = win.set_decorations(false);
+                let _ = win.set_shadow(true);
+                let _ = win.set_always_on_top(true);
+                win.set_size(LogicalSize::new(COMPACT_WIDTH, COMPACT_BAR_HEIGHT))
+                    .map_err(e2s)?;
+            }
+            let _ = win.set_focus();
+        }
+        "queue" => {
+            if state.compact.lock().unwrap().is_some() {
+                win.set_size(LogicalSize::new(COMPACT_WIDTH, COMPACT_QUEUE_HEIGHT))
+                    .map_err(e2s)?;
+            }
+        }
+        "bar" => {
+            if state.compact.lock().unwrap().is_some() {
+                win.set_size(LogicalSize::new(COMPACT_WIDTH, COMPACT_BAR_HEIGHT))
+                    .map_err(e2s)?;
+            }
+        }
+        "drag" => {
+            let _ = win.start_dragging();
+        }
+        "exit" => {
+            let saved = state.compact.lock().unwrap().take();
+            let _ = win.set_decorations(true);
+            let _ = win.set_always_on_top(false);
+            let _ = win.set_shadow(false);
+            let _ = win.set_min_size(Some(LogicalSize::new(1024.0, 680.0)));
+            let _ = win.set_resizable(true);
+            if let Some(s) = saved {
+                if let Some((w, h)) = s.size {
+                    let _ = win.set_size(PhysicalSize::new(w, h));
+                }
+                if let Some((x, y)) = s.pos {
+                    let _ = win.set_position(PhysicalPosition::new(x, y));
+                }
+                if s.maximized {
+                    let _ = win.maximize();
+                }
+            }
+            let _ = win.set_focus();
+        }
+        other => return Err(format!("未知的窗口模式：{other}")),
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn reveal_path(path: String) -> CmdResult<()> {
     let p = std::path::Path::new(path.trim());
@@ -1240,6 +1441,7 @@ pub fn run() {
                 scanning: Arc::new(AtomicBool::new(false)),
                 export_jobs: Arc::new(Mutex::new(HashMap::new())),
                 pending_open: Arc::new(Mutex::new(launch_files)),
+                compact: Arc::new(Mutex::new(None)),
             });
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
@@ -1288,6 +1490,12 @@ pub fn run() {
             relink_playlist_apply,
             remove_pending_item,
             reveal_path,
+            tag_collect_paths,
+            tag_read_files,
+            tag_write_files,
+            tag_cover_data,
+            tag_read_image,
+            compact_window,
             export_audio_preview,
             export_audio_start,
             export_audio_cancel,

@@ -358,7 +358,7 @@ pub fn read_local_lyrics_with(audio_path: &Path, read_path: Option<&Path>, track
     // 1. Embedded lyrics in tags.
     if let Ok(tagged) = lofty::read_from_path(read_path.unwrap_or(audio_path)) {
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-            if let Some(raw) = tag.get_string(ItemKey::Lyrics) {
+            if let Some(raw) = tag.get_string(ItemKey::Lyrics).or_else(|| tag.get_string(ItemKey::UnsyncLyrics)) {
                 let raw = raw.trim();
                 if !raw.is_empty() {
                     let lines = parse_lrc(raw);

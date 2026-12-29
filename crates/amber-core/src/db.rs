@@ -461,6 +461,12 @@ impl Db {
     }
 
     /// Marks a track as seen in the current scan generation, forcing a re-index if it was missing.
+    /// Clears the cached cover key for a track (used after tag editing removed embedded art).
+    pub fn clear_track_cover(&self, path: &str) -> Result<()> {
+        self.conn.execute("UPDATE tracks SET cover_key = NULL WHERE path = ?1", params![path])?;
+        Ok(())
+    }
+
     pub fn touch_track(&self, path: &str, scanned_at: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE tracks SET scanned_at = ?2, missing = 0 WHERE path = ?1",

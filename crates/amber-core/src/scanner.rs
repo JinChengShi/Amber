@@ -209,7 +209,9 @@ fn read_track(
                         .and_then(|s| s.trim().get(0..4).and_then(|y| y.parse::<i32>().ok()))
                 })
                 .unwrap_or(0);
-            if clean(tag.get_string(ItemKey::Lyrics)).is_some() {
+            if clean(tag.get_string(ItemKey::Lyrics)).is_some()
+                || clean(tag.get_string(ItemKey::UnsyncLyrics)).is_some()
+            {
                 has_embedded_lyrics = true;
             }
             // Embedded cover art: prefer the front cover, fall back to the first picture.
@@ -296,6 +298,32 @@ fn read_track(
         play_path,
         src_kind,
     })
+}
+
+/// Re-reads tags / cover for one plain audio file and refreshes its existing library row.
+/// Used after the tag editor writes metadata, so albums, artists and search reflect the change.
+/// Returns `true` when a library row existed and was updated.
+pub fn refresh_track(db: &Db, path: &Path) -> Result<bool, String> {
+    if unlock::is_encrypted_path(path) {
+        return Err("加密音频不支持直接写入标签".into());
+    }
+    let path_str = path.to_string_lossy().to_string();
+    if db.track_light(&path_str).map_err(|e| e.to_string())?.is_none() {
+        return Ok(false);
+    }
+    let mut sidecar_cache = HashMap::new();
+    let nt = read_track(
+        path,
+        &db.covers_dir,
+        &db.data_dir,
+        &UnlockOptions::default(),
+        &mut sidecar_cache,
+    )?;
+    if nt.cover_key.is_none() {
+        db.clear_track_cover(&nt.path).map_err(|e| e.to_string())?;
+    }
+    db.upsert_track(&nt, crate::db::now_ms()).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// Scans the given folders, updating the index incrementally. Never writes to audio files.

@@ -136,6 +136,16 @@ export const api = {
   exportDeletePreset: (id) => call('export_delete_preset', { id }),
   exportSuggestDir: () => call('export_suggest_dir'),
 
+  // tag editor (MusicTag-style batch metadata editing)
+  tagCollectPaths: (paths) => call('tag_collect_paths', { paths }),
+  tagReadFiles: (paths) => call('tag_read_files', { paths }),
+  tagWriteFiles: (items) => call('tag_write_files', { items }),
+  tagCoverData: (path) => call('tag_cover_data', { path }),
+  tagReadImage: (path) => call('tag_read_image', { path }),
+
+  // compact (mini) window control
+  compactWindow: (mode) => call('compact_window', { mode }),
+
   // shell integration (Explorer "Open with" / file association)
   takePendingOpen: () => call('take_pending_open'),
   openAudioFiles: (paths) => call('open_audio_files', { paths }),
@@ -184,7 +194,7 @@ export const api = {
 
   // native dialogs
   lastPickDir: (key) => lastPickDir(key) || null,
-  pickAudioFiles: async (title = '选择音频文件（含加密音乐）') => {
+  pickAudioFiles: async (title = '选择音频文件（含加密音乐）', key = 'audioFiles') => {
     const plain = ['mp3', 'flac', 'wav', 'wave', 'ogg', 'oga', 'opus', 'm4a', 'mp4', 'aac', 'aiff', 'aif', 'ape', 'wv', 'dsf', 'dff', 'mka', 'wma'];
     const enc = ['ncm', 'kgm', 'kgma', 'vpr', 'kgg', 'kwm', 'qmc0', 'qmc2', 'qmc3', 'qmc4', 'qmc6', 'qmc8', 'qmcflac', 'qmcogg', 'qflac', 'tkm', 'bkc', 'bkcmp3', 'bkcm4a', 'bkcflac', 'bkcwav', 'bkcape', 'bkcogg', 'bkcwma', 'mmp4', 'mflac', 'mflac0', 'mflac1', 'mflac2', 'mflac4', 'mflaca', 'mflach', 'mflacl', 'mflacm', 'mgg', 'mgg0', 'mgg1', 'mgg2', 'mgg4', 'mgga', 'mggl'];
     try {
@@ -200,12 +210,12 @@ export const api = {
               { name: '普通音频', extensions: plain },
             ],
           },
-          'audioFiles',
+          key,
         ),
       );
       if (!r) return [];
       const list = Array.isArray(r) ? r : [r];
-      rememberPick('audioFiles', list, false);
+      rememberPick(key, list, false);
       return list;
     } catch (e) {
       console.error('pickAudioFiles failed', e);
@@ -276,6 +286,27 @@ export const api = {
       return file;
     } catch (e) {
       console.error('pickFfmpegFile failed', e);
+      return null;
+    }
+  },
+  pickCoverImage: async () => {
+    try {
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath(
+          {
+            directory: false,
+            multiple: false,
+            title: '选择封面图片',
+            filters: [{ name: '图片（JPG / PNG / WebP / GIF / BMP）', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'] }],
+          },
+          'tagCover',
+        ),
+      );
+      const file = typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      if (file) rememberPick('tagCover', file, false);
+      return file;
+    } catch (e) {
+      console.error('pickCoverImage failed', e);
       return null;
     }
   },

@@ -13,6 +13,7 @@ pub mod models;
 pub mod player;
 pub mod playlist_io;
 pub mod scanner;
+pub mod tag_edit;
 pub mod unlock;
 
 use std::path::Path;

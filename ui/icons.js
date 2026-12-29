@@ -48,6 +48,10 @@ const P = {
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.8 12.5a9.4 9.4 0 0 1 12.4 0"/><path d="M9 15.8a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/>',
   grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/>',
+  compact: '<rect x="3.5" y="5" width="12" height="9.5" rx="2"/><rect x="8.5" y="9.5" width="12" height="9.5" rx="2"/>',
+  expand: '<path d="M9 4H4v5"/><path d="M15 20h5v-5"/><path d="M4 4l5.5 5.5"/><path d="M20 20l-5.5-5.5"/>',
+  image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4.5 17l4.8-4.6 3.4 3.2 2.6-2.4 4.2 3.8"/>',
+  tagEdit: '<path d="M4 7.2a2 2 0 0 1 2-2h6.3l4.7 4.7-6.3 6.3H8.4L4 11.9z"/><circle cx="8.3" cy="9.3" r="1.1" fill="currentColor" stroke="none"/><path d="M15.6 14.1l4.2-4.2a1.25 1.25 0 0 1 1.8 1.8l-4.2 4.2-2.4.6z"/>',
 };
 
 export function icon(name, size = 20, cls = '') {

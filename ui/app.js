@@ -92,6 +92,18 @@ const S = {
     imports: {},
     importedIds: [],
   },
+  // 标签编辑（MusicTag 风格）
+  tagedit: {
+    files: [],
+    map: new Map(),
+    selected: new Set(),
+    active: '',
+    filter: '',
+    loading: false,
+    saving: false,
+  },
+  // 精简模式（酷狗式迷你播放条）
+  compact: { on: false, queue: false },
 };
 
 const SOURCE_LABELS = {
@@ -228,7 +240,7 @@ async function openAndPlayFiles(paths) {
 
 function parseHash() {
   const v = (location.hash || '').replace(/^#\/?/, '').trim();
-  const allowed = ['listen', 'albums', 'artists', 'songs', 'genres', 'playlists', 'liked', 'recent', 'top', 'doctor', 'unlock', 'pro', 'settings'];
+  const allowed = ['listen', 'albums', 'artists', 'songs', 'genres', 'playlists', 'liked', 'recent', 'top', 'doctor', 'unlock', 'tagedit', 'pro', 'settings'];
   return { view: allowed.includes(v) ? v : 'albums', params: {} };
 }
 
@@ -381,6 +393,7 @@ function renderSidebar() {
       ${item('playlists', 'queue', '我的歌单', S.playlists.length ? `<span class="nav-count">${S.playlists.length}</span>` : '')}
       ${plItems ? `<div class="nav-sub">${plItems}</div>` : ''}
       <div class="nav-label">工具</div>
+      ${item('tagedit', 'tagEdit', '标签编辑')}
       ${item('unlock', 'lock', '加密音乐解锁')}
       ${item('doctor', 'doctor', '曲库医生', `<span class="nav-badge ${issues === 0 ? 'zero' : ''}">${issues === 0 ? '健康' : issues}</span>`)}
       ${S.pro ? `<div class="nav-label">专业</div>${item('pro', 'wave', '输出与技术')}` : ''}
@@ -429,6 +442,8 @@ function topbarMeta() {
       return { title: '曲库医生', sub: '只读体检 · 不会修改你的文件' };
     case 'unlock':
       return { title: '加密音乐解锁与导出', sub: '本机解密导出 · 不修改源文件' };
+    case 'tagedit':
+      return { title: '标签编辑', sub: '批量读写音频标签 · 保存后写回文件并同步曲库' };
     case 'pro':
       return { title: '输出与技术', sub: '专业模式 · 输入输出规格与曲目参数' };
     case 'settings':
@@ -444,6 +459,7 @@ function renderTopbar() {
     <div class="topbar-title"><h1>${esc(meta.title)}</h1><span class="topbar-sub">${esc(meta.sub || '')}</span></div>
     <div class="topbar-actions">
       <button class="search-trigger" data-action="search" title="在歌曲列表中筛选 (Ctrl+F)">${icon('search', 16)}<span>搜索曲库</span><kbd>Ctrl F</kbd></button>
+      <button class="icon-btn" data-action="compact-enter" title="精简模式 (Ctrl+M)" aria-label="精简模式">${icon('compact', 19)}</button>
       <button class="icon-btn ${S.pro ? 'on' : ''}" data-action="toggle-pro" title="${S.pro ? '退出专业模式' : '进入专业模式'}">${icon('wave', 19)}</button>
     </div>`;
 }
@@ -1661,6 +1677,7 @@ function ensureLyrics(track, force = false) {
     .finally(() => {
       S.lyricsLoading.delete(track.id);
       if (S.player.current?.id === track.id && S.route.view === 'listen') renderLyricsPanelOnly();
+      if (S.compact.on) updateCompactTick();
     });
 }
 
@@ -1735,6 +1752,9 @@ async function render() {
       case 'unlock':
         html = await viewUnlock();
         break;
+      case 'tagedit':
+        html = viewTagEdit();
+        break;
       case 'pro':
         html = viewPro();
         break;
@@ -1761,6 +1781,10 @@ async function render() {
   if (view === 'listen') {
     applyAmbient();
     syncLyrics(true);
+  }
+  if (view === 'tagedit') {
+    refreshTagCoverPreview();
+    syncTagToolbar();
   }
 }
 
@@ -1988,7 +2012,7 @@ function updateSeekbars(snap) {
     const thumb = bar.querySelector('.sb-thumb');
     if (fill) fill.style.width = `${pct}%`;
     if (thumb) thumb.style.left = `${pct}%`;
-    const wrap = bar.closest('.pb-progress, .np-seek');
+    const wrap = bar.closest('.pb-progress, .np-seek, .cmpq-progress');
     if (wrap) {
       const cur = wrap.querySelector('.time.cur');
       if (cur) cur.textContent = fmtTime(pos);
@@ -2043,6 +2067,14 @@ async function applySnapshot(snap) {
       await render();
     }
     if (queueOpen) refreshQueuePanel();
+    if (S.compact.on) {
+      if (S.compact.queue) {
+        try {
+          S.queue = await api.playerQueue();
+        } catch {}
+      }
+      renderCompact();
+    }
     if (snap.status === 'error' && snap.error) toast(snap.error, 'err', 4200);
   } else {
     if (structural) {
@@ -2050,8 +2082,10 @@ async function applySnapshot(snap) {
       updateSidebarOutput();
       if (snap.status === 'error' && snap.error && prev.error !== snap.error) toast(snap.error, 'err', 4200);
       if (queueOpen) refreshQueuePanel();
+      if (S.compact.on) renderCompact();
     }
     if (S.route.view === 'listen') syncLyrics();
+    if (S.compact.on) updateCompactTick();
   }
 }
 
@@ -2114,7 +2148,17 @@ function syncLikeButtons(id) {
         npBtn.title = liked ? '取消喜欢' : '喜欢';
       }
     }
+    document.querySelectorAll('.compact-root [data-action="like-current"]').forEach((b) => {
+      b.classList.toggle('liked', liked);
+      b.innerHTML = icon(liked ? 'heartFilled' : 'heart', 18);
+      b.title = liked ? '取消喜欢' : '喜欢';
+    });
   }
+  document.querySelectorAll(`.compact-root [data-action="like"][data-id="${id}"]`).forEach((b) => {
+    b.classList.toggle('liked', liked);
+    b.innerHTML = icon(liked ? 'heartFilled' : 'heart', 14);
+    b.title = liked ? '取消喜欢' : '喜欢';
+  });
 }
 
 // ---------------------------------------------------------------------------- queue panel
@@ -4835,8 +4879,13 @@ async function registerBackendEvents() {
       let el = document.getElementById('dropOverlay');
       if (on) {
         const unlockMode = S.route.view === 'unlock';
-        const title = unlockMode ? '松开以添加要解锁的音乐' : '松开以导入歌单';
-        const sub = unlockMode ? '支持音频文件与文件夹（NCM / KGM·KGMA / VPR / KGG / KWM / QMC·mflac 等）' : '支持 M3U8 / M3U / JSON / CSV（TXT 仅供阅读，不能导入）';
+        const tagMode = S.route.view === 'tagedit';
+        const title = unlockMode ? '松开以添加要解锁的音乐' : tagMode ? '松开以添加要编辑标签的音频' : '松开以导入歌单';
+        const sub = unlockMode
+          ? '支持音频文件与文件夹（NCM / KGM·KGMA / VPR / KGG / KWM / QMC·mflac 等）'
+          : tagMode
+            ? '支持 MP3 / FLAC / WAV / M4A / OGG / APE / AIFF 等普通音频文件与文件夹'
+            : '支持 M3U8 / M3U / JSON / CSV（TXT 仅供阅读，不能导入）';
         if (!el) {
           el = document.createElement('div');
           el.id = 'dropOverlay';
@@ -4857,6 +4906,10 @@ async function registerBackendEvents() {
       if (!paths.length) return;
       if (S.route.view === 'unlock') {
         await addUnlockPaths(paths);
+        return;
+      }
+      if (S.route.view === 'tagedit') {
+        await addTagPaths(paths);
         return;
       }
       const files = paths.filter((p) => /\.(m3u8?|json|csv|txt)$/i.test(p));
@@ -4938,11 +4991,24 @@ function bindGlobalEvents() {
   });
 
   document.addEventListener('dblclick', (e) => {
+    if (S.compact.on) {
+      // 双击迷你播放条空白处返回完整界面（按钮区域除外）
+      if (e.target.closest('.cmp-bar') && !e.target.closest('button')) exitCompact();
+      return;
+    }
     const row = rowOf(e.target);
     if (!row || fromRowControl(e.target)) return;
     const ctx = row.dataset.ctx;
     if (!ctx) return;
     playContext(ctx, Number(row.dataset.index || 0));
+  });
+
+  // 精简模式窗口没有系统标题栏：在 .cmp-drag 区域按下左键即调用系统拖动
+  document.addEventListener('mousedown', (e) => {
+    if (!S.compact.on || e.button !== 0) return;
+    const zone = e.target.closest('.cmp-drag');
+    if (!zone || e.target.closest('button')) return;
+    api.compactWindow('drag').catch(() => {});
   });
 
   document.addEventListener('change', (e) => {
@@ -4974,6 +5040,15 @@ function bindGlobalEvents() {
       return;
     }
     if (e.target.matches('.list-filter-input')) applyDomFilter(e.target);
+    if (e.target.matches('[data-tag-field]')) {
+      onTagFieldInput(e.target);
+      return;
+    }
+    if (e.target.id === 'tagFilterInput') {
+      S.tagedit.filter = e.target.value;
+      renderTagTableBody();
+      return;
+    }
   });
 
   // Seekbar dragging
@@ -5055,6 +5130,11 @@ function bindGlobalEvents() {
       }
     }
     if (e.key === 'Escape') {
+      if (S.compact.on) {
+        if (S.compact.queue) toggleCompactQueue(false);
+        else exitCompact();
+        return;
+      }
       if (ctxMenuEl) {
         closeCtxMenu();
         return;
@@ -5080,6 +5160,17 @@ function bindGlobalEvents() {
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      if (S.compact.on) exitCompact();
+      else enterCompact();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 's' && S.route.view === 'tagedit') {
+      e.preventDefault();
+      saveTagEdits();
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       focusSongsFilter().catch(() => {});
@@ -5139,7 +5230,7 @@ function seekFromEvent(e) {
   const thumb = bar.querySelector('.sb-thumb');
   if (fill) fill.style.width = `${ratio * 100}%`;
   if (thumb) thumb.style.left = `${ratio * 100}%`;
-  const wrap = bar.closest('.pb-progress, .np-seek');
+  const wrap = bar.closest('.pb-progress, .np-seek, .cmpq-progress');
   if (wrap) {
     const cur = wrap.querySelector('.time.cur');
     if (cur) cur.textContent = fmtTime(ms);
@@ -5227,6 +5318,7 @@ async function handleAction(action, el, e) {
         try {
           await api.setMode(mode);
           await refreshPlayer();
+          if (S.compact.on) renderCompact();
         } catch (err) {
           toast(err.message, 'err');
         }
@@ -5236,6 +5328,7 @@ async function handleAction(action, el, e) {
         const v = (S.player.volume ?? 0.8) > 0 ? 0 : S.lastVolume || 0.8;
         await api.setVolume(v);
         await refreshPlayer();
+        if (S.compact.on) renderCompact();
         break;
       }
       case 'toggle-pro':
@@ -5442,8 +5535,19 @@ async function handleAction(action, el, e) {
       case 'play-index': {
         const idx = Number(d.index);
         await api.playIndex(idx);
-        closeQueuePanel();
-        await refreshPlayer();
+        if (S.compact.on) {
+          await refreshPlayer();
+          if (S.compact.queue) {
+            try {
+              S.queue = await api.playerQueue();
+            } catch {}
+          }
+          renderCompact();
+          requestAnimationFrame(() => document.querySelector('.cmpq-row.current')?.scrollIntoView({ block: 'nearest' }));
+        } else {
+          closeQueuePanel();
+          await refreshPlayer();
+        }
         break;
       }
       case 'like':
@@ -5597,12 +5701,943 @@ async function handleAction(action, el, e) {
       case 'welcome-skip':
         await onWelcomeSkip();
         break;
+      case 'compact-enter':
+        await enterCompact();
+        break;
+      case 'compact-exit':
+        await exitCompact();
+        break;
+      case 'compact-queue-open':
+        await toggleCompactQueue(true);
+        break;
+      case 'compact-queue-close':
+        await toggleCompactQueue(false);
+        break;
+      case 'tag-add-files':
+        await pickTagFiles();
+        break;
+      case 'tag-add-folder':
+        await pickTagFolder();
+        break;
+      case 'tag-save':
+        await saveTagEdits();
+        break;
+      case 'tag-revert':
+        revertTagEdits();
+        break;
+      case 'tag-remove-selected':
+        removeSelectedTagFiles();
+        break;
+      case 'tag-clear':
+        await clearTagFiles();
+        break;
+      case 'tag-select-row':
+        selectTagRow(d.path, e);
+        break;
+      case 'tag-toggle-check':
+        toggleTagCheck(d.path);
+        break;
+      case 'tag-check-all':
+        toggleAllTagRows();
+        break;
+      case 'tag-cover-pick':
+        await pickTagCover();
+        break;
+      case 'tag-cover-remove':
+        removeTagCover();
+        break;
       default:
         console.warn('unknown action', action);
     }
   } catch (err) {
     console.error('action failed', action, err);
     toast(err?.message || String(err), 'err');
+  }
+}
+
+// ---------------------------------------------------------------------------- compact (mini) mode
+
+const COMPACT_NEXT_MODE = { order: 'repeat_all', repeat_all: 'repeat_one', repeat_one: 'shuffle', shuffle: 'order' };
+
+function compactNextMode(mode) {
+  return COMPACT_NEXT_MODE[mode] || 'repeat_all';
+}
+
+async function enterCompact() {
+  if (S.compact.on) return;
+  closeQueuePanel();
+  if (hasOpenModal()) closeTopModal();
+  closeCtxMenu();
+  S.modeMenuOpen = false;
+  try {
+    await api.compactWindow('enter');
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+    return;
+  }
+  S.compact.on = true;
+  S.compact.queue = false;
+  document.body.classList.add('compact-mode');
+  if (S.player.current) ensureLyrics(S.player.current);
+  renderCompact(false);
+  updateCompactTick();
+}
+
+async function exitCompact() {
+  if (!S.compact.on) return;
+  S.compact.on = false;
+  S.compact.queue = false;
+  document.body.classList.remove('compact-mode');
+  const root = $('compactRoot');
+  if (root) {
+    root.hidden = true;
+    root.innerHTML = '';
+    root.classList.remove('queue-open');
+  }
+  try {
+    await api.compactWindow('exit');
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+  }
+  renderPlaybar();
+}
+
+async function toggleCompactQueue(open) {
+  if (!S.compact.on) return;
+  const want = open ?? !S.compact.queue;
+  if (want === S.compact.queue) return;
+  try {
+    await api.compactWindow(want ? 'queue' : 'bar');
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+    return;
+  }
+  S.compact.queue = want;
+  if (want) {
+    try {
+      S.queue = await api.playerQueue();
+    } catch {
+      S.queue = { items: [], index: 0, order: [], shuffle: false };
+    }
+    renderCompact(false);
+    requestAnimationFrame(() => document.querySelector('.cmpq-row.current')?.scrollIntoView({ block: 'center' }));
+  } else {
+    renderCompact(false);
+  }
+}
+
+function compactBarHTML() {
+  const p = S.player;
+  const t = p.current;
+  if (!t) {
+    return `<div class="cmp-bar cmp-drag">
+      <div class="cmp-cover">${coverHTML(null, '琥', 'cmp-cover-art')}</div>
+      <div class="cmp-main">
+        <div class="cmp-title">还没有播放</div>
+        <div class="cmp-sub" id="cmpLyric">从曲库挑一首歌开始</div>
+      </div>
+      <div class="cmp-actions">
+        <button class="cmp-btn cmp-expand" data-action="compact-exit" title="退出精简模式 (Ctrl+M)">${icon('expand', 17)}</button>
+      </div>
+      <div class="cmp-progress"><div class="cmp-fill" id="cmpFill"></div></div>
+    </div>`;
+  }
+  const liked = S.liked.has(t.id);
+  return `<div class="cmp-bar cmp-drag">
+    <div class="cmp-cover">${coverHTML(t.coverKey, t.album || t.title, 'cmp-cover-art')}</div>
+    <div class="cmp-main">
+      <div class="cmp-title" title="${esc(t.title)} - ${esc(t.artist)}">${esc(t.title)}<span class="cmp-dash"> - </span>${esc(t.artist)}</div>
+      <div class="cmp-sub" id="cmpLyric"></div>
+    </div>
+    <div class="cmp-actions">
+      <button class="cmp-btn ${liked ? 'liked' : ''}" data-action="like-current" title="${liked ? '取消喜欢' : '喜欢'}">${icon(liked ? 'heartFilled' : 'heart', 18)}</button>
+      <button class="cmp-btn" data-action="compact-queue-open" title="播放队列">${icon('queue', 18)}</button>
+      <button class="cmp-btn cmp-expand" data-action="compact-exit" title="退出精简模式 (Ctrl+M)">${icon('expand', 17)}</button>
+    </div>
+    <div class="cmp-progress"><div class="cmp-fill" id="cmpFill"></div></div>
+  </div>`;
+}
+
+function compactQueueHTML() {
+  const q = S.queue || { items: [], index: 0 };
+  const p = S.player;
+  const t = p.current;
+  const liked = t ? S.liked.has(t.id) : false;
+  const playing = p.status === 'playing';
+  const mode = currentPlayMode(p);
+  const modeInfo = PLAY_MODES.find((m) => m.id === mode) || PLAY_MODES[0];
+  const vol = p.volume ?? 0.8;
+  const rows = (q.items || [])
+    .map((it, i) => {
+      const isCur = i === q.index;
+      const lk = S.liked.has(it.id);
+      return `<div class="cmpq-row ${isCur ? 'current' : ''}" data-action="play-index" data-index="${i}" data-ctx="queue" data-track-id="${it.id}">
+        <span class="cmpq-idx">${i + 1}</span>
+        <button class="cmpq-heart ${lk ? 'liked' : ''}" data-action="like" data-id="${it.id}" title="${lk ? '取消喜欢' : '喜欢'}">${icon(lk ? 'heartFilled' : 'heart', 14)}</button>
+        <div class="cmpq-name" title="${esc(it.title)} - ${esc(it.artist)}">${esc(it.title)} - ${esc(it.artist)}</div>
+        <span class="cmpq-dur">${fmtTime(it.durationMs)}</span>
+      </div>`;
+    })
+    .join('');
+  return `<div class="cmpq">
+    <div class="cmpq-head cmp-drag">
+      <button class="cmpq-icon" data-action="compact-queue-close" title="收起队列">${icon('chevronDown', 18)}</button>
+      <div class="cmpq-title">${icon('queue', 16)}<span>播放队列</span></div>
+      <button class="cmpq-link" data-action="compact-exit" title="回到完整界面">全屏 ${icon('chevronRight', 13)}</button>
+    </div>
+    <div class="cmpq-list" id="cmpqList">${rows || '<div class="cmpq-empty">队列是空的<br/>在曲库里挑一首歌开始播放</div>'}</div>
+    <div class="cmpq-foot">
+      <div class="cmpq-progress">
+        <span class="time cur">${fmtTime(p.positionMs)}</span>
+        ${seekbarHTML('cmpq')}
+        <span class="time dur">${fmtTime(p.durationMs)}</span>
+      </div>
+      <div class="cmpq-ctrls">
+        <button class="cmpq-icon" data-action="set-mode" data-mode="${compactNextMode(mode)}" title="播放模式：${modeInfo.label}（点击切换）">${icon(modeInfo.icon, 17)}${mode === 'repeat_one' ? '<span class="rep-one">1</span>' : ''}</button>
+        <button class="cmpq-icon" data-action="toggle-mute" title="${vol === 0 ? '取消静音' : '静音'}">${icon(vol === 0 ? 'mute' : 'volume', 17)}</button>
+        <button class="cmpq-icon" data-action="prev" title="上一首">${icon('prev', 20)}</button>
+        <button class="cmpq-play" data-action="toggle" title="播放 / 暂停 (空格)">${icon(playing ? 'pause' : 'play', 21)}</button>
+        <button class="cmpq-icon" data-action="next" title="下一首">${icon('next', 20)}</button>
+        <button class="cmpq-icon ${liked ? 'liked' : ''}" data-action="like-current" title="${liked ? '取消喜欢' : '喜欢'}">${icon(liked ? 'heartFilled' : 'heart', 17)}</button>
+        <button class="cmpq-icon" data-action="compact-queue-close" title="收起队列">${icon('queue', 17)}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function compactCurrentLyric() {
+  const t = S.player.current;
+  if (!t) return '从曲库挑一首歌开始';
+  const doc = S.lyricsCache.get(t.id);
+  if (!doc) return S.lyricsLoading.has(t.id) ? '歌词加载中…' : '';
+  const lines = doc.lines || [];
+  if (!lines.length) return '暂无歌词';
+  const synced = doc.kind === 'synced' && lines.some((l) => l.timeMs > 0);
+  if (synced) {
+    const pos = (S.player.positionMs || 0) + 100;
+    let cur = '';
+    for (const l of lines) {
+      if (l.timeMs > 0 && l.timeMs <= pos) {
+        if (l.text) cur = l.text;
+      }
+    }
+    return cur || (lines.find((l) => l.timeMs > 0)?.text ?? lines[0].text ?? '');
+  }
+  return lines[0].text || (doc.message || '暂无歌词');
+}
+
+function updateCompactTick() {
+  if (!S.compact.on) return;
+  const p = S.player;
+  const pos = p.positionMs || 0;
+  const dur = p.durationMs || 0;
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+  const fill = $('cmpFill');
+  if (fill) fill.style.width = `${pct}%`;
+  const ly = $('cmpLyric');
+  if (ly) {
+    const txt = compactCurrentLyric();
+    if (ly.textContent !== txt) ly.textContent = txt;
+  }
+}
+
+function renderCompact(preserveScroll = true) {
+  const root = $('compactRoot');
+  if (!root) return;
+  if (!S.compact.on) {
+    root.hidden = true;
+    root.innerHTML = '';
+    return;
+  }
+  const oldList = root.querySelector('#cmpqList');
+  const keepTop = preserveScroll && oldList ? oldList.scrollTop : null;
+  root.hidden = false;
+  root.classList.toggle('queue-open', !!S.compact.queue);
+  root.innerHTML = S.compact.queue ? compactQueueHTML() : compactBarHTML();
+  hydrateCovers(root);
+  const newList = root.querySelector('#cmpqList');
+  if (newList && keepTop != null) newList.scrollTop = keepTop;
+  updateCompactTick();
+}
+
+// ---------------------------------------------------------------------------- tag editor (MusicTag)
+
+const TAG_TOP_FIELDS = [
+  { key: 'title', label: '标题', ph: '歌曲标题' },
+  { key: 'artist', label: '艺术家', ph: '歌手' },
+  { key: 'album', label: '专辑', ph: '专辑名' },
+];
+const TAG_NUM_FIELDS = [
+  { key: 'year', label: '年份', ph: '2024' },
+  { key: 'track_no', label: '音轨号', ph: '1' },
+  { key: 'disc_no', label: '碟号', ph: '1' },
+];
+const TAG_MID_FIELDS = [
+  { key: 'genre', label: '风格', ph: 'Pop / Rock / 民谣…' },
+  { key: 'album_artist', label: '专辑艺术家', ph: '专辑艺人' },
+  { key: 'composer', label: '作曲家', ph: '作曲' },
+  { key: 'lyricist', label: '作词家', ph: '作词' },
+  { key: 'comment', label: '注释', ph: '备注信息' },
+];
+const TAG_ALL_KEYS = [...TAG_TOP_FIELDS, ...TAG_NUM_FIELDS, ...TAG_MID_FIELDS].map((d) => d.key).concat('lyrics');
+const TAG_TABLE_COLS = [
+  { key: 'title', label: '标题' },
+  { key: 'artist', label: '艺术家' },
+  { key: 'album', label: '专辑' },
+  { key: 'album_artist', label: '专辑艺术家' },
+  { key: 'year', label: '年份' },
+  { key: 'track_no', label: '音轨号' },
+  { key: 'disc_no', label: '碟号' },
+];
+
+function tagSelectedFiles() {
+  const td = S.tagedit;
+  return td.files.filter((f) => td.selected.has(f.path));
+}
+
+function tagActiveFile() {
+  const td = S.tagedit;
+  if (td.selected.size !== 1) return null;
+  return td.map.get([...td.selected][0]) || null;
+}
+
+function tagDirty(f) {
+  if (!f) return false;
+  if (f.coverEdit && (f.coverEdit.action === 'set' || f.coverEdit.action === 'remove')) return true;
+  for (const k of TAG_ALL_KEYS) {
+    if ((f.cur[k] ?? '') !== (f.orig[k] ?? '')) return true;
+  }
+  return false;
+}
+
+function tagFieldCommon(field) {
+  const sel = tagSelectedFiles();
+  if (!sel.length) return { value: '', mixed: false, empty: true };
+  const first = sel[0].cur[field] ?? '';
+  const mixed = sel.some((f) => (f.cur[field] ?? '') !== first);
+  return { value: mixed ? '' : first, mixed, empty: !mixed && !first };
+}
+
+function tagFieldsHTML() {
+  const td = S.tagedit;
+  const sel = tagSelectedFiles();
+  const disabled = sel.length && !td.saving ? '' : 'disabled';
+  const inputRow = (def) => {
+    const c = tagFieldCommon(def.key);
+    return `<label class="tf-row"><span class="tf-label">${def.label}</span><input class="input tf-input ${c.mixed ? 'mixed' : ''}" data-tag-field="${def.key}" value="${esc(c.mixed ? '' : c.value)}" placeholder="${esc(c.mixed ? '多个值，输入以统一' : def.ph)}" ${disabled} autocomplete="off" spellcheck="false" /></label>`;
+  };
+  const numRows = TAG_NUM_FIELDS.map((def) => {
+    const c = tagFieldCommon(def.key);
+    return `<label class="tf-num"><span class="tf-label">${def.label}</span><input class="input tf-input ${c.mixed ? 'mixed' : ''}" data-tag-field="${def.key}" value="${esc(c.mixed ? '' : c.value)}" placeholder="${esc(c.mixed ? '多个值' : def.ph)}" ${disabled} autocomplete="off" /></label>`;
+  }).join('');
+  const lyrics = tagFieldCommon('lyrics');
+  return `
+    ${TAG_TOP_FIELDS.map(inputRow).join('')}
+    <div class="tf-nums">${numRows}</div>
+    ${TAG_MID_FIELDS.map(inputRow).join('')}
+    <label class="tf-row tf-lyrics-row"><span class="tf-label">歌词</span><textarea class="textarea tf-input tf-lyrics ${lyrics.mixed ? 'mixed' : ''}" data-tag-field="lyrics" placeholder="${esc(lyrics.mixed ? '多个值，输入以统一（支持 LRC 时间轴）' : '内嵌歌词，支持 LRC 时间轴；留空则清除')}" ${disabled} spellcheck="false">${esc(lyrics.mixed ? '' : lyrics.value)}</textarea></label>`;
+}
+
+function tagPreviewCover(file) {
+  if (!file) return null;
+  if (file.coverEdit?.action === 'set') return file.coverEdit.preview || null;
+  if (file.coverEdit?.action === 'remove') return null;
+  return file.coverUrl || null;
+}
+
+function tagCoverPreviewHTML() {
+  const td = S.tagedit;
+  const sel = tagSelectedFiles();
+  if (!sel.length) return `<div class="tags-cover-ph">${icon('image', 30)}<span>未选择文件</span></div>`;
+  const f = tagActiveFile() || sel[0];
+  const hasPending = !!f.coverEdit;
+  const url = tagPreviewCover(f);
+  if (url) return `<img src="${esc(url)}" alt="封面预览" draggable="false" />`;
+  if (!hasPending && td.selected.size === 1 && f.coverUrl === undefined) {
+    return `<div class="tags-cover-ph">${icon('image', 30)}<span>读取封面…</span></div>`;
+  }
+  return `<div class="tags-cover-ph">${icon('image', 30)}<span>没有封面</span></div>`;
+}
+
+function tagCoverHintText() {
+  const sel = tagSelectedFiles();
+  if (!sel.length) return '选中文件后可更换封面';
+  const pending = sel.filter((f) => f.coverEdit?.action === 'set' || f.coverEdit?.action === 'remove').length;
+  if (pending) return `封面改动将应用到 ${pending} 个文件，保存后写入`;
+  if (sel.length > 1) return `已选 ${sel.length} 首；更换封面会应用到全部所选文件`;
+  return '封面改动在保存后写入文件';
+}
+
+async function refreshTagCoverPreview() {
+  const td = S.tagedit;
+  const box = $('tagCover');
+  if (!box) return;
+  const sel = tagSelectedFiles();
+  const hint = $('tagCoverHint');
+  if (hint) hint.textContent = tagCoverHintText();
+  if (sel.length !== 1) {
+    box.innerHTML = tagCoverPreviewHTML();
+    return;
+  }
+  const f = sel[0];
+  box.innerHTML = tagCoverPreviewHTML();
+  if (f.coverEdit || f.coverUrl !== undefined) return;
+  const path = f.path;
+  try {
+    const url = await api.tagCoverData(path);
+    f.coverUrl = url || null;
+  } catch {
+    f.coverUrl = null;
+  }
+  if (S.tagedit === td && S.tagedit.selected.size === 1 && S.tagedit.map.get(path) === f) {
+    const b = $('tagCover');
+    if (b) b.innerHTML = tagCoverPreviewHTML();
+  }
+}
+
+function tagCountText() {
+  const td = S.tagedit;
+  if (td.loading) return '正在读取标签…';
+  if (!td.files.length) return '尚未添加文件';
+  const dirty = td.files.filter(tagDirty).length;
+  return `共 ${td.files.length} 首${td.selected.size ? ` · 已选 ${td.selected.size} 首` : ''}${dirty ? ` · 待保存 ${dirty} 首` : ''}`;
+}
+
+function tagVisibleFiles() {
+  const td = S.tagedit;
+  const q = td.filter.trim().toLowerCase();
+  if (!q) return td.files;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return td.files.filter((f) => {
+    const hay = `${f.filename} ${f.dir} ${f.cur.title || ''} ${f.cur.artist || ''} ${f.cur.album || ''} ${f.cur.album_artist || ''}`.toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
+function tagRowStatusHTML(f) {
+  if (f.saving) return `<span class="tt-st saving">保存中…</span>`;
+  if (f.error) return `<span class="tt-st err" title="${esc(f.error)}">失败</span>`;
+  if (tagDirty(f)) return `<span class="tt-st dirty">未保存</span>`;
+  if (f.savedAt) return `<span class="tt-st ok">已保存</span>`;
+  if (f.inLibrary === false) return `<span class="tt-st muted">未入库</span>`;
+  return `<span class="tt-st muted">—</span>`;
+}
+
+function tagRowsHTML(list) {
+  const td = S.tagedit;
+  if (!list.length) {
+    return `<tr class="tt-nofilter"><td colspan="12">没有符合筛选条件的文件</td></tr>`;
+  }
+  return list
+    .map((f) => {
+      const sel = td.selected.has(f.path);
+      const active = td.active === f.path;
+      const dirty = tagDirty(f);
+      const cells = TAG_TABLE_COLS.map((c) => {
+        const v = f.cur[c.key] ?? '';
+        const changed = (f.cur[c.key] ?? '') !== (f.orig[c.key] ?? '');
+        return `<td data-cell="${c.key}" class="${changed ? 'changed' : ''}" title="${esc(v)}">${esc(v)}</td>`;
+      }).join('');
+      return `<tr data-tag-path="${esc(f.path)}" class="${sel ? 'sel' : ''} ${active ? 'active' : ''} ${dirty ? 'dirty' : ''}" data-action="tag-select-row" data-path="${esc(f.path)}">
+        <td class="tt-check"><span class="tt-checkbox ${sel ? 'on' : ''}" role="checkbox" aria-checked="${sel}" data-action="tag-toggle-check" data-path="${esc(f.path)}"></span></td>
+        <td class="tt-file" title="${esc(f.path)}"><span class="tt-fname">${esc(f.filename)}</span><span class="tt-dir">${esc(f.dir)}</span></td>
+        <td class="tt-fmt">${esc(f.tagFormat || '—')}<span class="tt-ext">${esc(f.format || '')}</span></td>
+        ${cells}
+        <td class="tt-dur">${fmtTime(f.durationMs)}</td>
+        <td class="tt-status" data-cell="__status">${tagRowStatusHTML(f)}</td>
+      </tr>`;
+    })
+    .join('');
+}
+
+function tagTableHTML() {
+  const td = S.tagedit;
+  if (!td.files.length) {
+    return `<div class="tags-empty">
+      <div class="tags-empty-ic">${icon('tagEdit', 36)}</div>
+      <h3>${td.loading ? '正在读取标签…' : '把要编辑的音乐加进来'}</h3>
+      <p>支持 MP3、FLAC、WAV、M4A、OGG、APE、AIFF 等普通音频。添加文件或文件夹（也可以直接拖进窗口），在左侧修改字段，保存后写回文件标签并同步曲库；加密音乐请先到「加密音乐解锁」导出为普通音频。</p>
+      <div class="tags-empty-actions">
+        <button class="btn primary" data-action="tag-add-folder" ${td.loading ? 'disabled' : ''}>${icon('folder', 16)} 添加文件夹</button>
+        <button class="btn soft" data-action="tag-add-files" ${td.loading ? 'disabled' : ''}>${icon('plus', 16)} 添加文件</button>
+      </div>
+    </div>`;
+  }
+  return `<table class="tags-table">
+    <thead><tr>
+      <th class="tt-check"><span class="tt-checkbox" id="tagCheckAll" role="checkbox" aria-label="全选当前列表" data-action="tag-check-all"></span></th>
+      <th class="tt-file">文件名</th>
+      <th>标签格式</th>
+      ${TAG_TABLE_COLS.map((c) => `<th data-col="${c.key}">${c.label}</th>`).join('')}
+      <th>时长</th>
+      <th>状态</th>
+    </tr></thead>
+    <tbody id="tagListBody">${tagRowsHTML(tagVisibleFiles())}</tbody>
+  </table>`;
+}
+
+function viewTagEdit() {
+  const td = S.tagedit;
+  const sel = tagSelectedFiles();
+  const dirty = td.files.filter(tagDirty).length;
+  const busy = td.saving;
+  return `<div class="tags-page">
+    <div class="tags-toolbar">
+      <div class="tags-tools">
+        <button class="btn soft sm" data-action="tag-add-files" ${busy ? 'disabled' : ''}>${icon('plus', 15)} 添加文件</button>
+        <button class="btn soft sm" data-action="tag-add-folder" ${busy ? 'disabled' : ''}>${icon('folder', 15)} 添加文件夹</button>
+        <span class="tags-sep"></span>
+        <button class="btn primary sm" data-action="tag-save" id="tagSaveBtn" ${dirty && !busy ? '' : 'disabled'}>${icon('check', 15)} <span id="tagSaveLabel">保存更改${dirty ? ` (${dirty})` : ''}</span></button>
+        <button class="btn ghost sm" data-action="tag-revert" id="tagRevertBtn" ${dirty && !busy ? '' : 'disabled'}>撤销更改</button>
+        <button class="btn ghost sm" data-action="tag-remove-selected" id="tagRemoveBtn" ${sel.length && !busy ? '' : 'disabled'}>移除所选</button>
+        <button class="btn ghost sm" data-action="tag-clear" id="tagClearBtn" ${td.files.length && !busy ? '' : 'disabled'}>清空列表</button>
+      </div>
+      <div class="tags-tool-right">
+        <span class="tags-count" id="tagCount">${esc(tagCountText())}</span>
+        <input class="input tags-filter" id="tagFilterInput" placeholder="筛选：文件、标题、艺术家…" value="${esc(td.filter)}" ${td.files.length ? '' : 'disabled'} autocomplete="off" spellcheck="false" />
+      </div>
+    </div>
+    <div class="tags-body">
+      <aside class="tags-side">
+        <div class="tags-side-scroll" id="tagFields">${tagFieldsHTML()}</div>
+        <div class="tags-cover-box">
+          <div class="tags-cover" id="tagCover">${tagCoverPreviewHTML()}</div>
+          <div class="tags-cover-main">
+            <div class="tags-cover-btns">
+              <button class="btn soft sm" data-action="tag-cover-pick" ${sel.length && !busy ? '' : 'disabled'}>${icon('image', 15)} 更换封面…</button>
+              <button class="btn ghost sm" data-action="tag-cover-remove" ${sel.length && !busy ? '' : 'disabled'}>移除封面</button>
+            </div>
+            <div class="tags-cover-hint" id="tagCoverHint">${esc(tagCoverHintText())}</div>
+          </div>
+        </div>
+      </aside>
+      <section class="tags-table-wrap" id="tagTableWrap">${tagTableHTML()}</section>
+    </div>
+  </div>`;
+}
+
+function renderTagTableBody() {
+  const td = S.tagedit;
+  const wrap = $('tagTableWrap');
+  if (!wrap) return;
+  if (!td.files.length) {
+    wrap.innerHTML = tagTableHTML();
+    return;
+  }
+  let body = $('tagListBody');
+  if (!body) {
+    wrap.innerHTML = tagTableHTML();
+    body = $('tagListBody');
+  }
+  if (body) body.innerHTML = tagRowsHTML(tagVisibleFiles());
+  updateTagCheckAllState();
+}
+
+function renderTagFieldsPanel() {
+  const host = $('tagFields');
+  if (!host) return;
+  host.innerHTML = tagFieldsHTML();
+  const hint = $('tagCoverHint');
+  if (hint) hint.textContent = tagCoverHintText();
+}
+
+function updateTagCheckAllState() {
+  const all = $('tagCheckAll');
+  if (!all) return;
+  const td = S.tagedit;
+  const vis = tagVisibleFiles();
+  const picked = vis.filter((f) => td.selected.has(f.path)).length;
+  all.classList.toggle('on', vis.length > 0 && picked === vis.length);
+  all.classList.toggle('partial', picked > 0 && picked < vis.length);
+  all.setAttribute('aria-checked', picked === 0 ? 'false' : picked === vis.length ? 'true' : 'mixed');
+}
+
+function syncTagSelectionDom() {
+  const td = S.tagedit;
+  document.querySelectorAll('#tagListBody tr[data-tag-path]').forEach((tr) => {
+    const p = tr.dataset.tagPath;
+    const on = td.selected.has(p);
+    tr.classList.toggle('sel', on);
+    tr.classList.toggle('active', td.active === p);
+    const cb = tr.querySelector('.tt-checkbox');
+    if (cb) {
+      cb.classList.toggle('on', on);
+      cb.setAttribute('aria-checked', String(on));
+    }
+  });
+  updateTagCheckAllState();
+}
+
+function syncTagRowsState() {
+  const td = S.tagedit;
+  document.querySelectorAll('#tagListBody tr[data-tag-path]').forEach((tr) => {
+    const f = td.map.get(tr.dataset.tagPath);
+    if (!f) return;
+    tr.classList.toggle('dirty', tagDirty(f));
+    const st = tr.querySelector('[data-cell="__status"]');
+    if (st) st.innerHTML = tagRowStatusHTML(f);
+  });
+}
+
+function syncTagToolbar() {
+  const td = S.tagedit;
+  const sel = tagSelectedFiles();
+  const dirty = td.files.filter(tagDirty).length;
+  const count = $('tagCount');
+  if (count) count.textContent = tagCountText();
+  const setDisabled = (id, disabled) => {
+    const b = $(id);
+    if (b) b.disabled = !!disabled;
+  };
+  setDisabled('tagSaveBtn', !dirty || td.saving);
+  setDisabled('tagRevertBtn', !dirty || td.saving);
+  setDisabled('tagRemoveBtn', !sel.length || td.saving);
+  setDisabled('tagClearBtn', !td.files.length || td.saving);
+  const lbl = $('tagSaveLabel');
+  if (lbl) lbl.textContent = `保存更改${dirty ? ` (${dirty})` : ''}`;
+  const filter = $('tagFilterInput');
+  if (filter) filter.disabled = !td.files.length;
+  const lock = !sel.length || td.saving;
+  document.querySelectorAll('.tags-side [data-tag-field]').forEach((el) => {
+    el.disabled = lock;
+  });
+  document.querySelectorAll('.tags-side [data-action="tag-cover-pick"], .tags-side [data-action="tag-cover-remove"]').forEach((b) => {
+    b.disabled = lock;
+  });
+}
+
+function selectTagRow(path, e) {
+  const td = S.tagedit;
+  if (!td.map.has(path)) return;
+  const multi = e && (e.ctrlKey || e.metaKey || e.shiftKey);
+  if (multi) {
+    if (td.selected.has(path) && td.selected.size > 1) td.selected.delete(path);
+    else td.selected.add(path);
+    td.active = path;
+  } else {
+    td.selected = new Set([path]);
+    td.active = path;
+  }
+  syncTagSelectionDom();
+  renderTagFieldsPanel();
+  syncTagToolbar();
+  refreshTagCoverPreview();
+}
+
+function toggleTagCheck(path) {
+  const td = S.tagedit;
+  if (!td.map.has(path)) return;
+  if (td.selected.has(path)) td.selected.delete(path);
+  else td.selected.add(path);
+  td.active = td.selected.has(path) ? path : td.selected.size ? [...td.selected][td.selected.size - 1] : '';
+  syncTagSelectionDom();
+  renderTagFieldsPanel();
+  syncTagToolbar();
+  refreshTagCoverPreview();
+}
+
+function toggleAllTagRows() {
+  const td = S.tagedit;
+  const vis = tagVisibleFiles();
+  if (!vis.length) return;
+  const allOn = vis.every((f) => td.selected.has(f.path));
+  if (allOn) {
+    for (const f of vis) td.selected.delete(f.path);
+    if (td.active && !td.selected.has(td.active)) td.active = td.selected.size ? [...td.selected][td.selected.size - 1] : '';
+  } else {
+    for (const f of vis) td.selected.add(f.path);
+    td.active = td.active && td.selected.has(td.active) ? td.active : vis[0].path;
+  }
+  syncTagSelectionDom();
+  renderTagFieldsPanel();
+  syncTagToolbar();
+  refreshTagCoverPreview();
+}
+
+function onTagFieldInput(el) {
+  const td = S.tagedit;
+  const field = el.dataset.tagField;
+  const value = el.value;
+  el.classList.remove('mixed');
+  const sel = tagSelectedFiles();
+  if (!sel.length || td.saving) return;
+  const paths = new Set(sel.map((f) => f.path));
+  for (const f of sel) {
+    f.cur[field] = value;
+    f.savedAt = false;
+    f.error = '';
+  }
+  document.querySelectorAll('#tagListBody tr[data-tag-path]').forEach((tr) => {
+    if (!paths.has(tr.dataset.tagPath)) return;
+    const f = td.map.get(tr.dataset.tagPath);
+    if (!f) return;
+    const cell = tr.querySelector(`[data-cell="${field}"]`);
+    if (cell) {
+      const changed = (f.cur[field] ?? '') !== (f.orig[field] ?? '');
+      cell.textContent = value;
+      cell.title = value;
+      cell.classList.toggle('changed', changed);
+    }
+    tr.classList.toggle('dirty', tagDirty(f));
+    const st = tr.querySelector('[data-cell="__status"]');
+    if (st) st.innerHTML = tagRowStatusHTML(f);
+  });
+  syncTagToolbar();
+}
+
+async function pickTagFiles() {
+  const files = await api.pickAudioFiles('选择要编辑标签的音频文件', 'tagFiles');
+  if (files.length) await addTagPaths(files);
+}
+
+async function pickTagFolder() {
+  const folder = await api.pickFolder('选择要编辑标签的音乐文件夹', 'tagFolder');
+  if (folder) await addTagPaths([folder]);
+}
+
+async function addTagPaths(inputs) {
+  const td = S.tagedit;
+  if (!inputs || !inputs.length) return;
+  if (td.loading || td.saving) {
+    toast('正在处理，请稍候…', 'info', 1600);
+    return;
+  }
+  let paths = [];
+  try {
+    paths = await api.tagCollectPaths(inputs);
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+    return;
+  }
+  const fresh = paths.filter((p) => !td.map.has(p));
+  if (!fresh.length) {
+    toast(paths.length ? '这些音频已经在列表里了' : '没有找到可编辑标签的普通音频文件（加密音频请先解锁导出）', paths.length ? 'info' : 'warn', 3200);
+    return;
+  }
+  const hadSelection = td.selected.size > 0;
+  td.loading = true;
+  if (S.route.view === 'tagedit') render();
+  const CH = 40;
+  const chunks = [];
+  for (let i = 0; i < fresh.length; i += CH) chunks.push(fresh.slice(i, i + CH));
+  const results = new Array(fresh.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < chunks.length) {
+      const idx = cursor++;
+      let part;
+      try {
+        part = await api.tagReadFiles(chunks[idx]);
+      } catch (e) {
+        part = chunks[idx].map((p) => ({ path: p, ok: false, error: e?.message || String(e) }));
+      }
+      const base = idx * CH;
+      part.forEach((r, i) => {
+        results[base + i] = r;
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker));
+  let okCount = 0;
+  const fails = [];
+  for (const r of results) {
+    if (!r) continue;
+    if (r.ok && r.info) {
+      const info = r.info;
+      const file = {
+        path: info.path,
+        filename: info.filename,
+        dir: info.dir,
+        format: info.format,
+        tagFormat: info.tagFormat,
+        durationMs: info.durationMs,
+        hasCover: info.hasCover,
+        inLibrary: r.inLibrary !== false,
+        orig: { ...info.fields },
+        cur: { ...info.fields },
+        coverEdit: null,
+        coverUrl: undefined,
+        error: '',
+        savedAt: false,
+        saving: false,
+      };
+      td.files.push(file);
+      td.map.set(file.path, file);
+      okCount++;
+    } else {
+      fails.push(`${String(r.path || '').split(/[\\/]/).pop()}：${r.error || '读取失败'}`);
+    }
+  }
+  td.loading = false;
+  if (okCount && !hadSelection) {
+    const first = results.find((r) => r && r.ok && r.info);
+    if (first?.info) {
+      td.selected = new Set([first.info.path]);
+      td.active = first.info.path;
+    }
+  }
+  if (S.route.view === 'tagedit') render();
+  if (okCount && !fails.length) toast(`已添加 ${okCount} 个文件`, 'ok', 2000);
+  else if (okCount) toast(`已添加 ${okCount} 个文件，${fails.length} 个读取失败：${fails.slice(0, 2).join('；')}`, 'warn', 5200);
+  else toast(`读取标签失败：${fails.slice(0, 2).join('；')}`, 'err', 5200);
+}
+
+function revertTagEdits() {
+  const td = S.tagedit;
+  if (td.saving) return;
+  for (const f of td.files) {
+    f.cur = { ...f.orig };
+    f.coverEdit = null;
+    f.error = '';
+    f.savedAt = false;
+  }
+  if (S.route.view === 'tagedit') render();
+  toast('已撤销未保存的修改', 'info', 1800);
+}
+
+function removeSelectedTagFiles() {
+  const td = S.tagedit;
+  if (td.saving || !td.selected.size) return;
+  const removed = td.selected.size;
+  td.files = td.files.filter((f) => !td.selected.has(f.path));
+  for (const p of td.selected) td.map.delete(p);
+  td.selected = new Set();
+  td.active = '';
+  if (S.route.view === 'tagedit') render();
+  toast(`已从列表移除 ${removed} 个文件（不会删除磁盘文件）`, 'info', 2200);
+}
+
+async function clearTagFiles() {
+  const td = S.tagedit;
+  if (td.saving) return;
+  if (td.files.some(tagDirty)) {
+    const ok = await confirmDialog({
+      title: '清空列表？',
+      desc: '列表中有尚未保存的修改，清空后这些修改会丢失（磁盘上的文件不会被修改）。',
+      okText: '清空',
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  td.files = [];
+  td.map.clear();
+  td.selected = new Set();
+  td.active = '';
+  td.filter = '';
+  if (S.route.view === 'tagedit') render();
+}
+
+async function pickTagCover() {
+  const td = S.tagedit;
+  const sel = tagSelectedFiles();
+  if (!sel.length || td.saving) return;
+  const file = await api.pickCoverImage();
+  if (!file) return;
+  let url = '';
+  try {
+    url = await api.tagReadImage(file);
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+    return;
+  }
+  for (const f of sel) {
+    f.coverEdit = { action: 'set', file, preview: url };
+    f.savedAt = false;
+    f.error = '';
+  }
+  syncTagRowsState();
+  refreshTagCoverPreview();
+  syncTagToolbar();
+}
+
+function removeTagCover() {
+  const td = S.tagedit;
+  const sel = tagSelectedFiles();
+  if (!sel.length || td.saving) return;
+  for (const f of sel) {
+    f.coverEdit = { action: 'remove' };
+    f.savedAt = false;
+    f.error = '';
+  }
+  syncTagRowsState();
+  refreshTagCoverPreview();
+  syncTagToolbar();
+}
+
+async function saveTagEdits() {
+  const td = S.tagedit;
+  if (td.saving) return;
+  const dirty = td.files.filter(tagDirty);
+  if (!dirty.length) {
+    toast('没有需要保存的修改', 'info', 1800);
+    return;
+  }
+  td.saving = true;
+  for (const f of dirty) {
+    f.saving = true;
+    f.error = '';
+  }
+  syncTagToolbar();
+  syncTagRowsState();
+  try {
+    const items = dirty.map((f) => ({
+      path: f.path,
+      fields: { ...f.cur },
+      cover: f.coverEdit && (f.coverEdit.action === 'set' || f.coverEdit.action === 'remove') ? { action: f.coverEdit.action, file: f.coverEdit.file || null } : null,
+    }));
+    const results = await api.tagWriteFiles(items);
+    const byPath = new Map((results || []).map((r) => [r.path, r]));
+    let okCount = 0;
+    const fails = [];
+    for (const f of dirty) {
+      const r = byPath.get(f.path);
+      f.saving = false;
+      if (r && r.ok) {
+        okCount++;
+        if (r.info) {
+          f.orig = { ...r.info.fields };
+          f.cur = { ...r.info.fields };
+          f.tagFormat = r.info.tagFormat;
+          f.hasCover = r.info.hasCover;
+          f.format = r.info.format;
+          f.durationMs = r.info.durationMs;
+        } else {
+          f.orig = { ...f.cur };
+          f.cur = { ...f.orig };
+        }
+        f.coverEdit = null;
+        f.coverUrl = undefined;
+        f.savedAt = true;
+        f.error = '';
+        f.inLibrary = f.inLibrary || !!r.libraryUpdated;
+      } else {
+        f.error = r?.error || '写入失败';
+        fails.push(`${f.filename}：${f.error}`);
+      }
+    }
+    td.saving = false;
+    try {
+      await refreshLibraryData();
+      renderSidebar();
+    } catch {}
+    if (S.route.view === 'tagedit') render();
+    if (!fails.length) toast(`已保存 ${okCount} 个文件的标签`, 'ok');
+    else if (okCount) toast(`已保存 ${okCount} 个，${fails.length} 个失败：${fails.slice(0, 2).join('；')}`, 'err', 6000);
+    else toast(`保存失败：${fails.slice(0, 2).join('；')}`, 'err', 6000);
+  } catch (e) {
+    for (const f of dirty) f.saving = false;
+    td.saving = false;
+    if (S.route.view === 'tagedit') {
+      syncTagToolbar();
+      syncTagRowsState();
+    }
+    toast(e?.message || String(e), 'err', 5200);
+  } finally {
+    td.saving = false;
+    if (S.route.view === 'tagedit') {
+      syncTagToolbar();
+      syncTagRowsState();
+    }
   }
 }
 
