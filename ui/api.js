@@ -14,8 +14,9 @@ export async function call(cmd, args) {
 
 // ---------------------------------------------------------------------------- dialog memory
 
-// Each native picker reopens at the last folder used for the same purpose. Stored in the
-// WebView profile (localStorage) so it survives restarts without touching the app database.
+// Every native picker reopens at the most recently used folder (shared across all pickers),
+// so "remember last path" behaves the same everywhere. Stored in the WebView profile
+// (localStorage) so it survives restarts without touching the app database.
 const PICK_MEM_KEY = 'amber.pick.dirs.v1';
 
 function pickMemory() {
@@ -29,7 +30,9 @@ function pickMemory() {
 }
 
 function lastPickDir(key) {
-  const v = pickMemory()[key];
+  const mem = pickMemory();
+  // Prefer the globally most recent folder, falling back to the per-purpose entry.
+  const v = mem.last || (key ? mem[key] : '');
   return typeof v === 'string' && v.trim() ? v : undefined;
 }
 
@@ -56,8 +59,9 @@ function rememberPick(key, picked, isFolder) {
   if (!dir) return;
   try {
     const mem = pickMemory();
-    if (mem[key] === dir) return;
-    mem[key] = dir;
+    if (mem.last === dir && (!key || mem[key] === dir)) return;
+    mem.last = dir;
+    if (key) mem[key] = dir;
     localStorage.setItem(PICK_MEM_KEY, JSON.stringify(mem));
   } catch {
     /* storage unavailable: remembering paths is best-effort */
