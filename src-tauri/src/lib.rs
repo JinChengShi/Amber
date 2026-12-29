@@ -21,6 +21,49 @@ mod shell_integration;
 const BUNDLED_FFMPEG: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ffmpeg/ffmpeg.exe"));
 
+/// Tauri only sets the small window icon (title bar). The taskbar button and Alt+Tab use the
+/// big icon, so load the embedded icon resource at the system big-icon size and set it via
+/// `WM_SETICON`; otherwise Windows falls back to its generic application icon.
+#[cfg(target_os = "windows")]
+fn apply_taskbar_icon(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn LoadImageW(hinst: *mut c_void, name: *const u16, ty: u32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_BIG: usize = 1;
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTCOLOR: u32 = 0;
+    const APP_ICON_RESOURCE_ID: usize = 32512; // tauri-build embeds icons/icon.ico at this id
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    let (mut cx, mut cy) = unsafe { (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON)) };
+    if cx <= 0 || cy <= 0 {
+        cx = 32;
+        cy = 32;
+    }
+    let hmod = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let icon = unsafe {
+        LoadImageW(hmod, APP_ICON_RESOURCE_ID as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+    };
+    if icon.is_null() {
+        return Err("无法加载应用图标资源".into());
+    }
+    // The window keeps using this HICON until it is destroyed; the handle is intentionally not freed.
+    unsafe {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, icon as isize);
+    }
+    Ok(())
+}
+
 pub struct ExportJobSlot {
     req: AudioExportRequest,
     plan: AudioExportPlan,
@@ -1127,6 +1170,12 @@ pub fn run() {
                 export_jobs: Arc::new(Mutex::new(HashMap::new())),
                 pending_open: Arc::new(Mutex::new(launch_files)),
             });
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(e) = apply_taskbar_icon(&window) {
+                    eprintln!("[amber] taskbar icon: {e}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

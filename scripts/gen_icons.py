@@ -128,8 +128,9 @@ def render(size):
     return bytes(out)
 
 
-def png(size):
-    raw = render(size)
+def png(size, raw=None):
+    if raw is None:
+        raw = render(size)
 
     def chunk(tag, data):
         c = tag + data
@@ -139,19 +140,49 @@ def png(size):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
 
 
-def ico(png_bytes, size):
-    # single-image ICO with embedded PNG
-    header = struct.pack("<HHH", 0, 1, 1)
-    dim = 0 if size >= 256 else size
-    entry = struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(png_bytes), 6 + 16)
-    return header + entry + png_bytes
+def ico_bmp_entry(raw, size):
+    """Classic 32bpp DIB icon entry (BITMAPINFOHEADER + bottom-up BGRA + AND mask).
+
+    Windows loads small taskbar / title-bar / Explorer icons from DIB entries; PNG-compressed
+    entries are only reliable at 256x256, which made the taskbar fall back to the default icon.
+    """
+    header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0)
+    pixels = bytearray()
+    for y in range(size - 1, -1, -1):
+        off = y * size * 4
+        for x in range(size):
+            r, g, b, a = raw[off + x * 4 : off + x * 4 + 4]
+            pixels += bytes((b, g, r, a))
+    mask_stride = ((size + 31) // 32) * 4
+    mask = bytes(mask_stride * size)
+    return header + bytes(pixels) + mask
+
+
+def ico(entries):
+    """Multi-image ICO from (size, payload) pairs (PNG for 256, DIB for smaller sizes)."""
+    count = len(entries)
+    header = struct.pack("<HHH", 0, 1, count)
+    offset = 6 + 16 * count
+    directory = bytearray()
+    blobs = bytearray()
+    for size, payload in entries:
+        dim = 0 if size >= 256 else size
+        directory += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(payload), offset)
+        offset += len(payload)
+        blobs += payload
+    return header + bytes(directory) + bytes(blobs)
 
 
 if __name__ == "__main__":
-    imgs = {s: png(s) for s in (32, 128, 256)}
+    raw = {s: render(s) for s in (16, 24, 32, 40, 48, 64, 128, 256)}
+    imgs = {s: png(s, raw[s]) for s in (32, 128, 256)}
     for name, size in (("32x32.png", 32), ("128x128.png", 128), ("128x128@2x.png", 256), ("icon.png", 256)):
         with open(os.path.join(ICON_DIR, name), "wb") as f:
             f.write(imgs[size])
+    entries = []
+    for s in (16, 24, 32, 40, 48, 64, 128, 256):
+        payload = imgs[256] if s >= 256 else ico_bmp_entry(raw[s], s)
+        entries.append((s, payload))
     with open(os.path.join(ICON_DIR, "icon.ico"), "wb") as f:
-        f.write(ico(imgs[256], 256))
+        f.write(ico(entries))
     print("icons written to", ICON_DIR)
