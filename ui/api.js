@@ -12,6 +12,63 @@ export async function call(cmd, args) {
   }
 }
 
+// ---------------------------------------------------------------------------- dialog memory
+
+// Each native picker reopens at the last folder used for the same purpose. Stored in the
+// WebView profile (localStorage) so it survives restarts without touching the app database.
+const PICK_MEM_KEY = 'amber.pick.dirs.v1';
+
+function pickMemory() {
+  try {
+    const raw = localStorage.getItem(PICK_MEM_KEY);
+    const obj = raw ? JSON.parse(raw) : null;
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+function lastPickDir(key) {
+  const v = pickMemory()[key];
+  return typeof v === 'string' && v.trim() ? v : undefined;
+}
+
+function dirOfFile(path) {
+  const s = String(path || '');
+  const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+  if (i < 0) return '';
+  if (i === 2 && s[1] === ':') return s.slice(0, 3); // C:\file -> C:\
+  if (i === 0) return s.slice(0, 1);
+  return s.slice(0, i);
+}
+
+function joinPath(dir, name) {
+  if (!dir) return name;
+  const sep = dir.includes('\\') ? '\\' : '/';
+  const base = dir.endsWith('\\') || dir.endsWith('/') ? dir : dir + sep;
+  return base + name;
+}
+
+function rememberPick(key, picked, isFolder) {
+  const first = Array.isArray(picked) ? picked[0] : picked;
+  if (!first) return;
+  const dir = isFolder ? String(first) : dirOfFile(first);
+  if (!dir) return;
+  try {
+    const mem = pickMemory();
+    if (mem[key] === dir) return;
+    mem[key] = dir;
+    localStorage.setItem(PICK_MEM_KEY, JSON.stringify(mem));
+  } catch {
+    /* storage unavailable: remembering paths is best-effort */
+  }
+}
+
+function withDefaultPath(opts, key) {
+  const dir = lastPickDir(key);
+  return dir ? { ...opts, defaultPath: dir } : opts;
+}
+
 export const api = {
   // library
   stats: () => call('library_stats'),
@@ -121,27 +178,38 @@ export const api = {
     const plain = ['mp3', 'flac', 'wav', 'wave', 'ogg', 'oga', 'opus', 'm4a', 'mp4', 'aac', 'aiff', 'aif', 'ape', 'wv', 'dsf', 'dff', 'mka', 'wma'];
     const enc = ['ncm', 'kgm', 'kgma', 'vpr', 'kgg', 'kwm', 'qmc0', 'qmc2', 'qmc3', 'qmc4', 'qmc6', 'qmc8', 'qmcflac', 'qmcogg', 'qflac', 'tkm', 'bkc', 'bkcmp3', 'bkcm4a', 'bkcflac', 'bkcwav', 'bkcape', 'bkcogg', 'bkcwma', 'mmp4', 'mflac', 'mflac0', 'mflac1', 'mflac2', 'mflac4', 'mflaca', 'mflach', 'mflacl', 'mflacm', 'mgg', 'mgg0', 'mgg1', 'mgg2', 'mgg4', 'mgga', 'mggl'];
     try {
-      const r = await window.__TAURI__.dialog.open({
-        directory: false,
-        multiple: true,
-        title,
-        filters: [
-          { name: '音频与加密音乐', extensions: [...enc, ...plain] },
-          { name: '加密音乐（NCM / KGM / KGG / KWM / QMC 等）', extensions: enc },
-          { name: '普通音频', extensions: plain },
-        ],
-      });
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath(
+          {
+            directory: false,
+            multiple: true,
+            title,
+            filters: [
+              { name: '音频与加密音乐', extensions: [...enc, ...plain] },
+              { name: '加密音乐（NCM / KGM / KGG / KWM / QMC 等）', extensions: enc },
+              { name: '普通音频', extensions: plain },
+            ],
+          },
+          'audioFiles',
+        ),
+      );
       if (!r) return [];
-      return Array.isArray(r) ? r : [r];
+      const list = Array.isArray(r) ? r : [r];
+      rememberPick('audioFiles', list, false);
+      return list;
     } catch (e) {
       console.error('pickAudioFiles failed', e);
       return [];
     }
   },
-  pickFolder: async (title = '选择音乐文件夹') => {
+  pickFolder: async (title = '选择音乐文件夹', key = 'folder') => {
     try {
-      const r = await window.__TAURI__.dialog.open({ directory: true, multiple: false, title });
-      return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath({ directory: true, multiple: false, title }, key),
+      );
+      const folder = typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      if (folder) rememberPick(key, folder, true);
+      return folder;
     } catch (e) {
       console.error('pickFolder failed', e);
       return null;
@@ -149,14 +217,21 @@ export const api = {
   },
   pickPlaylistFiles: async () => {
     try {
-      const r = await window.__TAURI__.dialog.open({
-        directory: false,
-        multiple: true,
-        title: '导入歌单（M3U8 / M3U / JSON / CSV）',
-        filters: [{ name: '歌单列表', extensions: ['m3u8', 'm3u', 'json', 'csv', 'txt'] }],
-      });
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath(
+          {
+            directory: false,
+            multiple: true,
+            title: '导入歌单（M3U8 / M3U / JSON / CSV）',
+            filters: [{ name: '歌单列表', extensions: ['m3u8', 'm3u', 'json', 'csv', 'txt'] }],
+          },
+          'playlistFiles',
+        ),
+      );
       if (!r) return [];
-      return Array.isArray(r) ? r : [r];
+      const list = Array.isArray(r) ? r : [r];
+      rememberPick('playlistFiles', list, false);
+      return list;
     } catch (e) {
       console.error('pickPlaylistFiles failed', e);
       return [];
@@ -165,12 +240,17 @@ export const api = {
   savePlaylistFile: async (defaultPath, ext) => {
     try {
       const names = { m3u8: 'M3U8 歌单', m3u: 'M3U 歌单', json: 'Amber JSON 歌单', csv: 'CSV 表格', txt: '文本清单' };
+      const lastDir = lastPickDir('savePlaylist');
+      const withDir =
+        defaultPath && lastDir && !/[\\/]/.test(defaultPath) ? joinPath(lastDir, defaultPath) : defaultPath;
       const r = await window.__TAURI__.dialog.save({
         title: '导出歌单列表',
-        defaultPath,
+        defaultPath: withDir,
         filters: [{ name: names[ext] || '歌单列表', extensions: [ext || 'm3u8'] }],
       });
-      return typeof r === 'string' ? r : null;
+      if (typeof r !== 'string' || !r) return null;
+      rememberPick('savePlaylist', r, false);
+      return r;
     } catch (e) {
       console.error('savePlaylistFile failed', e);
       return null;
@@ -178,12 +258,12 @@ export const api = {
   },
   pickFfmpegFile: async () => {
     try {
-      const r = await window.__TAURI__.dialog.open({
-        directory: false,
-        multiple: false,
-        title: '选择 ffmpeg 可执行文件',
-      });
-      return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath({ directory: false, multiple: false, title: '选择 ffmpeg 可执行文件' }, 'ffmpeg'),
+      );
+      const file = typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      if (file) rememberPick('ffmpeg', file, false);
+      return file;
     } catch (e) {
       console.error('pickFfmpegFile failed', e);
       return null;
@@ -191,13 +271,20 @@ export const api = {
   },
   pickLyricFile: async () => {
     try {
-      const r = await window.__TAURI__.dialog.open({
-        directory: false,
-        multiple: false,
-        title: '选择歌词文件',
-        filters: [{ name: '歌词文件', extensions: ['lrc', 'krc', 'txt'] }],
-      });
-      return typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath(
+          {
+            directory: false,
+            multiple: false,
+            title: '选择歌词文件',
+            filters: [{ name: '歌词文件', extensions: ['lrc', 'krc', 'txt'] }],
+          },
+          'lyric',
+        ),
+      );
+      const file = typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      if (file) rememberPick('lyric', file, false);
+      return file;
     } catch (e) {
       console.error('pickLyricFile failed', e);
       return null;

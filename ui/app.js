@@ -3320,7 +3320,7 @@ async function openAudioExportWizard(opts = {}) {
       });
 
       $('pick-target').addEventListener('click', async () => {
-        const dir = await api.pickFolder('选择导出目标文件夹');
+        const dir = await api.pickFolder('选择导出目标文件夹', 'exportDir');
         if (!dir) return;
         $('target').value = dir;
         readForm();
@@ -3762,7 +3762,7 @@ async function openExportModal(opts = {}) {
         syncFormat();
         modal.querySelectorAll('input[name="expFmt"]').forEach((r) => r.addEventListener('change', syncFormat));
         modal.querySelector('[data-role="pick-base"]').addEventListener('click', async () => {
-          const dir = await api.pickFolder('选择音频根目录（相对路径基准）');
+          const dir = await api.pickFolder('选择音频根目录（相对路径基准）', 'baseDir');
           if (dir) baseInput.value = dir;
         });
         const buildReq = (targetPath) => ({
@@ -4008,7 +4008,7 @@ function candidateLabel(c) {
 }
 
 async function openRelinkModal(playlistId) {
-  const folder = await api.pickFolder('选择歌曲原来所在的文件夹（重新定位）');
+  const folder = await api.pickFolder('选择歌曲原来所在的文件夹（重新定位）', 'musicFolder');
   if (!folder) return;
   let preview;
   try {
@@ -4321,7 +4321,7 @@ function syncUnlockSelectionDom() {
 }
 
 async function addFolderFlow() {
-  const folder = await api.pickFolder();
+  const folder = await api.pickFolder('选择音乐文件夹', 'musicFolder');
   if (!folder) return;
   try {
     S.roots = await api.addRoot(folder);
@@ -4533,7 +4533,7 @@ function showWelcome() {
 
 async function onWelcomePick() {
   const online = !!$('welcomeOnline')?.checked;
-  const folder = await api.pickFolder();
+  const folder = await api.pickFolder('选择音乐文件夹', 'musicFolder');
   if (!folder) return;
   try {
     await api.addRoot(folder);
@@ -5064,7 +5064,7 @@ async function handleAction(action, el, e) {
         break;
       }
       case 'unlock-pick-folder': {
-        const folder = await api.pickFolder('选择要解锁的音乐文件夹');
+        const folder = await api.pickFolder('选择要解锁的音乐文件夹', 'unlockFolder');
         if (folder) await addUnlockPaths([folder]);
         break;
       }
@@ -5085,7 +5085,7 @@ async function handleAction(action, el, e) {
         break;
       }
       case 'unlock-pick-dest': {
-        const folder = await api.pickFolder('选择导出目录');
+        const folder = await api.pickFolder('选择导出目录', 'exportDir');
         if (folder) {
           S.unlock.destDir = folder;
           await renderKeepScroll();
