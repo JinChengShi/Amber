@@ -77,7 +77,7 @@ const S = {
   pro: false,
   lastVolume: 0.8,
   renderToken: 0,
-  songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [] },
+  songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [], menu: false },
   // 歌单详情渐进渲染：首屏 300 首，后续按批追加，避免 7000+ 首时整页重排卡顿
   plLimit: { id: 0, limit: 300 },
   plTracks: { id: 0, tracks: [] },
@@ -125,6 +125,59 @@ const SKINS = [
 
 function currentSkin() {
   return SKINS.find((s) => s.id === S.settings.skin) || SKINS[0];
+}
+
+// 曲库排序字段：[字段, 显示名, 首次选择该字段时的默认方向(是否降序)]。
+// 再次点击当前已选字段会在升序 / 降序之间切换（酷狗式排序菜单）。
+const SONG_SORTS = [
+  ['title', '歌曲名', false],
+  ['artist', '歌手', false],
+  ['album', '专辑', false],
+  ['added', '添加时间', true],
+  ['duration', '时长', false],
+  ['plays', '播放次数', true],
+  ['path', '文件路径', false],
+];
+
+function currentSortInfo() {
+  return SONG_SORTS.find((s) => s[0] === S.songs.sort) || SONG_SORTS[0];
+}
+
+function songsSortMenuHTML() {
+  const cur = currentSortInfo();
+  const dirLabel = S.songs.desc ? '降序' : '升序';
+  const rows = SONG_SORTS.map(([id, label]) => {
+    const on = id === cur[0];
+    return `<button class="sort-item${on ? ' on' : ''}" role="menuitemradio" aria-checked="${on}" data-action="pick-sort" data-sort="${id}">
+        <span class="sort-item-label">${label}</span>
+        ${on ? `<span class="sort-item-dir">${icon(S.songs.desc ? 'down' : 'up', 13)}<span>${dirLabel}</span></span>` : ''}
+      </button>`;
+  }).join('');
+  return `${rows}<div class="sort-hint">${icon('sparkle', 12)}<span>再次点击已选项切换升序 / 降序</span></div>`;
+}
+
+function closeSortMenu() {
+  if (!S.songs.menu) return;
+  S.songs.menu = false;
+  document.querySelector('.sort-menu')?.remove();
+  const btn = document.querySelector('.sort-btn');
+  if (btn) {
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function toggleSortMenu(btn) {
+  if (S.songs.menu) {
+    closeSortMenu();
+    return;
+  }
+  const wrap = btn.closest('.sort-wrap');
+  if (!wrap) return;
+  S.songs.menu = true;
+  btn.classList.add('open');
+  btn.setAttribute('aria-expanded', 'true');
+  wrap.insertAdjacentHTML('beforeend', `<div class="sort-menu" role="menu" aria-label="排序方式">${songsSortMenuHTML()}</div>`);
 }
 
 // 桌面歌词默认样式（与设置页「桌面歌词」一致；持久化在 settings 的同名键里）
@@ -666,6 +719,7 @@ function stopShortcutRecording() {
 
 function nav(view, params = {}) {
   stopShortcutRecording();
+  closeSortMenu();
   if (S.route.view === view && JSON.stringify(S.route.params) === JSON.stringify(params)) {
     return render();
   }
@@ -687,6 +741,7 @@ function resetPlaylistPaging(view, params) {
 
 function onPopState(e) {
   stopShortcutRecording();
+  closeSortMenu();
   const st = e.state;
   S.route = st && st.view ? st : parseHash();
   resetPlaylistPaging(S.route.view, S.route.params);
@@ -1494,15 +1549,8 @@ async function viewSongs(params) {
     }
     return emptyLibraryHTML();
   }
-  const sortOptions = [
-    ['title', '按标题'],
-    ['artist', '按艺人'],
-    ['album', '按专辑'],
-    ['added', '按加入时间'],
-    ['duration', '按时长'],
-    ['plays', '按播放次数'],
-    ['path', '按文件路径'],
-  ];
+  const curSort = currentSortInfo();
+  const sortDir = S.songs.desc ? '降序' : '升序';
   return `<div class="toolbar">
       <div class="toolbar-left">
         <button class="btn primary sm" data-action="play-ctx" data-ctx="${esc(ctxKey)}"${tracks.length ? '' : ' hidden'}>${icon('play', 15)} 播放全部</button>
@@ -1513,10 +1561,15 @@ async function viewSongs(params) {
       <div class="toolbar-right">
         ${listFilterBoxHTML({ id: 'songsFilterInput', placeholder: '筛选歌曲、艺人或专辑', value: S.songs.filter })}
         <span id="songsCount" class="list-count">${songsMetaText(tracks, filter)}</span>
-        <select class="select sort-select" aria-label="排序方式">
-          ${sortOptions.map(([v, l]) => `<option value="${v}" ${S.songs.sort === v ? 'selected' : ''}>${l}</option>`).join('')}
-        </select>
-        <button class="icon-btn" data-action="toggle-sort-dir" title="${S.songs.desc ? '当前降序，点击切换升序' : '当前升序，点击切换降序'}">${icon(S.songs.desc ? 'down' : 'up', 16)}</button>
+        <div class="sort-wrap">
+          <button class="btn soft sm sort-btn${S.songs.menu ? ' open' : ''}" data-action="toggle-sort-menu" aria-haspopup="menu" aria-expanded="${S.songs.menu}" title="排序方式：${curSort[1]}（${sortDir}）">
+            ${icon('order', 15)}
+            <span class="sort-btn-label">${curSort[1]}</span>
+            <span class="sort-btn-dir">${icon(S.songs.desc ? 'down' : 'up', 12)}${sortDir}</span>
+            ${icon('chevronDown', 13, 'sort-caret')}
+          </button>
+          ${S.songs.menu ? `<div class="sort-menu" role="menu" aria-label="排序方式">${songsSortMenuHTML()}</div>` : ''}
+        </div>
       </div>
     </div>
     <div id="songsListBody">${songsBodyHTML(tracks, ctxKey, filter)}</div>`;
@@ -6093,6 +6146,7 @@ function bindGlobalEvents() {
       S.modeMenuOpen = false;
       renderPlaybar();
     }
+    if (S.songs.menu && !e.target.closest('.sort-wrap')) closeSortMenu();
     const row = rowOf(e.target);
     if (row && !fromRowControl(e.target)) {
       selectRowFromClick(row, e);
@@ -6138,12 +6192,6 @@ function bindGlobalEvents() {
   });
 
   document.addEventListener('change', (e) => {
-    if (e.target.matches('.sort-select')) {
-      S.songs.sort = e.target.value;
-      S.songs.limit = 300;
-      render();
-      return;
-    }
     if (e.target.matches('select[data-dl-key]')) {
       const key = e.target.dataset.dlKey;
       if (key === 'dlyrics_font' || key === 'dlyrics_size') {
@@ -6318,6 +6366,10 @@ function bindGlobalEvents() {
       }
       if (ctxMenuEl) {
         closeCtxMenu();
+        return;
+      }
+      if (S.songs.menu) {
+        closeSortMenu();
         return;
       }
       if (S.modeMenuOpen) {
@@ -6994,11 +7046,24 @@ async function handleAction(action, el, e) {
         await refreshPlayer();
         break;
       }
-      case 'toggle-sort-dir':
-        S.songs.desc = !S.songs.desc;
-        S.songs.limit = 300;
-        render();
+      case 'toggle-sort-menu':
+        toggleSortMenu(el);
         break;
+      case 'pick-sort': {
+        const id = d.sort;
+        const opt = SONG_SORTS.find((x) => x[0] === id);
+        if (!opt) break;
+        if (S.songs.sort === id) {
+          S.songs.desc = !S.songs.desc;
+        } else {
+          S.songs.sort = id;
+          S.songs.desc = !!opt[2];
+        }
+        S.songs.menu = false;
+        S.songs.limit = 300;
+        await render();
+        break;
+      }
       case 'show-more-songs':
         S.songs.limit += 300;
         render();
