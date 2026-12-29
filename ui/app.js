@@ -1535,6 +1535,7 @@ function viewSettings() {
   const online = S.settings.online_lyrics_enabled === '1';
   const artistPhotos = S.settings.online_artist_images !== '0';
   const reduce = S.settings.reduce_motion === '1';
+  const closeToTray = S.settings.close_to_tray !== '0';
   const out = S.player.output;
   const assoc = S.assoc;
   const unlockCache = S.unlockCache;
@@ -1640,6 +1641,10 @@ function viewSettings() {
       <div class="setting-row">
         <div class="sr-main"><div class="sr-title">减少动态效果</div><div class="sr-desc">关闭过渡动画与呼吸效果；系统开启“减少动态效果”时自动生效。</div></div>
         <div class="sr-side"><button class="switch ${reduce ? 'on' : ''}" data-action="toggle-reduce-motion" role="switch" aria-checked="${reduce}" aria-label="减少动态效果"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">系统托盘与关闭按钮</div><div class="sr-desc">开启后，点击窗口右上角关闭按钮会把琥珀隐藏到任务栏通知区域（托盘），音乐继续播放。左键单击托盘图标恢复窗口，右键可切换播放 / 上一首 / 下一首 / 精简模式 / 退出琥珀；托盘提示会显示当前播放的歌曲。关闭此开关后，点关闭按钮将直接退出应用。</div></div>
+        <div class="sr-side"><button class="switch ${closeToTray ? 'on' : ''}" data-action="toggle-close-to-tray" role="switch" aria-checked="${closeToTray}" aria-label="关闭窗口时最小化到托盘"></button></div>
       </div>
     </div>
 
@@ -5079,6 +5084,12 @@ async function registerBackendEvents() {
     await api.listen('player:state', () => {
       refreshPlayer();
     });
+    // Tray menu can toggle compact (mini) mode; the window is already shown by the backend.
+    await api.listen('tray:action', async (e) => {
+      const action = e?.payload;
+      if (action === 'compact-enter' && !S.compact.on) await enterCompact();
+      else if (action === 'compact-exit' && S.compact.on) await exitCompact();
+    });
     await api.listen('app:open-files', async (e) => {
       const paths = Array.isArray(e?.payload) ? e.payload : [];
       await openAndPlayFiles(paths);
@@ -5613,6 +5624,18 @@ async function handleAction(action, el, e) {
       case 'toggle-reduce-motion':
         await toggleReduceMotionFlow();
         break;
+      case 'toggle-close-to-tray': {
+        const next = !(S.settings.close_to_tray !== '0');
+        try {
+          await api.setSetting('close_to_tray', next ? '1' : '0');
+          S.settings.close_to_tray = next ? '1' : '0';
+          toast(next ? '关闭窗口时将最小化到系统托盘，右键托盘图标可退出' : '关闭窗口时将直接退出应用', 'ok');
+          if (S.route.view === 'settings') render();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+        break;
+      }
       case 'toggle-online':
         await toggleOnlineLyricsFlow();
         break;

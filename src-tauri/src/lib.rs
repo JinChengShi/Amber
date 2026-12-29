@@ -13,6 +13,9 @@ use amber_core::scanner::{self};
 use amber_core::tag_edit::{self, TagReadResult, TagWriteItem, TagWriteResult};
 use amber_core::{covers, lyrics, Amber, EngineEvent, EventCallback};
 use serde::Serialize;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State};
 
 mod shell_integration;
@@ -84,6 +87,11 @@ pub struct AppState {
     pub pending_open: Arc<Mutex<Vec<String>>>,
     /// Saved main-window geometry while compact (mini) mode is active.
     pub compact: Arc<Mutex<Option<CompactSaved>>>,
+    /// Tray menu items whose labels follow the live player state.
+    pub tray_play: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
+    pub tray_compact: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
+    /// Set when the user picked "quit" from the tray menu so close-to-tray lets the exit through.
+    pub quitting: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy)]
@@ -567,6 +575,131 @@ async fn tag_read_image(path: String) -> CmdResult<String> {
         .map_err(|e| format!("读取图片任务异常：{e}"))?
 }
 
+// ---------------------------------------------------------------------------- system tray (tray icon)
+
+const TRAY_ID: &str = "amber-tray";
+/// Kugou-style default: closing the window keeps Amber running in the notification area.
+const CLOSE_TO_TRAY_DEFAULT: bool = true;
+
+fn tray_icon() -> Option<Image<'static>> {
+    Image::from_bytes(include_bytes!("../icons/32x32.png")).ok()
+}
+
+/// Brings the main window back from the tray (or from a minimized state) and gives it focus.
+fn tray_show_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn tray_tooltip(snap: &PlayerSnapshot) -> String {
+    let mut tip = match &snap.current {
+        Some(t) if snap.status == "paused" => format!("琥珀音乐（已暂停）- {} - {}", t.title, t.artist),
+        Some(t) => format!("琥珀音乐 - {} - {}", t.title, t.artist),
+        None => "琥珀音乐 · 本地音乐播放器".to_string(),
+    };
+    // Windows truncates tray tooltips after 127 UTF-16 units; keep some margin.
+    const MAX_CHARS: usize = 110;
+    if tip.chars().count() > MAX_CHARS {
+        tip = tip.chars().take(MAX_CHARS - 1).collect::<String>() + "…";
+    }
+    tip
+}
+
+/// Refreshes the tray tooltip and dynamic menu labels ("播放/暂停", "精简模式/退出精简模式").
+fn update_tray_ui(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    let snap = state.amber.engine.snapshot();
+    if let Some(item) = state.tray_play.lock().unwrap().as_ref() {
+        let _ = item.set_text(if snap.status == "playing" { "暂停" } else { "播放" });
+        let _ = item.set_enabled(snap.current.is_some() || snap.queue_len > 0);
+    }
+    let compact = state.compact.lock().unwrap().is_some();
+    if let Some(item) = state.tray_compact.lock().unwrap().as_ref() {
+        let _ = item.set_text(if compact { "退出精简模式" } else { "精简模式" });
+    }
+    let _ = tray.set_tooltip(Some(tray_tooltip(&snap)));
+}
+
+/// Engine events fire on the playback thread; hop to the main thread before touching the tray.
+fn schedule_tray_ui(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || update_tray_ui(&handle));
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let play = MenuItem::with_id(app, "tray_play", "播放", false, None::<&str>)?;
+    let prev = MenuItem::with_id(app, "tray_prev", "上一首", true, None::<&str>)?;
+    let next = MenuItem::with_id(app, "tray_next", "下一首", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let compact = MenuItem::with_id(app, "tray_compact", "精简模式", true, None::<&str>)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "tray_quit", "退出琥珀", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &sep1, &play, &prev, &next, &sep2, &compact, &sep3, &quit])?;
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.tray_play.lock().unwrap() = Some(play.clone());
+        *state.tray_compact.lock().unwrap() = Some(compact.clone());
+    }
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("琥珀音乐 · 本地音乐播放器")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_show" => tray_show_window(app),
+            "tray_play" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.amber.engine.toggle();
+                }
+            }
+            "tray_prev" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.amber.engine.prev();
+                }
+            }
+            "tray_next" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.amber.engine.next();
+                }
+            }
+            "tray_compact" => {
+                // The frontend owns compact-mode layout; tell it to enter or leave compact mode.
+                tray_show_window(app);
+                let in_compact = app
+                    .try_state::<AppState>()
+                    .map(|s| s.compact.lock().unwrap().is_some())
+                    .unwrap_or(false);
+                let _ = app.emit("tray:action", if in_compact { "compact-exit" } else { "compact-enter" });
+            }
+            "tray_quit" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.quitting.store(true, Ordering::SeqCst);
+                    state.amber.engine.stop();
+                }
+                let _ = app.remove_tray_by_id(TRAY_ID);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        // Left click restores the player; right click opens the menu.
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+            | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => {
+                tray_show_window(tray.app_handle())
+            }
+            _ => {}
+        });
+    if let Some(icon) = tray_icon() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------- compact (mini) window
 
 /// Controls the frameless compact player window. `mode` is one of:
@@ -637,6 +770,8 @@ async fn compact_window(app: AppHandle, state: State<'_, AppState>, mode: String
         }
         other => return Err(format!("未知的窗口模式：{other}")),
     }
+    // Menu label "精简模式 / 退出精简模式" and the tray tooltip follow the mode.
+    schedule_tray_ui(&app);
     Ok(())
 }
 
@@ -1437,6 +1572,31 @@ pub fn run() {
     startup_log("single-instance plugin added");
     let result = builder
         .plugin(tauri_plugin_dialog::init())
+        // Kugou-style close-to-tray: the close button hides the window and keeps playing.
+        // Disable with the `close_to_tray=0` setting, or quit explicitly from the tray menu.
+        .on_window_event(|window, event| {
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
+            let app = window.app_handle();
+            let Some(state) = app.try_state::<AppState>() else { return };
+            if state.quitting.load(Ordering::SeqCst) {
+                return;
+            }
+            let close_to_tray = state
+                .amber
+                .db
+                .lock()
+                .unwrap()
+                .get_setting("close_to_tray")
+                .ok()
+                .flatten()
+                .map(|v| v != "0")
+                .unwrap_or(CLOSE_TO_TRAY_DEFAULT);
+            if close_to_tray {
+                api.prevent_close();
+                let _ = window.hide();
+                let _ = app.emit("tray:hidden", ());
+            }
+        })
         .setup(|app| {
             startup_log("setup begin");
             let data_dir = app
@@ -1468,9 +1628,11 @@ pub fn run() {
                         let _ = db.record_play_start(track.id);
                     }
                     let _ = handle.emit("player:track", &track);
+                    schedule_tray_ui(&handle);
                 }
                 EngineEvent::StateChanged => {
                     let _ = handle.emit("player:state", ());
+                    schedule_tray_ui(&handle);
                 }
             });
             let amber = Amber::open(&data_dir, events).map_err(|e| {
@@ -1484,7 +1646,18 @@ pub fn run() {
                 export_jobs: Arc::new(Mutex::new(HashMap::new())),
                 pending_open: Arc::new(Mutex::new(launch_files)),
                 compact: Arc::new(Mutex::new(None)),
+                tray_play: Arc::new(Mutex::new(None)),
+                tray_compact: Arc::new(Mutex::new(None)),
+                quitting: Arc::new(AtomicBool::new(false)),
             });
+            startup_log("setup: tray");
+            match setup_tray(app.handle()) {
+                Ok(()) => update_tray_ui(app.handle()),
+                Err(e) => {
+                    eprintln!("[amber] tray: {e}");
+                    startup_log(&format!("setup: tray failed: {e}"));
+                }
+            }
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(e) = apply_taskbar_icon(&window) {
