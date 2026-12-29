@@ -619,7 +619,8 @@ impl Db {
         sql.push_str(" ORDER BY ");
         sql.push_str(order_clause(q.sort.as_deref(), q.descending));
         sql.push_str(" LIMIT ? OFFSET ?");
-        args.push(Value::Integer(q.limit.unwrap_or(5000).max(0)));
+        // 未显式指定 limit 时不截断（SQLite 中 LIMIT -1 表示不限制），避免大曲库 / 大歌单被默认上限截断。
+        args.push(Value::Integer(q.limit.filter(|n| *n >= 0).unwrap_or(-1)));
         args.push(Value::Integer(q.offset.unwrap_or(0).max(0)));
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), row_to_track)?;

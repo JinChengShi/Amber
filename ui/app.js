@@ -78,6 +78,9 @@ const S = {
   lastVolume: 0.8,
   renderToken: 0,
   songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [] },
+  // 歌单详情渐进渲染：首屏 300 首，后续按批追加，避免 7000+ 首时整页重排卡顿
+  plLimit: { id: 0, limit: 300 },
+  plTracks: { id: 0, tracks: [] },
   assoc: null,
   unlockCache: null,
   unlockStatus: null,
@@ -669,16 +672,24 @@ function nav(view, params = {}) {
   const state = { view, params };
   history.pushState(state, '', `#/${view}`);
   S.route = state;
+  resetPlaylistPaging(view, params);
   closeQueuePanel();
   closeFxPanel();
   closeSkinsPanel();
   return render();
 }
 
+/** 进入某个歌单（从其它页面跳转 / 前进后退）时回到首屏 300 首；移动、移除等原地重渲染保留已展开数量。 */
+function resetPlaylistPaging(view, params) {
+  if (view !== 'playlist') return;
+  S.plLimit = { id: Number(params.id), limit: 300 };
+}
+
 function onPopState(e) {
   stopShortcutRecording();
   const st = e.state;
   S.route = st && st.view ? st : parseHash();
+  resetPlaylistPaging(S.route.view, S.route.params);
   closeQueuePanel();
   closeFxPanel();
   closeSkinsPanel();
@@ -1311,10 +1322,10 @@ function listFilterBoxHTML({ id = '', placeholder = '筛选当前列表：歌名
   </div>`;
 }
 
-function trackTableHTML(tracks, opts = {}) {
-  const { ctx, showAlbum = true, startIndex = 0, playlistId = null, reorderable = false, filterable = true } = opts;
-  if (!tracks.length) return '';
-  const rows = tracks
+function trackRowsHTML(tracks, opts = {}) {
+  const { ctx, showAlbum = true, startIndex = 0, playlistId = null, reorderable = false } = opts;
+  const totalCount = opts.totalCount ?? tracks.length;
+  return tracks
     .map((t, i) => {
       const idx = startIndex + i;
       const liked = S.liked.has(t.id);
@@ -1325,7 +1336,7 @@ function trackTableHTML(tracks, opts = {}) {
         ${showAlbum ? `<td class="col-album">${esc(t.album)}</td>` : ''}
         <td class="col-dur num">${fmtTime(t.durationMs)}</td>
         <td class="col-act">
-          ${reorderable ? `<button class="t-act-btn ${idx === 0 ? 'tact-open' : ''}" data-action="pl-move-up" data-playlist="${playlistId}" data-index="${idx}" title="上移">${icon('up', 14)}</button><button class="t-act-btn ${idx === tracks.length - 1 ? 'tact-open' : ''}" data-action="pl-move-down" data-playlist="${playlistId}" data-index="${idx}" title="下移">${icon('down', 14)}</button>` : ''}
+          ${reorderable ? `<button class="t-act-btn ${idx === 0 ? 'tact-open' : ''}" data-action="pl-move-up" data-playlist="${playlistId}" data-index="${idx}" title="上移">${icon('up', 14)}</button><button class="t-act-btn ${idx === totalCount - 1 ? 'tact-open' : ''}" data-action="pl-move-down" data-playlist="${playlistId}" data-index="${idx}" title="下移">${icon('down', 14)}</button>` : ''}
           <button class="t-act-btn ${liked ? 'liked' : ''}" data-action="like" data-id="${t.id}" title="${liked ? '取消喜欢' : '喜欢'}">${icon(liked ? 'heartFilled' : 'heart', 16)}</button>
           <button class="t-act-btn" data-action="add-pl" data-id="${t.id}" title="添加到歌单">${icon('plus', 16)}</button>
           ${playlistId != null ? `<button class="t-act-btn" data-action="remove-from-playlist" data-playlist="${playlistId}" data-id="${t.id}" title="从歌单移除">${icon('x', 15)}</button>` : ''}
@@ -1333,6 +1344,12 @@ function trackTableHTML(tracks, opts = {}) {
       </tr>`;
     })
     .join('');
+}
+
+function trackTableHTML(tracks, opts = {}) {
+  const { ctx, showAlbum = true, startIndex = 0, playlistId = null, reorderable = false, filterable = true } = opts;
+  if (!tracks.length) return '';
+  const rows = trackRowsHTML(tracks, opts);
   const filterRow = filterable
     ? `<div class="list-filter-row">${listFilterBoxHTML()} <span class="lf-count">共 ${tracks.length} 首</span></div>`
     : '';
@@ -1387,7 +1404,7 @@ async function viewAlbum(params) {
         <div class="hero-meta"><span>${esc(albumArtist)}</span><span class="sep">·</span><span>${tracks.length} 首</span><span class="sep">·</span><span>${fmtTotal(total)}</span></div>
         <div class="hero-actions">
           <button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button>
-          <button class="btn soft" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}">${icon('plus', 16)} 添加到歌单</button>
+          <button class="btn soft" data-action="add-pl-ctx" data-ctx="${esc(ctxKey)}">${icon('plus', 16)} 添加到歌单</button>
           <button class="btn soft" data-action="export-audio-route" title="导出这张专辑的音频文件（Ctrl+E）">${icon('export', 16)} 导出音频…</button>
         </div>
       </div>
@@ -1429,7 +1446,7 @@ async function viewArtist(params) {
         <div class="hero-meta"><span>${summary?.albumCount ?? '—'} 张专辑</span><span class="sep">·</span><span>${tracks.length} 首</span><span class="sep">·</span><span>${fmtTotal(total)}</span></div>
         <div class="hero-actions">
           <button class="btn primary" data-action="play-ctx" data-ctx="${esc(ctxKey)}">${icon('play', 17)} 播放全部</button>
-          <button class="btn soft" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}">${icon('plus', 16)} 添加到歌单</button>
+          <button class="btn soft" data-action="add-pl-ctx" data-ctx="${esc(ctxKey)}">${icon('plus', 16)} 添加到歌单</button>
           <button class="btn soft" data-action="export-audio-route" title="导出这位艺人的音频文件（Ctrl+E）">${icon('export', 16)} 导出音频…</button>
         </div>
       </div>
@@ -1463,7 +1480,8 @@ async function viewSongs(params) {
     S.songs.filter = '';
   }
   const filter = S.songs.filter.trim();
-  const q = { genre: genre || undefined, sort: S.songs.sort, descending: S.songs.desc, limit: 5000 };
+  // 不设 limit：曲库可能超过 5000 首，列表、全选、播放全部、添加到歌单都要覆盖完整曲库。
+  const q = { genre: genre || undefined, sort: S.songs.sort, descending: S.songs.desc };
   if (filter) q.search = filter;
   const tracks = await api.tracks(q);
   S.songs.tracks = tracks;
@@ -1487,7 +1505,7 @@ async function viewSongs(params) {
   return `<div class="toolbar">
       <div class="toolbar-left">
         <button class="btn primary sm" data-action="play-ctx" data-ctx="${esc(ctxKey)}"${tracks.length ? '' : ' hidden'}>${icon('play', 15)} 播放全部</button>
-        <button class="btn soft sm" data-action="add-pl-many" data-ids="${tracks.map((t) => t.id).join(',')}"${tracks.length ? '' : ' hidden'}>${icon('plus', 15)} 添加到歌单</button>
+        <button class="btn soft sm" data-action="add-pl-ctx" data-ctx="${esc(ctxKey)}"${tracks.length ? '' : ' hidden'}>${icon('plus', 15)} 添加到歌单</button>
         <button class="btn soft sm" data-action="export-audio-route" title="导出当前列表的音频文件（Ctrl+E）"${tracks.length ? '' : ' hidden'}>${icon('export', 15)} 导出音频…</button>
         ${genre ? `<span class="chip amber">${icon('tag', 12)} ${esc(genre)} <button class="text-btn" data-action="open-genres" style="color:inherit;text-decoration:none;margin-left:2px" title="清除流派筛选">×</button></span>` : ''}
       </div>
@@ -1563,6 +1581,7 @@ async function viewPlaylist(params) {
   const pending = detail.pending || [];
   const ctxKey = `playlist:${id}`;
   addCtx(ctxKey, tracks);
+  S.plTracks = { id, tracks };
   const head = `${backLink('返回歌单')}
     <section class="album-hero">
       <div class="cover-wrap">${coverHTML(p.coverKey, p.name, '')}</div>
@@ -1586,7 +1605,17 @@ async function viewPlaylist(params) {
     }
     return `${head}${emptyState({ small: true, ic: 'queue', title: '这个歌单还是空的', text: '在曲库里点歌曲右侧的 ＋，就能把它加进来。歌单只是索引，不会动你的文件。', actions: `<button class="btn primary" data-action="nav" data-nav="albums">去曲库挑歌</button>` })}`;
   }
-  return `${head}${pbox}${trackTableHTML(tracks, { ctx: ctxKey, showAlbum: true, playlistId: id, reorderable: true })}`;
+  return `${head}${pbox}${playlistTableHTML(id, ctxKey, tracks)}`;
+}
+
+/** 歌单曲目表：大歌单首屏只渲染 300 行，其余通过「加载更多」增量追加。 */
+function playlistTableHTML(id, ctxKey, tracks) {
+  const limit = S.plLimit.id === id ? S.plLimit.limit : 300;
+  const shown = tracks.slice(0, limit);
+  const more = tracks.length > shown.length
+    ? `<div class="load-more"><button class="btn soft" data-action="show-more-pl" data-id="${id}">加载更多（还有 ${tracks.length - shown.length} 首）</button></div>`
+    : '';
+  return `${trackTableHTML(shown, { ctx: ctxKey, showAlbum: true, playlistId: id, reorderable: true })}${more}`;
 }
 
 async function viewAutoList(kind) {
@@ -3282,7 +3311,7 @@ async function refreshSongsList() {
   const filter = S.songs.filter.trim();
   const genre = S.route.params.genre || null;
   const ctxKey = songsCtxKey();
-  const q = { genre: genre || undefined, sort: S.songs.sort, descending: S.songs.desc, limit: 5000 };
+  const q = { genre: genre || undefined, sort: S.songs.sort, descending: S.songs.desc };
   if (filter) q.search = filter;
   let tracks;
   try {
@@ -3302,11 +3331,8 @@ async function refreshSongsList() {
   if (meta) meta.textContent = songsMetaText(tracks, filter);
   const playBtn = document.querySelector('#view .toolbar [data-action="play-ctx"]');
   if (playBtn) playBtn.hidden = !tracks.length;
-  const addBtn = document.querySelector('#view .toolbar [data-action="add-pl-many"]');
-  if (addBtn) {
-    addBtn.dataset.ids = tracks.map((t) => t.id).join(',');
-    addBtn.hidden = !tracks.length;
-  }
+  const addBtn = document.querySelector('#view .toolbar [data-action="add-pl-ctx"]');
+  if (addBtn) addBtn.hidden = !tracks.length;
   hydrateCovers(body);
   markPlayingRows(S.player.current?.id);
 }
@@ -6757,6 +6783,11 @@ async function handleAction(action, el, e) {
         openAddToPlaylist(ids);
         break;
       }
+      case 'add-pl-ctx': {
+        const ids = S.contexts[d.ctx] || [];
+        if (ids.length) openAddToPlaylist(ids);
+        break;
+      }
       case 'open-queue':
         if (queueOpen) closeQueuePanel();
         else await openQueuePanel();
@@ -6970,6 +7001,30 @@ async function handleAction(action, el, e) {
         S.songs.limit += 300;
         render();
         break;
+      case 'show-more-pl': {
+        const pid = Number(d.id);
+        const key = `playlist:${pid}`;
+        const cached = S.plTracks.id === pid ? S.plTracks.tracks : null;
+        const cur = S.plLimit.id === pid ? S.plLimit.limit : 300;
+        const tbody = document.querySelector('#view .track-table tbody');
+        if (!cached || !tbody || cur >= cached.length) {
+          S.plLimit = { id: pid, limit: cur + 300 };
+          render();
+          break;
+        }
+        const next = Math.min(cached.length, cur + 300);
+        tbody.insertAdjacentHTML(
+          'beforeend',
+          trackRowsHTML(cached.slice(cur, next), { ctx: key, showAlbum: true, startIndex: cur, playlistId: pid, reorderable: true, totalCount: cached.length })
+        );
+        S.plLimit = { id: pid, limit: next };
+        const remaining = cached.length - next;
+        const moreBtn = document.querySelector('#view .load-more [data-action="show-more-pl"]');
+        if (!remaining) moreBtn?.closest('.load-more')?.remove();
+        else if (moreBtn) moreBtn.textContent = `加载更多（还有 ${remaining} 首）`;
+        markPlayingRows(S.player.current?.id);
+        break;
+      }
       case 'scan':
         await startScan();
         break;
