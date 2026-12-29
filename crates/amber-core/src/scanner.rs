@@ -31,6 +31,11 @@ pub fn is_audio_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Extensions the playback backend can decode and that Amber registers as an "Open with" handler.
+pub const PLAYABLE_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "wav", "wave", "ogg", "oga", "m4a", "mp4", "aac", "aiff", "aif",
+];
+
 /// Whether Amber can currently decode this extension for playback (v0.1 backend: rodio/symphonia).
 pub fn is_playable_format(path: &Path) -> bool {
     let ext = path
@@ -38,10 +43,7 @@ pub fn is_playable_format(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "mp3" | "flac" | "wav" | "wave" | "ogg" | "oga" | "m4a" | "mp4" | "aac" | "aiff" | "aif"
-    )
+    PLAYABLE_EXTENSIONS.contains(&ext.as_str())
 }
 
 fn is_hidden_dir(name: &str) -> bool {
@@ -476,4 +478,46 @@ pub fn scan_library(
     total.elapsed_ms = started.elapsed().as_millis() as u64;
     progress(total.clone());
     Ok(total)
+}
+
+/// Imports specific audio files into the library index. Used when the system asks Amber to open
+/// files (Explorer "Open with", command-line arguments, file association double-click) so they
+/// are playable immediately without waiting for a full library scan. Returns the track ids in
+/// the order given; missing or unsupported files are skipped.
+pub fn import_files(db: &Db, files: &[PathBuf]) -> Result<Vec<i64>> {
+    let scan_ts = crate::db::now_ms();
+    let mut ids = Vec::with_capacity(files.len());
+    let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    for file in files {
+        if !file.is_file() || !is_playable_format(file) {
+            continue;
+        }
+        let path_str = file.to_string_lossy().to_string();
+        // Keep an existing index row when only the letter case differs (Windows paths).
+        if let Some(id) = db.track_id_by_path(&path_str)? {
+            db.touch_track(&path_str, scan_ts)?;
+            ids.push(id);
+            continue;
+        }
+        let nt = read_track(file, &db.covers_dir, &mut cache);
+        let id = db.upsert_track(&nt, scan_ts)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playable_extensions_match_checker() {
+        for ext in PLAYABLE_EXTENSIONS {
+            assert!(is_playable_format(Path::new(&format!("a.{ext}"))), "{ext}");
+            assert!(is_playable_format(Path::new(&format!("a.{}", ext.to_uppercase()))), "{ext}");
+            assert!(is_audio_file(Path::new(&format!("a.{ext}"))), "{ext}");
+        }
+        assert!(!is_playable_format(Path::new("a.ape")));
+        assert!(is_audio_file(Path::new("a.ape")));
+    }
 }

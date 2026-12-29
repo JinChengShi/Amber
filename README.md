@@ -68,6 +68,14 @@ node scripts/e2e.js
 - 来源与许可证：FFmpeg 7.1（LGPL-2.1-or-later）+ LAME 3.100（LGPL）+ Opus 1.5.2（BSD）+ zlib；文件与说明见 `src-tauri/vendor/ffmpeg/`，重新构建脚本见 `scripts/build_bundled_ffmpeg.sh`。
 - macOS / Linux 构建未内嵌二进制，仍按上述顺序查找系统或自定义的 ffmpeg。
 
+## 打开方式与命令行（Windows）
+
+- 启动 `amber.exe` 时会自动把琥珀注册到当前用户的“打开方式”列表（写入 `HKCU\Software\Classes\Applications\amber.exe`、`Amber.AudioFile` 以及 `RegisteredApplications\Amber`），**不会修改你现有的默认播放器**；换位置或更新版本后再次启动会自动更新注册的路径。
+- 支持在资源管理器里右键音频文件（`.mp3 .flac .wav .wave .ogg .oga .m4a .mp4 .aac .aiff .aif`）→“打开方式”→ **琥珀 Amber**；也可以在系统“默认应用”里把琥珀设为默认播放器。
+- “设置 → 打开方式”可以查看注册状态、重新注册、移除注册，或打开系统的默认应用设置页。
+- 命令行 / 双击：`amber.exe <音频文件…>` 会直接播放该文件（不在曲库里的文件会即时入库）；琥珀已经在运行时，再次打开文件会交给已运行的窗口播放并激活窗口（单实例），不会再启动一个副本。
+- 打包配置 `bundle.fileAssociations` 声明了同一组扩展名；macOS / Linux 由安装包负责注册，应用内自动注册目前仅支持 Windows。
+
 ## 数据位置
 
 - Windows: `%APPDATA%\app.amber.player\`（`amber.db` 曲库索引 + `covers\` 封面缓存 + `bin\ffmpeg.exe` 内置转码引擎）

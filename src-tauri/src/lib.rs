@@ -13,6 +13,8 @@ use amber_core::{covers, lyrics, Amber, EngineEvent, EventCallback};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod shell_integration;
+
 /// Audio-only FFmpeg 7.1 (see `vendor/ffmpeg/README.md`), embedded so transcoding export
 /// works out of the box on Windows without a separate installation.
 #[cfg(target_os = "windows")]
@@ -32,6 +34,9 @@ pub struct AppState {
     pub amber: Arc<Amber>,
     pub scanning: Arc<AtomicBool>,
     pub export_jobs: Arc<Mutex<HashMap<String, ExportJobSlot>>>,
+    /// Audio files passed on the command line at launch ("Open with" / double-click) that the
+    /// frontend has not consumed yet.
+    pub pending_open: Arc<Mutex<Vec<String>>>,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -690,6 +695,70 @@ fn export_suggest_dir() -> String {
     audio_export::suggest_export_dir()
 }
 
+// ---------------------------------------------------------------------------- shell integration
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenFilesResult {
+    ids: Vec<i64>,
+    skipped: usize,
+}
+
+#[tauri::command]
+fn file_association_status() -> shell_integration::AssocStatus {
+    shell_integration::status()
+}
+
+#[tauri::command]
+fn register_file_associations() -> CmdResult<shell_integration::AssocStatus> {
+    shell_integration::register(true)
+}
+
+#[tauri::command]
+fn unregister_file_associations() -> shell_integration::AssocStatus {
+    shell_integration::unregister()
+}
+
+#[tauri::command]
+fn open_default_apps_settings() -> CmdResult<()> {
+    shell_integration::open_default_apps_settings()
+}
+
+/// Files handed to Amber at launch (Explorer "Open with" / double-click). Consumed once by the UI.
+#[tauri::command]
+fn take_pending_open(state: State<'_, AppState>) -> Vec<String> {
+    let mut queued = state.pending_open.lock().unwrap();
+    std::mem::take(&mut *queued)
+}
+
+/// Indexes audio files handed over by the OS (if they are not in the library yet) and returns
+/// their track ids so the UI can start playback right away.
+#[tauri::command]
+async fn open_audio_files(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<OpenFilesResult> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut skipped = 0usize;
+    for raw in paths {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = shell_integration::normalize_open_path(trimmed);
+        if p.is_file() && scanner::is_playable_format(&p) {
+            if !files.iter().any(|x| x == &p) {
+                files.push(p);
+            }
+        } else {
+            skipped += 1;
+        }
+    }
+    let ids = {
+        let db = state.amber.db.lock().unwrap();
+        scanner::import_files(&db, &files).map_err(e2s)?
+    };
+    skipped += files.len().saturating_sub(ids.len());
+    Ok(OpenFilesResult { ids, skipped })
+}
+
 // ---------------------------------------------------------------------------- player
 
 #[tauri::command]
@@ -937,6 +1006,11 @@ async fn app_info() -> HashMap<String, String> {
 
 pub fn run() {
     tauri::Builder::default()
+        // Must be the first plugin: a second launch (e.g. opening another audio file while Amber
+        // is running) hands its command line to the running window instead of starting a copy.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            shell_integration::handle_second_instance(app, &argv);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
@@ -945,9 +1019,20 @@ pub fn run() {
                 .map_err(|e| format!("无法定位应用数据目录：{e}"))?;
             std::fs::create_dir_all(&data_dir).ok();
             #[cfg(target_os = "windows")]
-            if let Some(ffmpeg) = audio_export::ensure_bundled_ffmpeg(&data_dir, BUNDLED_FFMPEG) {
-                audio_export::set_bundled_ffmpeg_path(ffmpeg);
+            {
+                if let Some(ffmpeg) = audio_export::ensure_bundled_ffmpeg(&data_dir, BUNDLED_FFMPEG) {
+                    audio_export::set_bundled_ffmpeg_path(ffmpeg);
+                }
+                // Make Amber available in Explorer's "Open with" menu (per-user registry).
+                // Idempotent: skips the write when this executable is already registered.
+                if let Err(e) = shell_integration::register(false) {
+                    eprintln!("[amber] {e}");
+                }
             }
+            let launch_files: Vec<String> = shell_integration::audio_files_from_args(std::env::args().skip(1))
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
             let handle = app.handle().clone();
             let events: EventCallback = Arc::new(move |ev| match ev {
                 EngineEvent::TrackStarted(track) => {
@@ -966,6 +1051,7 @@ pub fn run() {
                 amber: Arc::new(amber),
                 scanning: Arc::new(AtomicBool::new(false)),
                 export_jobs: Arc::new(Mutex::new(HashMap::new())),
+                pending_open: Arc::new(Mutex::new(launch_files)),
             });
             Ok(())
         })
@@ -1017,6 +1103,12 @@ pub fn run() {
             export_save_preset,
             export_delete_preset,
             export_suggest_dir,
+            file_association_status,
+            register_file_associations,
+            unregister_file_associations,
+            open_default_apps_settings,
+            take_pending_open,
+            open_audio_files,
             player_play_tracks,
             player_play_next,
             reveal_in_folder,

@@ -8,3 +8,5 @@ scripts/samples
 dist
 src-tauri/gen/
 .workbuddy/
+
+/samples

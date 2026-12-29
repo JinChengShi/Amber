@@ -76,6 +76,7 @@ const S = {
   lastVolume: 0.8,
   renderToken: 0,
   songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [] },
+  assoc: null,
 };
 
 const SOURCE_LABELS = {
@@ -132,6 +133,45 @@ async function init() {
   await registerBackendEvents();
   setInterval(() => refreshPlayer(), 500);
   maybeShowWelcome();
+  await consumePendingOpen();
+}
+
+// Files handed to Amber at launch (Explorer "Open with" / double-click on an audio file).
+async function consumePendingOpen() {
+  try {
+    const paths = await api.takePendingOpen();
+    if (paths && paths.length) await openAndPlayFiles(paths);
+  } catch (e) {
+    console.warn('pending open', e);
+  }
+}
+
+// Indexes the files (if needed) and plays them; used by launch arguments and by a second
+// Amber launch while this window is already running.
+async function openAndPlayFiles(paths) {
+  if (!paths || !paths.length) return;
+  let res;
+  try {
+    res = await api.openAudioFiles(paths);
+  } catch (e) {
+    toast(`无法打开文件：${e.message}`, 'err');
+    return;
+  }
+  const ids = res?.ids || [];
+  if (!ids.length) {
+    toast('无法打开：文件不存在或格式暂不支持', 'err');
+    return;
+  }
+  if (res.skipped) toast(`已忽略 ${res.skipped} 个无法播放的文件`, 'warn');
+  try {
+    await refreshLibraryData();
+    renderSidebar();
+    if (S.route.view !== 'listen') nav('listen');
+    await api.playTracks(ids, 0);
+    await refreshPlayer();
+  } catch (e) {
+    toast(`播放失败：${e.message}`, 'err');
+  }
 }
 
 function parseHash() {
@@ -149,7 +189,7 @@ function applySettingsToBody() {
 // ---------------------------------------------------------------------------- data loading
 
 async function refreshLibraryData() {
-  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs] = await Promise.all([
+  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc] = await Promise.all([
     api.stats(),
     api.albums(),
     api.artists(),
@@ -159,6 +199,7 @@ async function refreshLibraryData() {
     api.liked(),
     api.doctor(),
     api.artistImages().catch(() => ({})),
+    api.fileAssociationStatus().catch(() => null),
   ]);
   S.stats = stats;
   S.albums = albums;
@@ -169,6 +210,7 @@ async function refreshLibraryData() {
   S.doctor = doctor || {};
   S.liked = new Set(likedTracks.map((t) => t.id));
   S.artistImgs = new Map(Object.entries(artistImgs || {}));
+  S.assoc = assoc;
 }
 
 // 封面与歌手照片都存放在应用数据目录的 covers 文件夹里。用 Tauri asset 协议直接读取磁盘
@@ -1044,6 +1086,18 @@ function viewSettings() {
   const artistPhotos = S.settings.online_artist_images !== '0';
   const reduce = S.settings.reduce_motion === '1';
   const out = S.player.output;
+  const assoc = S.assoc;
+  const assocSupported = !!(assoc && assoc.supported);
+  const assocRegistered = assocSupported && assoc.registered;
+  const assocState = !assoc
+    ? '正在读取状态…'
+    : !assocSupported
+      ? '当前系统由安装包声明文件关联；应用内自动注册目前仅支持 Windows。'
+      : assocRegistered
+        ? `已注册。右键音频文件 → “打开方式”即可看到 琥珀 Amber；启动时也会自动保持最新。<br/>当前程序：${esc(assoc.exe)}`
+        : assoc.registeredExe
+          ? `已注册的路径与当前程序不同：${esc(assoc.registeredExe)}。点击“重新注册”会更新为当前程序。`
+          : '尚未注册。点击“注册到打开方式”后，右键音频文件即可看到 琥珀 Amber（不会修改当前默认播放器）。';
   const rootRows = S.roots.length
     ? S.roots
         .map(
@@ -1106,6 +1160,20 @@ function viewSettings() {
       <div class="setting-row">
         <div class="sr-main"><div class="sr-title">减少动态效果</div><div class="sr-desc">关闭过渡动画与呼吸效果；系统开启“减少动态效果”时自动生效。</div></div>
         <div class="sr-side"><button class="switch ${reduce ? 'on' : ''}" data-action="toggle-reduce-motion" role="switch" aria-checked="${reduce}" aria-label="减少动态效果"></button></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>${icon('play', 18)} 打开方式</h3>
+      <p class="card-desc">让琥珀出现在 Windows 资源管理器的“打开方式”里，双击或右键音频文件即可用琥珀播放。只写入当前用户的注册表，不会修改你现有的默认播放器。</p>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">在“打开方式”中显示 琥珀 Amber</div>
+          <div class="sr-desc">${assocState}${assocSupported && assoc.extensions && assoc.extensions.length ? `<br/>已声明扩展名：${esc(assoc.extensions.join(' '))}` : ''}</div>
+        </div>
+        <div class="sr-side" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+          ${assocSupported ? `<button class="btn soft sm" data-action="register-assoc">${assocRegistered ? '重新注册' : '注册到打开方式'}</button><button class="btn soft sm" data-action="open-default-apps">设为默认应用…</button>${assocRegistered ? '<button class="btn ghost sm" data-action="unregister-assoc">移除注册</button>' : ''}` : ''}
+        </div>
       </div>
     </div>
 
@@ -3953,6 +4021,10 @@ async function registerBackendEvents() {
     await api.listen('player:state', () => {
       refreshPlayer();
     });
+    await api.listen('app:open-files', async (e) => {
+      const paths = Array.isArray(e?.payload) ? e.payload : [];
+      await openAndPlayFiles(paths);
+    });
     await api.listen('scan:progress', (e) => {
       if (e?.payload) onScanProgress(e.payload);
     });
@@ -4388,6 +4460,36 @@ async function handleAction(action, el, e) {
         const n = await api.clearLyricsCache();
         S.lyricsCache.clear();
         toast(`已清空 ${n} 条歌词缓存`, 'ok');
+        break;
+      }
+      case 'register-assoc': {
+        try {
+          S.assoc = await api.registerFileAssociations();
+          toast('已加入系统“打开方式”，右键音频文件即可看到 琥珀 Amber', 'ok');
+          if (S.route.view === 'settings') render();
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
+        break;
+      }
+      case 'unregister-assoc': {
+        const ok = await confirmDialog({ title: '移除“打开方式”注册？', desc: '会删除当前用户注册表里琥珀的打开方式项，不影响音乐文件和现有默认播放器；下次启动琥珀时会重新注册。', okText: '移除注册' });
+        if (!ok) break;
+        try {
+          S.assoc = await api.unregisterFileAssociations();
+          toast('已移除打开方式注册', 'ok');
+          if (S.route.view === 'settings') render();
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
+        break;
+      }
+      case 'open-default-apps': {
+        try {
+          await api.openDefaultApps();
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
         break;
       }
       case 'sel-all':

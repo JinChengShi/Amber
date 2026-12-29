@@ -70,6 +70,14 @@ export const api = {
   exportDeletePreset: (id) => call('export_delete_preset', { id }),
   exportSuggestDir: () => call('export_suggest_dir'),
 
+  // shell integration (Explorer "Open with" / file association)
+  takePendingOpen: () => call('take_pending_open'),
+  openAudioFiles: (paths) => call('open_audio_files', { paths }),
+  fileAssociationStatus: () => call('file_association_status'),
+  registerFileAssociations: () => call('register_file_associations'),
+  unregisterFileAssociations: () => call('unregister_file_associations'),
+  openDefaultApps: () => call('open_default_apps_settings'),
+
   // player
   playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
   playNext: (trackId) => call('player_play_next', { trackId }),

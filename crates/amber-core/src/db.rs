@@ -417,6 +417,20 @@ impl Db {
         Ok(r)
     }
 
+    /// Finds a track id by path using case-insensitive comparison (Windows paths are
+    /// case-insensitive, so an "Open with" path may differ in case from the scanned one).
+    pub fn track_id_by_path(&self, path: &str) -> Result<Option<i64>> {
+        let r = self
+            .conn
+            .query_row(
+                "SELECT id FROM tracks WHERE path = ?1 COLLATE NOCASE ORDER BY id LIMIT 1",
+                params![path],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(r)
+    }
+
     /// Marks a track as seen in the current scan generation, forcing a re-index if it was missing.
     pub fn touch_track(&self, path: &str, scanned_at: i64) -> Result<()> {
         self.conn.execute(
