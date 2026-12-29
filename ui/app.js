@@ -116,11 +116,11 @@ const S = {
 // 皮肤：只换 token，不改布局。id 对应 styles.css 里 body[data-skin="…"] 的配色块。
 const SKINS = [
   { id: 'amber', name: '琥珀暖金', desc: '默认 · 暖黑底与琥珀橙', bg: '#1a1412', panel: '#231b18', accent: '#e8a33d', ink: '#241507', text: '#f2e9de' },
-  { id: 'midnight', name: '午夜蓝调', desc: '深海蓝底 · 星空蓝', bg: '#0c111c', panel: '#141b2a', accent: '#6fa8ff', ink: '#07152b', text: '#e9effa' },
-  { id: 'forest', name: '松林晨雾', desc: '墨绿底 · 松针青', bg: '#0c1512', panel: '#13201b', accent: '#58c48e', ink: '#062016', text: '#e7f1eb' },
-  { id: 'kugou', name: '极客荧光', desc: '纯黑底 · 荧光绿', bg: '#0e0e10', panel: '#161618', accent: '#1fd67f', ink: '#04190e', text: '#f0f1f2' },
-  { id: 'sakura', name: '夜樱绯红', desc: '暗梅底 · 樱花粉', bg: '#170f14', panel: '#22161e', accent: '#ff7a9c', ink: '#2a0712', text: '#f9ebf0' },
-  { id: 'graphite', name: '石墨银灰', desc: '中性灰底 · 银白', bg: '#121314', panel: '#1a1c1e', accent: '#d5dae1', ink: '#16181b', text: '#eef0f2' },
+  { id: 'midnight', name: '午夜靛蓝', desc: '低饱和靛蓝底 · 雾蓝柔光', bg: '#0d1119', panel: '#141924', accent: '#7c9cf2', ink: '#0a1128', text: '#e9edf6' },
+  { id: 'forest', name: '松林晨雾', desc: '墨松冷杉底 · 玉青薄雾', bg: '#0c1311', panel: '#121c19', accent: '#63bfa0', ink: '#06201a', text: '#e7f0ec' },
+  { id: 'kugou', name: '极夜翡翠', desc: '玄黑机壳 · 翡翠流光', bg: '#0d0f10', panel: '#141718', accent: '#2fc9a0', ink: '#041a15', text: '#edf1f1' },
+  { id: 'sakura', name: '夜樱玫瑰', desc: '暖炭暗绯底 · 雾粉玫瑰', bg: '#161012', panel: '#201619', accent: '#ef8fa8', ink: '#2a0c15', text: '#f7ecee' },
+  { id: 'graphite', name: '石墨银灰', desc: '冷灰金属底 · 银白高光', bg: '#101214', panel: '#181b1f', accent: '#d3dbe4', ink: '#14181d', text: '#eef1f4' },
 ];
 
 function currentSkin() {
