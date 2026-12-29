@@ -13,6 +13,7 @@ use rodio::source::EmptyCallback;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 
 use crate::effects::{EffectSource, SoundEffect};
+use crate::eq::{EqHandle, EqSource};
 use crate::models::{OutputSpec, PlayableTrack, PlayerSnapshot, QueueSnapshot, RepeatMode};
 
 #[derive(Debug)]
@@ -58,7 +59,7 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(initial_volume: f32, initial_effect: SoundEffect, events: EventCallback) -> Self {
+    pub fn new(initial_volume: f32, initial_effect: SoundEffect, eq: EqHandle, events: EventCallback) -> Self {
         let (tx, rx) = mpsc::channel::<EngineMsg>();
         let volume = initial_volume.clamp(0.0, 1.0);
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot {
@@ -75,7 +76,7 @@ impl AudioEngine {
         let _ = thread::Builder::new()
             .name("amber-audio".into())
             .spawn(move || {
-                audio_loop(rx, tx_for_thread, snap_for_thread, queue_for_thread, volume, initial_effect, events);
+                audio_loop(rx, tx_for_thread, snap_for_thread, queue_for_thread, volume, initial_effect, eq, events);
             });
         Self {
             tx,
@@ -187,6 +188,8 @@ struct Inner {
     effect: SoundEffect,
     /// Shared with every effect-wrapped source so switching presets is lock-free and instant.
     fx: Arc<AtomicU8>,
+    /// Shared 10-band equalizer applied after the effect stage.
+    eq: EqHandle,
     rng: u64,
     error: Option<String>,
     engine_tx: Sender<EngineMsg>,
@@ -201,6 +204,7 @@ fn audio_loop(
     queue_snap: Arc<Mutex<QueueSnapshot>>,
     initial_volume: f32,
     initial_effect: SoundEffect,
+    eq: EqHandle,
     events: EventCallback,
 ) {
     // Open the default output device once. If it fails, keep the control loop alive so the UI
@@ -278,6 +282,7 @@ fn audio_loop(
         shuffle: false,
         effect: initial_effect,
         fx: Arc::new(AtomicU8::new(initial_effect as u8)),
+        eq,
         rng: seed,
         error: None,
         engine_tx: tx.clone(),
@@ -392,7 +397,7 @@ impl Inner {
         self.player.clear();
         // Wrap the decoder with the live effect chain. It always renders stereo f32 and reads the
         // active preset from `fx` on every frame, so later effect changes apply without a restart.
-        self.player.append(EffectSource::new(decoder, self.fx.clone()));
+        self.player.append(EqSource::new(EffectSource::new(decoder, self.fx.clone()), self.eq.clone()));
         let done_tx = self.engine_tx.clone();
         self.player.append(EmptyCallback::new(Box::new(move || {
             let _ = done_tx.send(EngineMsg::Finished(gen));

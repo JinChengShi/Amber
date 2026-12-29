@@ -9,6 +9,7 @@ pub mod covers;
 pub mod credits;
 pub mod db;
 pub mod effects;
+pub mod eq;
 pub mod lyrics;
 pub mod models;
 pub mod player;
@@ -30,6 +31,8 @@ pub use player::{AudioEngine, EngineEvent, EventCallback};
 pub struct Amber {
     pub db: Mutex<Db>,
     pub engine: AudioEngine,
+    /// Live 10-band equalizer shared with the audio thread.
+    pub eq: eq::EqHandle,
 }
 
 impl Amber {
@@ -48,10 +51,19 @@ impl Amber {
             .flatten()
             .and_then(|v| effects::SoundEffect::from_id(&v))
             .unwrap_or(effects::SoundEffect::Off);
-        let engine = AudioEngine::new(volume, effect, events);
+        let eq_config = db
+            .get_setting("eq_config")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<eq::EqConfig>(&v).ok())
+            .unwrap_or_default()
+            .sanitized();
+        let eq_handle = eq::EqHandle::new(&eq_config);
+        let engine = AudioEngine::new(volume, effect, eq_handle.clone(), events);
         Ok(Self {
             db: Mutex::new(db),
             engine,
+            eq: eq_handle,
         })
     }
 

@@ -65,6 +65,8 @@ const P = {
     '<rect x="2.8" y="4.2" width="18.4" height="12.4" rx="2.4"/><path d="M8.2 20.2h7.6"/><path d="M12 16.6v3.6"/><path d="M7.4 8.2h9.2"/><path d="M7.4 11.8h5.6"/>',
   keyboard:
     '<rect x="2.8" y="6" width="18.4" height="12" rx="2.6"/><path d="M6.6 10h.01" stroke-width="2.2"/><path d="M10.2 10h.01" stroke-width="2.2"/><path d="M13.8 10h.01" stroke-width="2.2"/><path d="M17.4 10h.01" stroke-width="2.2"/><path d="M8 14h8"/>',
+  sliders:
+    '<path d="M5.4 4.2v5.4"/><path d="M5.4 14.4v5.4"/><path d="M12 4.2v9"/><path d="M12 18v1.8"/><path d="M18.6 4.2v1.8"/><path d="M18.6 10.8v9"/><circle cx="5.4" cy="12" r="2.2"/><circle cx="12" cy="15.6" r="2.2"/><circle cx="18.6" cy="8.4" r="2.2"/>',
 };
 
 export function icon(name, size = 20, cls = '') {

@@ -111,6 +111,8 @@ const S = {
   compact: { on: false, queue: false },
   // 桌面歌词窗口
   dlyrics: { enabled: false, on: false, style: {} },
+  // 10 段图形均衡器（实时 DSP，配置由后端在音频线程外持久化）
+  eq: { enabled: false, gains: Array(10).fill(0), preset: 'flat', presets: [], custom: [] },
 };
 
 // 皮肤：只换 token，不改布局。id 对应 styles.css 里 body[data-skin="…"] 的配色块。
@@ -530,6 +532,8 @@ let pollingBusy = false;
 let queueOpen = false;
 let queueRefreshBusy = false;
 let fxOpen = false;
+let eqOpen = false;
+let eqPushTimer = null;
 let fxCatalog = null;
 let fxCatalogLoading = null;
 
@@ -565,6 +569,7 @@ async function init() {
   if (snap) S.player = snap;
   // The effect picker needs the catalog for labels on the very first paint (e.g. a persisted effect).
   await ensureFxCatalog().catch(() => {});
+  await loadEq().catch(() => {});
   S.lastVolume = S.player.volume > 0 ? S.player.volume : 0.8;
   applySettingsToBody();
   loadShortcutsConfig();
@@ -1979,7 +1984,8 @@ function viewPro() {
     ['独占输出', 'WASAPI Exclusive / CoreAudio Hog Mode，bit-perfect', false, 'M1 · G2'],
     ['采样率跟随', '文件采样率与输出设备一致时不做重采样，规格徽标如实显示', false, 'M1 · G2'],
     ['ASIO', '专业声卡低延迟输出（Windows）', false, 'P1'],
-    ['10 段 PEQ / 卷积', '参数均衡与房间校正', false, 'P1'],
+    ['10 段图形均衡', '31 Hz – 16 kHz 实时均衡，内置与自定义预设', true, '已完成'],
+    ['卷积 / 房间校正', 'FIR 卷积与房间校正', false, 'P1'],
     ['DSD / DoP', 'DSF / DFF 原生或 DoP 输出', false, 'P1'],
     ['高级可视化', '频谱分析、示波器、VU 表', false, 'v1.1'],
   ];
@@ -1989,6 +1995,7 @@ function viewPro() {
       <p class="card-desc">Amber 目前使用系统默认输出设备的<b>共享模式</b>：稳定、即插即用，由系统混音器统一管理音量。独占与 bit-perfect 属于下一阶段的输出后端工作，接入后会在这里如实显示是否发生重采样。</p>
       ${outHTML}
     </div>
+    ${eqProCardHTML()}
     <div class="card">
       <h3>${icon('wave', 18)} 当前曲目技术信息</h3>
       ${techHTML}
@@ -2580,6 +2587,7 @@ function viewListen() {
   const outTxt = shortOutput(p.output);
   const fx = fxActiveInfo();
   const fxOn = fxActive() !== 'off';
+  const eqEnabled = !!S.eq.enabled;
   return `<div class="listen">
     <div class="listen-left">
       <div class="np-cover-wrap">${coverHTML(t.coverKey, t.album || t.title, 'np-cover')}</div>
@@ -2590,12 +2598,14 @@ function viewListen() {
         ${spec ? `<span class="chip">${esc(spec)}</span>` : ''}
         ${p.output ? `<span class="chip">${esc(outTxt)}</span>` : ''}
         ${fxOn ? `<span class="chip amber">音效 · ${esc(fx.name)}</span>` : ''}
+        <span class="chip amber eq-chip" data-eq-chip style="${eqEnabled ? '' : 'display:none'}">${esc(eqHintText())}</span>
         ${liked ? '<span class="chip amber">已喜欢</span>' : ''}
       </div>
       <div class="np-actions">
         <button class="icon-btn ${liked ? 'liked' : ''}" data-action="like-current" title="${liked ? '取消喜欢' : '喜欢'}">${icon(liked ? 'heartFilled' : 'heart', 19)}</button>
         <button class="icon-btn" data-action="add-pl-current" title="添加到歌单">${icon('plus', 19)}</button>
         <button class="icon-btn fx-btn ${fxOn ? 'on' : ''}" data-action="open-effects" title="音效：${esc(fx.name)}" aria-haspopup="dialog">${icon('wave', 19)}${fxOn ? '<span class="fx-dot"></span>' : ''}</button>
+        <button class="icon-btn fx-btn eq-btn ${eqEnabled ? 'on' : ''}" data-action="open-eq" title="${esc(eqHintText())}" aria-haspopup="dialog">${icon('sliders', 19)}${eqEnabled ? '<span class="fx-dot"></span>' : ''}</button>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
       </div>
       <div class="np-play-row">
@@ -2940,6 +2950,7 @@ function renderPlaybar() {
         <span class="pb-badge" data-action="open-pro">${esc(shortOutput(p.output))}</span>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
         <button class="icon-btn fx-btn ${fxActive() !== 'off' ? 'on' : ''}" data-action="open-effects" title="${fxActive() !== 'off' ? `音效：${esc(fxActiveInfo().name)}` : '音效'}" aria-haspopup="dialog">${icon('wave', 19)}${fxActive() !== 'off' ? '<span class="fx-dot"></span>' : ''}</button>
+        <button class="icon-btn fx-btn eq-btn ${S.eq.enabled ? 'on' : ''}" data-action="open-eq" title="${esc(eqHintText())}" aria-haspopup="dialog">${icon('sliders', 19)}${S.eq.enabled ? '<span class="fx-dot"></span>' : ''}</button>
       </div>`;
     return;
   }
@@ -2984,6 +2995,7 @@ function renderPlaybar() {
         <span class="pb-badge" data-action="open-pro" title="${esc(p.output ? `${p.output.device} · ${p.output.backend}` : '没有输出设备')}">${esc(shortOutput(p.output))}</span>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
         <button class="icon-btn fx-btn ${fxActive() !== 'off' ? 'on' : ''}" data-action="open-effects" title="${fxActive() !== 'off' ? `音效：${esc(fxActiveInfo().name)}` : '音效'}" aria-haspopup="dialog">${icon('wave', 19)}${fxActive() !== 'off' ? '<span class="fx-dot"></span>' : ''}</button>
+        <button class="icon-btn fx-btn eq-btn ${S.eq.enabled ? 'on' : ''}" data-action="open-eq" title="${esc(eqHintText())}" aria-haspopup="dialog">${icon('sliders', 19)}${S.eq.enabled ? '<span class="fx-dot"></span>' : ''}</button>
         <button class="icon-btn" data-action="toggle-mute" title="静音">${icon((p.volume ?? 0.8) === 0 ? 'mute' : 'volume', 19)}</button>
       <input class="vol-slider" type="range" min="0" max="1" step="0.01" value="${p.volume ?? 0.8}" style="--vol:${(p.volume ?? 0.8) * 100}%" aria-label="音量" />
     </div>`;
@@ -3258,6 +3270,7 @@ function renderFxPanel() {
 }
 
 async function openFxPanel() {
+  if (eqOpen) closeEqPanel();
   fxOpen = true;
   try {
     await ensureFxCatalog();
@@ -3273,6 +3286,325 @@ async function openFxPanel() {
 function closeFxPanel() {
   fxOpen = false;
   document.querySelectorAll('.fx-wrap').forEach((el) => el.remove());
+}
+
+// ---------------------------------------------------------------------------- equalizer panel
+
+const EQ_BAND_COUNT = 10;
+const EQ_FREQ_LABELS = ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+const EQ_GAIN_MIN = -12;
+const EQ_GAIN_MAX = 12;
+
+function eqPresetList() {
+  return [...(S.eq.presets || []), ...(S.eq.custom || [])];
+}
+
+function eqPresetInfo() {
+  return (
+    eqPresetList().find((p) => p.id === S.eq.preset) ||
+    eqPresetList()[0] || { id: 'flat', name: '平直', desc: '', gains: Array(EQ_BAND_COUNT).fill(0) }
+  );
+}
+
+function eqCurrentName() {
+  if (S.eq.preset === 'custom') return '自定义';
+  const p = eqPresetList().find((x) => x.id === S.eq.preset);
+  return p ? p.name : '自定义';
+}
+
+function eqHintText() {
+  if (!S.eq.enabled) return '均衡器';
+  return `均衡器：${eqCurrentName()}`;
+}
+
+async function loadEq() {
+  const res = await api.getEq();
+  const cfg = res?.config || {};
+  S.eq.enabled = !!cfg.enabled;
+  const gains = Array.isArray(cfg.gains) ? cfg.gains.slice(0, EQ_BAND_COUNT).map((g) => Number(g) || 0) : [];
+  while (gains.length < EQ_BAND_COUNT) gains.push(0);
+  S.eq.gains = gains;
+  S.eq.preset = cfg.preset || 'flat';
+  S.eq.presets = res?.presets || [];
+  S.eq.custom = Array.isArray(res?.custom) ? res.custom : [];
+}
+
+function eqConfigPayload() {
+  return {
+    enabled: !!S.eq.enabled,
+    preset: S.eq.preset || 'flat',
+    gains: S.eq.gains.map((g) => Math.round((Number(g) || 0) * 10) / 10),
+  };
+}
+
+async function pushEqNow() {
+  if (eqPushTimer) {
+    clearTimeout(eqPushTimer);
+    eqPushTimer = null;
+  }
+  try {
+    await api.setEq(eqConfigPayload());
+  } catch (e) {
+    toast(`均衡器设置保存失败：${e?.message || e}`, 'err');
+  }
+}
+
+function pushEq(delay = 70) {
+  if (eqPushTimer) clearTimeout(eqPushTimer);
+  eqPushTimer = setTimeout(() => {
+    eqPushTimer = null;
+    pushEqNow();
+  }, delay);
+}
+
+function eqGainText(g) {
+  const v = Math.round((Number(g) || 0) * 10) / 10;
+  if (Math.abs(v) < 0.05) return '0';
+  return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}`;
+}
+
+function eqBandFill(g) {
+  return Math.max(0, Math.min(100, ((g - EQ_GAIN_MIN) / (EQ_GAIN_MAX - EQ_GAIN_MIN)) * 100));
+}
+
+function eqProCardHTML() {
+  return `<div class="card eq-pro-card">
+      <h3>${icon('sliders', 18)} 均衡器（10 段）</h3>
+      <p class="card-desc">31 Hz – 16 kHz 十段图形均衡，实时作用于播放链路（位于音效之后），切换曲目保持；与音效可同时使用，导出文件不受影响。</p>
+      ${eqProSummaryHTML()}
+      <div class="hero-actions" style="margin-top:12px">
+        <button class="btn soft sm" data-action="open-eq">${icon('sliders', 15)} 打开均衡器…</button>
+        <button class="btn ghost sm" data-action="toggle-eq">${S.eq.enabled ? '关闭均衡器' : '启用均衡器'}</button>
+      </div>
+    </div>`;
+}
+
+function eqProSummaryHTML() {
+  const curName = eqCurrentName();
+  return `<div class="kv">
+      <div class="k">状态</div><div class="v">${S.eq.enabled ? '已启用 · 实时作用于播放' : '已关闭 · 旁路，输出原始信号'}</div>
+      <div class="k">当前预设</div><div class="v">${esc(curName)}</div>
+      <div class="k">各频段增益 (dB)</div><div class="v eq-pro-gains">${S.eq.gains.map((g, i) => `<span><em>${EQ_FREQ_LABELS[i]}</em>${eqGainText(g)}</span>`).join('')}</div>
+    </div>`;
+}
+
+function eqBandsHTML() {
+  return S.eq.gains
+    .map(
+      (g, i) => `<div class="eq-band">
+        <span class="eq-val${g > 0.05 ? ' up' : g < -0.05 ? ' down' : ''}" data-eq-val="${i}">${eqGainText(g)}</span>
+        <input class="eq-range" type="range" min="${EQ_GAIN_MIN}" max="${EQ_GAIN_MAX}" step="0.5" value="${Number(g)}" data-eq-band="${i}" style="--eq-fill:${eqBandFill(g)}%" aria-label="${EQ_FREQ_LABELS[i]} Hz 频段增益（dB）" />
+        <span class="eq-hz">${EQ_FREQ_LABELS[i]}</span>
+      </div>`
+    )
+    .join('');
+}
+
+function eqPresetChipsHTML() {
+  return eqPresetList()
+    .map((p) => {
+      const on = p.id === S.eq.preset;
+      const custom = (S.eq.custom || []).some((c) => c.id === p.id);
+      return `<span class="eq-pill-wrap${on ? ' on' : ''}">
+          <button class="eq-pill${on ? ' on' : ''}" data-action="eq-preset" data-preset="${esc(p.id)}" title="${esc(p.desc || '自定义预设')}">${esc(p.name)}</button>
+          ${custom ? `<button class="eq-pill-x" data-action="eq-del-preset" data-preset="${esc(p.id)}" title="删除自定义预设" aria-label="删除预设 ${esc(p.name)}">${icon('x', 11)}</button>` : ''}
+        </span>`;
+    })
+    .join('');
+}
+
+function eqPanelInner() {
+  const on = !!S.eq.enabled;
+  const curName = eqCurrentName();
+  return `<div class="eq-head">
+      <div class="eq-heading">
+        <div class="fx-emblem">${icon('sliders', 22)}</div>
+        <div>
+          <h2>均衡器</h2>
+          <div class="fx-sub">10 段图形均衡 · 拖动即时生效，与音效叠加，不影响导出文件</div>
+        </div>
+      </div>
+      <div class="eq-head-right">
+        <span class="eq-power-label${on ? ' on' : ''}">${on ? '已启用' : '已关闭'}</span>
+        <button class="switch${on ? ' on' : ''}" data-action="toggle-eq" role="switch" aria-checked="${on}" aria-label="启用均衡器" title="${on ? '关闭均衡器（旁路）' : '启用均衡器'}"></button>
+        <button class="icon-btn fx-close" data-action="close-eq" title="关闭 (Esc)">${icon('x', 18)}</button>
+      </div>
+    </div>
+    <div class="eq-presets" role="group" aria-label="均衡器预设">${eqPresetChipsHTML()}</div>
+    <div class="eq-bands${on ? '' : ' bypassed'}" aria-label="10 段均衡器">${eqBandsHTML()}</div>
+    <div class="eq-foot">
+      <div class="eq-status${on ? ' on' : ''}">${icon(on ? 'check' : 'info', 13)}<span>${on ? `实时作用于播放 · 当前预设「${esc(curName)}」` : '均衡器已关闭 · 输出原始信号（可先调好曲线再启用）'}</span></div>
+      <div class="eq-foot-actions">
+        <button class="btn ghost sm" data-action="eq-reset" title="所有频段归零并回到平直">${icon('refresh', 14)} 全部归零</button>
+        <button class="btn soft sm" data-action="eq-save-preset" title="把当前曲线保存为自定义预设">${icon('plus', 14)} 保存为自定义预设</button>
+      </div>
+    </div>`;
+}
+
+function renderEqPanel() {
+  const layer = $('layer');
+  if (!layer) return;
+  if (!eqOpen) {
+    layer.querySelectorAll('.eq-wrap').forEach((el) => el.remove());
+    return;
+  }
+  const existing = layer.querySelector('.eq-wrap .eq-panel');
+  if (existing) {
+    existing.innerHTML = eqPanelInner();
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'eq-wrap';
+  wrap.innerHTML = `<div class="eq-scrim" data-action="close-eq"></div>
+    <div class="eq-panel" role="dialog" aria-modal="true" aria-label="均衡器">${eqPanelInner()}</div>`;
+  layer.appendChild(wrap);
+}
+
+async function openEqPanel() {
+  if (fxOpen) closeFxPanel();
+  if (!S.eq.presets.length) {
+    try {
+      await loadEq();
+    } catch (e) {
+      toast(`无法读取均衡器设置：${e?.message || e}`, 'err');
+      return;
+    }
+  }
+  eqOpen = true;
+  renderEqPanel();
+}
+
+function closeEqPanel() {
+  if (!eqOpen) return;
+  eqOpen = false;
+  document.querySelectorAll('.eq-wrap').forEach((el) => el.remove());
+}
+
+function refreshEqIndicators() {
+  renderPlaybar();
+  // 聆听页：就地更新均衡器徽标与入口按钮，避免整页重绘打断歌词滚动
+  document.querySelectorAll('.np-actions .eq-btn').forEach((b) => {
+    b.classList.toggle('on', !!S.eq.enabled);
+    let dot = b.querySelector('.fx-dot');
+    if (S.eq.enabled && !dot) {
+      dot = document.createElement('span');
+      dot.className = 'fx-dot';
+      b.appendChild(dot);
+    } else if (!S.eq.enabled && dot) {
+      dot.remove();
+    }
+    b.title = eqHintText();
+  });
+  const chip = document.querySelector('.listen .chips .eq-chip');
+  if (chip) {
+    chip.textContent = eqHintText();
+    chip.style.display = S.eq.enabled ? '' : 'none';
+  }
+  // 专业页：只替换均衡器卡片，保留当前滚动位置
+  if (S.route.view === 'pro') {
+    const card = document.querySelector('#view .eq-pro-card');
+    if (card) card.outerHTML = eqProCardHTML();
+  }
+}
+
+async function applyEqPreset(id) {
+  const p = eqPresetList().find((x) => x.id === id);
+  if (!p) return;
+  const gains = Array.isArray(p.gains) ? p.gains.slice(0, EQ_BAND_COUNT).map((g) => Math.round((Number(g) || 0) * 10) / 10) : [];
+  while (gains.length < EQ_BAND_COUNT) gains.push(0);
+  S.eq.gains = gains;
+  S.eq.preset = p.id;
+  await pushEqNow();
+  if (eqOpen) renderEqPanel();
+  refreshEqIndicators();
+}
+
+async function saveEqCustomPreset() {
+  const name = await promptDialog({
+    title: '保存自定义预设',
+    desc: '把当前 10 段均衡曲线保存为预设，之后可以在均衡器面板里随时调用。',
+    placeholder: '例如：我的耳机、车载音响',
+    value: '',
+    okText: '保存',
+    maxLength: 20,
+  });
+  if (name === null) return;
+  const nm = name.trim();
+  if (!nm) return;
+  if (eqPresetList().some((p) => p.name === nm)) {
+    toast(`已存在同名预设「${nm}」，请换个名字`, 'warn');
+    return;
+  }
+  const id = `custom-${Date.now().toString(36)}`;
+  S.eq.custom = [...(S.eq.custom || []), { id, name: nm, desc: '自定义预设', gains: eqConfigPayload().gains }];
+  S.eq.preset = id;
+  try {
+    await api.setSetting('eq_custom', JSON.stringify(S.eq.custom));
+  } catch (e) {
+    toast(`保存预设失败：${e?.message || e}`, 'err');
+    return;
+  }
+  await pushEqNow();
+  if (eqOpen) renderEqPanel();
+  refreshEqIndicators();
+  toast(`已保存自定义预设「${nm}」`, 'ok', 1800);
+}
+
+async function deleteEqCustomPreset(id) {
+  const target = (S.eq.custom || []).find((p) => p.id === id);
+  if (!target) return;
+  const ok = await confirmDialog({
+    title: '删除自定义预设',
+    desc: `确定删除自定义预设「${target.name}」吗？当前的均衡曲线不会改变。`,
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  S.eq.custom = (S.eq.custom || []).filter((p) => p.id !== id);
+  try {
+    await api.setSetting('eq_custom', JSON.stringify(S.eq.custom));
+  } catch (e) {
+    toast(`删除预设失败：${e?.message || e}`, 'err');
+    return;
+  }
+  if (S.eq.preset === id) {
+    const match = eqPresetList().find(
+      (p) => Array.isArray(p.gains) && p.gains.length === EQ_BAND_COUNT && p.gains.every((g, k) => Math.abs((Number(g) || 0) - S.eq.gains[k]) < 0.051)
+    );
+    S.eq.preset = match ? match.id : 'custom';
+  }
+  await pushEqNow();
+  if (eqOpen) renderEqPanel();
+  refreshEqIndicators();
+}
+
+function onEqSliderInput(el) {
+  const i = Number(el.dataset.eqBand);
+  if (!Number.isInteger(i) || i < 0 || i >= EQ_BAND_COUNT) return;
+  let v = Number(el.value);
+  if (!Number.isFinite(v)) v = 0;
+  v = Math.max(EQ_GAIN_MIN, Math.min(EQ_GAIN_MAX, v));
+  S.eq.gains[i] = v;
+  el.style.setProperty('--eq-fill', `${eqBandFill(v)}%`);
+  const val = document.querySelector(`[data-eq-val="${i}"]`);
+  if (val) {
+    val.textContent = eqGainText(v);
+    val.classList.toggle('up', v > 0.05);
+    val.classList.toggle('down', v < -0.05);
+  }
+  const match = eqPresetList().find(
+    (p) => Array.isArray(p.gains) && p.gains.length === EQ_BAND_COUNT && p.gains.every((g, k) => Math.abs((Number(g) || 0) - S.eq.gains[k]) < 0.051)
+  );
+  S.eq.preset = match ? match.id : 'custom';
+  document.querySelectorAll('.eq-pill-wrap').forEach((w) => {
+    const b = w.querySelector('.eq-pill');
+    const on = !!b && b.dataset.preset === S.eq.preset;
+    w.classList.toggle('on', on);
+    if (b) b.classList.toggle('on', on);
+  });
+  const statusSpan = document.querySelector('.eq-status span');
+  if (statusSpan && S.eq.enabled) statusSpan.textContent = `实时作用于播放 · 当前预设「${match ? match.name : '自定义'}」`;
+  pushEq(60);
 }
 
 // ---------------------------------------------------------------------------- queue panel
@@ -6219,6 +6551,10 @@ function bindGlobalEvents() {
   });
 
   document.addEventListener('input', (e) => {
+    if (e.target.matches('.eq-range[data-eq-band]')) {
+      onEqSliderInput(e.target);
+      return;
+    }
     if (e.target.matches('input.dl-range[data-dl-key="dlyrics_opacity"]')) {
       const pct = Math.max(20, Math.min(100, Number(e.target.value) || 92));
       S.settings.dlyrics_opacity = (pct / 100).toFixed(2);
@@ -6354,6 +6690,10 @@ function bindGlobalEvents() {
       if (S.compact.on) {
         if (S.compact.queue) toggleCompactQueue(false);
         else exitCompact();
+        return;
+      }
+      if (eqOpen) {
+        closeEqPanel();
         return;
       }
       if (fxOpen) {
@@ -6855,6 +7195,35 @@ async function handleAction(action, el, e) {
         break;
       case 'close-fx':
         closeFxPanel();
+        break;
+      case 'open-eq':
+        if (eqOpen) closeEqPanel();
+        else await openEqPanel();
+        break;
+      case 'close-eq':
+        closeEqPanel();
+        break;
+      case 'toggle-eq':
+        S.eq.enabled = !S.eq.enabled;
+        await pushEqNow();
+        if (eqOpen) renderEqPanel();
+        refreshEqIndicators();
+        break;
+      case 'eq-preset':
+        applyEqPreset(d.preset || 'flat');
+        break;
+      case 'eq-reset':
+        S.eq.gains = Array(EQ_BAND_COUNT).fill(0);
+        S.eq.preset = 'flat';
+        await pushEqNow();
+        if (eqOpen) renderEqPanel();
+        refreshEqIndicators();
+        break;
+      case 'eq-save-preset':
+        await saveEqCustomPreset();
+        break;
+      case 'eq-del-preset':
+        await deleteEqCustomPreset(d.preset || '');
         break;
       case 'open-skins':
         toggleSkinsPanel();

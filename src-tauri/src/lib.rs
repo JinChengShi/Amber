@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use amber_core::audio_export::{self, AudioExportPlan, AudioExportReport, AudioExportRequest, ExportPreset, ExportProgress, FfmpegInfo, ItemOutcome};
 use amber_core::effects::{self, EffectInfo, SoundEffect};
+use amber_core::eq::{self, EqConfig, EqPreset};
 use amber_core::models::*;
 use amber_core::scanner::{self};
 use amber_core::tag_edit::{self, TagReadResult, TagWriteItem, TagWriteResult};
@@ -1409,6 +1410,49 @@ fn player_set_effect(state: State<'_, AppState>, effect: String) -> CmdResult<St
 fn get_sound_effects() -> Vec<EffectInfo> {
     effects::catalog()
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EqState {
+    config: EqConfig,
+    presets: Vec<EqPreset>,
+    custom: Vec<EqPreset>,
+}
+
+/// Current equalizer configuration plus builtin and user-saved presets.
+#[tauri::command]
+async fn get_eq(state: State<'_, AppState>) -> CmdResult<EqState> {
+    let db = state.amber.db.lock().unwrap();
+    let config = db
+        .get_setting("eq_config")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<EqConfig>(&raw).ok())
+        .unwrap_or_default()
+        .sanitized();
+    let custom = db
+        .get_setting("eq_custom")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<EqPreset>>(&raw).ok())
+        .unwrap_or_default();
+    Ok(EqState {
+        config,
+        presets: eq::builtin_presets(),
+        custom,
+    })
+}
+
+/// Applies the equalizer immediately (lock-free, next audio frame) and persists it.
+#[tauri::command]
+async fn set_eq(state: State<'_, AppState>, config: EqConfig) -> CmdResult<EqConfig> {
+    let cfg = config.sanitized();
+    state.amber.eq.update(&cfg);
+    let raw = serde_json::to_string(&cfg).map_err(e2s)?;
+    let db = state.amber.db.lock().unwrap();
+    db.set_setting("eq_config", &raw).map_err(e2s)?;
+    Ok(cfg)
+}
 #[tauri::command]
 fn player_cycle_repeat(state: State<'_, AppState>) {
     state.amber.engine.cycle_repeat();
@@ -1798,6 +1842,8 @@ pub fn run() {
             player_set_volume,
             player_set_effect,
             get_sound_effects,
+            get_eq,
+            set_eq,
             player_cycle_repeat,
             player_toggle_shuffle,
             player_set_mode,
