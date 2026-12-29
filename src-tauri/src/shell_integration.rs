@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use amber_core::scanner;
+use amber_core::{scanner, unlock};
 
 /// Bump when the registered ProgID / extension list / commands change so an existing
 /// registration gets refreshed on the next launch.
-const ASSOC_REV: &str = "1";
+const ASSOC_REV: &str = "2";
 
 #[cfg(target_os = "windows")]
 const PROG_ID: &str = "Amber.AudioFile";
@@ -38,8 +38,23 @@ pub fn current_exe_string() -> String {
         .unwrap_or_default()
 }
 
+/// Plain audio formats plus encrypted containers Amber can decode (used for "Open with").
+fn all_extensions() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = scanner::PLAYABLE_EXTENSIONS.to_vec();
+    for ext in unlock::ENCRYPTED_EXTENSIONS {
+        if !out.contains(ext) {
+            out.push(ext);
+        }
+    }
+    out
+}
+
+fn is_openable_audio(path: &Path) -> bool {
+    scanner::is_playable_format(path) || unlock::is_encrypted_path(path)
+}
+
 fn extensions_with_dot() -> Vec<String> {
-    scanner::PLAYABLE_EXTENSIONS.iter().map(|e| format!(".{e}")).collect()
+    all_extensions().iter().map(|e| format!(".{e}")).collect()
 }
 
 /// Normalizes a path coming from the OS command line (mixed or duplicate slashes such as
@@ -69,7 +84,7 @@ pub fn audio_files_from_args(args: impl IntoIterator<Item = String>) -> Vec<Path
             continue;
         }
         let p = normalize_open_path(trimmed);
-        if p.is_file() && scanner::is_playable_format(&p) && !out.iter().any(|x| x == &p) {
+        if p.is_file() && is_openable_audio(&p) && !out.iter().any(|x| x == &p) {
             out.push(p);
         }
     }
@@ -200,7 +215,7 @@ fn write_registry() -> std::io::Result<()> {
     let (cmd, _) = app.create_subkey(r"shell\open\command")?;
     cmd.set_value("", &open_cmd)?;
     let (types, _) = app.create_subkey("SupportedTypes")?;
-    for ext in scanner::PLAYABLE_EXTENSIONS {
+    for ext in all_extensions() {
         types.set_value(format!(".{ext}"), &"")?;
     }
 
@@ -211,7 +226,7 @@ fn write_registry() -> std::io::Result<()> {
     prog.set_value("DefaultIcon", &icon)?;
     let (pcmd, _) = prog.create_subkey(r"shell\open\command")?;
     pcmd.set_value("", &open_cmd)?;
-    for ext in scanner::PLAYABLE_EXTENSIONS {
+    for ext in all_extensions() {
         let (k, _) = hkcu.create_subkey(format!(r"Software\Classes\.{ext}\OpenWithProgids"))?;
         k.set_value(PROG_ID, &"")?;
     }
@@ -223,7 +238,7 @@ fn write_registry() -> std::io::Result<()> {
     cap.set_value("ApplicationDescription", &"本地音乐播放器 琥珀 Amber")?;
     cap.set_value("ApplicationIcon", &icon)?;
     let (fa, _) = cap.create_subkey("FileAssociations")?;
-    for ext in scanner::PLAYABLE_EXTENSIONS {
+    for ext in all_extensions() {
         fa.set_value(format!(".{ext}"), &PROG_ID)?;
     }
     let (reg_apps, _) = hkcu.create_subkey(r"Software\RegisteredApplications")?;
@@ -259,7 +274,7 @@ pub fn unregister() -> AssocStatus {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\Applications\{name}"));
     let _ = hkcu.delete_subkey_all(format!(r"Software\Classes\{PROG_ID}"));
-    for ext in scanner::PLAYABLE_EXTENSIONS {
+    for ext in all_extensions() {
         if let Ok(k) =
             hkcu.open_subkey_with_flags(format!(r"Software\Classes\.{ext}\OpenWithProgids"), KEY_ALL_ACCESS)
         {

@@ -14,21 +14,26 @@ use walkdir::WalkDir;
 use crate::covers;
 use crate::db::{Db, NewTrack, UNKNOWN_ALBUM, UNKNOWN_ARTIST};
 use crate::models::ScanProgress;
+use crate::unlock::{self, UnlockOptions};
 
 /// Extensions indexed by the scanner. Playback support depends on the decoder backend.
+/// Encrypted containers (NCM / KGM / KWM / QMC ...) are indexed as well and decoded on demand.
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "wav", "wave", "ogg", "oga", "opus", "m4a", "mp4", "aac", "aiff", "aif", "ape",
     "wv", "dsf", "dff", "mka", "wma",
 ];
 
 pub fn is_audio_file(path: &Path) -> bool {
-    path.extension()
+    let ext = path
+        .extension()
         .and_then(|e| e.to_str())
-        .map(|e| {
-            let e = e.to_ascii_lowercase();
-            AUDIO_EXTENSIONS.contains(&e.as_str())
-        })
-        .unwrap_or(false)
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if AUDIO_EXTENSIONS.contains(&ext.as_str()) || unlock::is_encrypted_ext(&ext) {
+        return true;
+    }
+    // Some downloaded files keep a wrong/missing extension; fall back to container magic.
+    unlock::detect_kind(path).is_some()
 }
 
 /// Extensions the playback backend can decode and that Amber registers as an "Open with" handler.
@@ -119,18 +124,26 @@ fn find_sidecar_cover(dir: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
-fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBuf, Option<PathBuf>>) -> NewTrack {
+/// Reads tags / cover for one file. Encrypted containers are decoded into the plaintext cache
+/// first; `Err` carries a user-readable reason when the container cannot be unlocked.
+fn read_track(
+    path: &Path,
+    covers_dir: &Path,
+    data_dir: &Path,
+    sidecar_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
+) -> Result<NewTrack, String> {
     let path_str = path.to_string_lossy().to_string();
     let filename = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let ext = path
+    let src_ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    // Size / mtime always refer to the user's source file so rescans detect changes.
     let meta = std::fs::metadata(path).ok();
     let file_size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
     let mtime = meta
@@ -139,6 +152,21 @@ fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBu
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
+
+    // Ordinary files are read in place; encrypted containers are read from their cache copy.
+    let mut read_path = path.to_path_buf();
+    let mut format = src_ext;
+    let mut play_path = String::new();
+    let mut src_kind = String::new();
+    let mut container = unlock::UnlockedMeta::default();
+    if unlock::is_encrypted_path(path) {
+        let unlocked = unlock::ensure_cached(data_dir, path, &UnlockOptions::default())?;
+        src_kind = unlocked.kind.code().to_string();
+        format = unlocked.ext.clone();
+        play_path = unlocked.path.to_string_lossy().to_string();
+        read_path = unlocked.path;
+        container = unlocked.meta;
+    }
 
     let mut title: Option<String> = None;
     let mut artist: Option<String> = None;
@@ -156,7 +184,7 @@ fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBu
     let mut has_embedded_lyrics = false;
     let mut cover_key: Option<String> = None;
 
-    if let Ok(tagged) = lofty::read_from_path(path) {
+    if let Ok(tagged) = lofty::read_from_path(&read_path) {
         let props = tagged.properties();
         duration_ms = props.duration().as_millis() as i64;
         sample_rate = props.sample_rate().unwrap_or(0) as i32;
@@ -195,7 +223,23 @@ fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBu
         }
     }
 
-    // Sidecar cover from the same folder when there is no embedded art.
+    // Container metadata (NCM JSON block) fills gaps left by missing/partial tags.
+    if title.is_none() {
+        title = clean(container.title.as_deref());
+    }
+    if artist.is_none() {
+        artist = clean(container.artist.as_deref());
+    }
+    if album.is_none() {
+        album = clean(container.album.as_deref());
+    }
+    if cover_key.is_none() {
+        if let Some(bytes) = container.cover.as_deref().filter(|b| !b.is_empty()) {
+            cover_key = covers::store_cover(covers_dir, bytes);
+        }
+    }
+
+    // Sidecar cover from the source folder when there is no embedded art.
     if cover_key.is_none() {
         if let Some(dir) = path.parent() {
             let dir_buf = dir.to_path_buf();
@@ -227,7 +271,7 @@ fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBu
     let album_artist = album_artist.unwrap_or_else(|| artist.clone());
     let genre = genre.unwrap_or_else(|| crate::db::UNKNOWN_GENRE.to_string());
 
-    NewTrack {
+    Ok(NewTrack {
         path: path_str,
         filename,
         title,
@@ -239,7 +283,7 @@ fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBu
         year,
         genre,
         duration_ms,
-        format: ext,
+        format,
         sample_rate,
         bit_depth,
         bitrate,
@@ -248,7 +292,9 @@ fn read_track(path: &Path, covers_dir: &Path, sidecar_cache: &mut HashMap<PathBu
         mtime,
         cover_key,
         has_embedded_lyrics,
-    }
+        play_path,
+        src_kind,
+    })
 }
 
 /// Scans the given folders, updating the index incrementally. Never writes to audio files.
@@ -269,12 +315,14 @@ pub fn scan_library(
         updated: 0,
         skipped: 0,
         missing: 0,
+        unlock_failed: 0,
         current: String::new(),
         elapsed_ms: 0,
         message: None,
     };
 
     let mut empty_notes: Vec<String> = Vec::new();
+    let mut unlock_notes: Vec<String> = Vec::new();
 
     for root in roots {
         let root_path = Path::new(root);
@@ -326,7 +374,7 @@ pub fn scan_library(
 
         if files.is_empty() {
             let mut msg = format!(
-                "在「{}」中没有找到受支持的音频文件（支持 mp3、flac、wav、m4a、ogg、ape 等）。",
+                "在「{}」中没有找到受支持的音频文件（支持 mp3、flac、wav、m4a、ogg、ape 等，以及 ncm、kgm、kgma、vpr、kwm、kgg、qmc/qflac/mflac/mgg 等加密格式）。",
                 root.trim_end_matches(['\\', '/'])
             );
             if extless_audio > 0 {
@@ -335,7 +383,7 @@ pub fn scan_library(
                 ));
             } else if other_files > 0 {
                 msg.push_str(&format!(
-                    "该文件夹下只有 {other_files} 个其他文件；.kgm、.vpr、.ncm 等加密格式或非音频文件暂不支持。"
+                    "该文件夹下只有 {other_files} 个其他文件；没有找到可识别的音频文件。"
                 ));
             }
             empty_notes.push(msg);
@@ -400,22 +448,25 @@ pub fn scan_library(
                 .filter_map(|(i, job)| (!matches!(job, Job::Skip)).then_some(i))
                 .collect();
             let mut read_map: HashMap<usize, NewTrack> = HashMap::new();
+            let mut failed: Vec<(usize, String)> = Vec::new();
             if !todo.is_empty() {
                 let covers_dir = db.covers_dir.clone();
+                let data_dir = db.data_dir.clone();
                 let per = todo.len().div_ceil(workers).max(1);
                 let parts: Vec<Vec<(usize, PathBuf)>> = todo
                     .chunks(per)
                     .map(|idx| idx.iter().map(|&i| (i, chunk[i].clone())).collect())
                     .collect();
-                let done: Vec<(usize, NewTrack)> = std::thread::scope(|scope| {
+                let done: Vec<(usize, Result<NewTrack, String>)> = std::thread::scope(|scope| {
                     let handles: Vec<_> = parts
                         .into_iter()
                         .map(|part| {
                             let covers_dir = &covers_dir;
+                            let data_dir = &data_dir;
                             scope.spawn(move || {
                                 let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
                                 part.into_iter()
-                                    .map(|(i, p)| (i, read_track(&p, covers_dir, &mut cache)))
+                                    .map(|(i, p)| (i, read_track(&p, covers_dir, data_dir, &mut cache)))
                                     .collect::<Vec<_>>()
                             })
                         })
@@ -428,9 +479,22 @@ pub fn scan_library(
                     }
                     out
                 });
-                for (i, nt) in done {
-                    read_map.insert(i, nt);
+                for (i, res) in done {
+                    match res {
+                        Ok(nt) => {
+                            read_map.insert(i, nt);
+                        }
+                        Err(e) => failed.push((i, e)),
+                    }
                 }
+            }
+            for (i, e) in &failed {
+                let name = chunk[*i]
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                unlock_notes.push(format!("{name}（{e}）"));
             }
 
             // 3) Write to the index in file order so row ids and album ordering stay deterministic.
@@ -443,12 +507,19 @@ pub fn scan_library(
                         if let Some(nt) = read_map.remove(&i) {
                             db.upsert_track(&nt, scan_ts)?;
                             total.updated += 1;
+                        } else {
+                            // Keep the previously indexed row visible if decoding now fails.
+                            let path_str = chunk[i].to_string_lossy().to_string();
+                            db.touch_track(&path_str, scan_ts)?;
+                            total.unlock_failed += 1;
                         }
                     }
                     Job::Insert => {
                         if let Some(nt) = read_map.remove(&i) {
                             db.upsert_track(&nt, scan_ts)?;
                             total.added += 1;
+                        } else {
+                            total.unlock_failed += 1;
                         }
                     }
                 }
@@ -466,15 +537,34 @@ pub fn scan_library(
 
     total.phase = "done".into();
     total.current.clear();
-    if total.total_found == 0 {
-        total.message = if empty_notes.is_empty() {
-            Some("所选文件夹中没有找到音频文件。".into())
+    let unlock_summary = if total.unlock_failed > 0 {
+        let shown: Vec<String> = unlock_notes.iter().take(3).cloned().collect();
+        let more = if unlock_notes.len() > 3 {
+            format!(" 等 {} 个", unlock_notes.len())
         } else {
-            Some(empty_notes.join(" "))
+            String::new()
         };
+        Some(format!(
+            "{} 个加密文件无法解码，已跳过：{}{}",
+            total.unlock_failed,
+            shown.join("；"),
+            more
+        ))
     } else {
-        total.message = None;
+        None
+    };
+    let mut messages: Vec<String> = Vec::new();
+    if total.total_found == 0 {
+        if empty_notes.is_empty() {
+            messages.push("所选文件夹中没有找到音频文件。".into());
+        } else {
+            messages.push(empty_notes.join(" "));
+        }
     }
+    if let Some(summary) = unlock_summary {
+        messages.push(summary);
+    }
+    total.message = if messages.is_empty() { None } else { Some(messages.join(" ")) };
     total.elapsed_ms = started.elapsed().as_millis() as u64;
     progress(total.clone());
     Ok(total)
@@ -485,25 +575,51 @@ pub fn scan_library(
 /// are playable immediately without waiting for a full library scan. Returns the track ids in
 /// the order given; missing or unsupported files are skipped.
 pub fn import_files(db: &Db, files: &[PathBuf]) -> Result<Vec<i64>> {
+    Ok(import_files_report(db, files)?.ids)
+}
+
+#[derive(Debug, Default)]
+pub struct ImportReport {
+    pub ids: Vec<i64>,
+    /// One readable line per file that could not be imported (e.g. an undecodable container).
+    pub errors: Vec<String>,
+}
+
+/// Same as `import_files`, but also returns the reasons files were skipped so the UI can show
+/// them (for example a new QQ Music `musicex` container that carries no key).
+pub fn import_files_report(db: &Db, files: &[PathBuf]) -> Result<ImportReport> {
     let scan_ts = crate::db::now_ms();
-    let mut ids = Vec::with_capacity(files.len());
+    let mut report = ImportReport { ids: Vec::with_capacity(files.len()), errors: Vec::new() };
     let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     for file in files {
-        if !file.is_file() || !is_playable_format(file) {
+        let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if !file.is_file() {
+            report.errors.push(format!("{name}：文件不存在"));
+            continue;
+        }
+        if !(is_playable_format(file) || unlock::is_encrypted_path(file)) {
+            report.errors.push(format!("{name}：不支持的音频格式"));
             continue;
         }
         let path_str = file.to_string_lossy().to_string();
         // Keep an existing index row when only the letter case differs (Windows paths).
         if let Some(id) = db.track_id_by_path(&path_str)? {
             db.touch_track(&path_str, scan_ts)?;
-            ids.push(id);
+            report.ids.push(id);
             continue;
         }
-        let nt = read_track(file, &db.covers_dir, &mut cache);
+        let nt = match read_track(file, &db.covers_dir, &db.data_dir, &mut cache) {
+            Ok(nt) => nt,
+            Err(e) => {
+                eprintln!("[amber] 跳过无法解码的加密文件 {}：{}", file.display(), e);
+                report.errors.push(format!("{name}：{e}"));
+                continue;
+            }
+        };
         let id = db.upsert_track(&nt, scan_ts)?;
-        ids.push(id);
+        report.ids.push(id);
     }
-    Ok(ids)
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -519,5 +635,102 @@ mod tests {
         }
         assert!(!is_playable_format(Path::new("a.ape")));
         assert!(is_audio_file(Path::new("a.ape")));
+        assert!(is_audio_file(Path::new("a.ncm")));
+        assert!(is_audio_file(Path::new("a.KGMA")));
+    }
+
+    /// End-to-end scan / play / export check against the local encrypted samples folder
+    /// (`<workspace>/samples`, intentionally not committed).
+    #[test]
+    #[ignore = "需要本地 samples/ 加密样本"]
+    fn scans_encrypted_samples_and_plays_from_cache() {
+        use crate::models::TrackQuery;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        if !root.is_dir() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("amber-scan-enc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir.join("data")).unwrap();
+        let res = scan_library(
+            &db,
+            &[root.to_string_lossy().to_string()],
+            &|_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let kgg_ok = crate::unlock::kugou_db::default_db_path().is_some();
+        assert_eq!(res.unlock_failed, if kgg_ok { 1 } else { 2 }, "message={:?}", res.message);
+        assert!(res.message.as_deref().unwrap_or("").contains("musicex"), "message={:?}", res.message);
+
+        let tracks = db.list_tracks(&TrackQuery::default()).unwrap();
+        let ncm = tracks
+            .iter()
+            .find(|t| t.path.to_ascii_lowercase().ends_with(".ncm"))
+            .expect("ncm track indexed");
+        assert_eq!(ncm.src_kind, "ncm");
+        assert_eq!(ncm.format, "mp3");
+        assert_eq!(ncm.title, "罗刹海市");
+        assert_eq!(ncm.artist, "刀郎");
+        assert!(ncm.cover_key.is_some());
+        assert!(ncm.duration_ms > 30_000);
+        assert!(ncm.play_path.ends_with(".mp3"), "play_path={}", ncm.play_path);
+        assert!(Path::new(&ncm.play_path).is_file());
+
+        let kgma = tracks
+            .iter()
+            .find(|t| t.path.to_ascii_lowercase().ends_with(".kgma"))
+            .expect("kgma track indexed");
+        assert_eq!(kgma.src_kind, "kgm");
+        assert_eq!(kgma.format, "flac");
+        let kwm = tracks
+            .iter()
+            .find(|t| t.path.to_ascii_lowercase().ends_with(".kwm"))
+            .expect("kwm track indexed");
+        assert_eq!(kwm.src_kind, "kwm");
+        assert_eq!(kwm.format, "flac");
+
+        // Playing resolves to the decoded cache; clearing the cache rebuilds it lazily.
+        let p = db.playables_for_ids(&[ncm.id]).unwrap();
+        assert_eq!(p[0].path, ncm.play_path);
+        crate::unlock::clear_cache(&db.data_dir).unwrap();
+        assert_eq!(crate::unlock::cache_info(&db.data_dir).files, 0);
+        db.clear_play_paths().unwrap();
+        let p2 = db.playables_for_ids(&[ncm.id]).unwrap();
+        assert!(Path::new(&p2[0].path).is_file());
+        assert!(p2[0].path.ends_with(".mp3"));
+
+        // Original export copies the decoded plaintext with the audio extension.
+        let out = dir.join("out");
+        let req = crate::audio_export::AudioExportRequest {
+            track_ids: Some(vec![ncm.id]),
+            target_dir: out.to_string_lossy().to_string(),
+            mode: "original".into(),
+            template: "playlist".into(),
+            ..Default::default()
+        };
+        let plan = crate::audio_export::plan_audio_export(&db, &req).unwrap();
+        assert_eq!(plan.entries.len(), 1);
+        let e = &plan.entries[0];
+        assert_eq!(e.src_kind, "ncm");
+        assert!(e.orig_path.to_ascii_lowercase().ends_with(".ncm"));
+        assert!(e.source_path.ends_with(".mp3"));
+        assert_eq!(e.out_format, "mp3");
+        assert!(e.out_ext == "mp3");
+        assert!(!e.skip, "skip_reason={:?}", e.skip_reason);
+        let outcomes = crate::audio_export::execute_entries(
+            &plan,
+            &req,
+            &db.covers_dir,
+            &[0],
+            &|_| {},
+            &AtomicBool::new(false),
+        );
+        assert_eq!(outcomes[0].status, "ok", "error={:?}", outcomes[0].error);
+        assert_eq!(
+            std::fs::metadata(&e.abs_path).unwrap().len(),
+            std::fs::metadata(&e.source_path).unwrap().len()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

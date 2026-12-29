@@ -13,6 +13,7 @@ pub mod models;
 pub mod player;
 pub mod playlist_io;
 pub mod scanner;
+pub mod unlock;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -49,11 +50,18 @@ impl Amber {
     /// Resolves lyrics: local sources → cache → (if enabled) online multi-source lookup.
     /// Holding the DB lock across network calls is avoided on purpose.
     pub fn resolve_lyrics(self_guard: &Mutex<Db>, track_id: i64, allow_online: bool, force_refresh: bool) -> Result<LyricsDoc> {
-        let (track, online_enabled) = {
+        let (track, online_enabled, play_path) = {
             let db = self_guard.lock().unwrap();
             let track = db.track_by_id(track_id)?;
             let enabled = db.get_setting("online_lyrics_enabled").ok().flatten().as_deref() == Some("1");
-            (track, enabled)
+            let play = match &track {
+                Some(t) if !t.src_kind.is_empty() => db
+                    .resolve_play_path(t.id, &t.path, &t.play_path, &t.src_kind)
+                    .ok()
+                    .map(std::path::PathBuf::from),
+                _ => None,
+            };
+            (track, enabled, play)
         };
         let Some(track) = track else {
             return Ok(LyricsDoc::none(track_id));
@@ -61,7 +69,7 @@ impl Amber {
 
         if !force_refresh {
             // 1. Local: embedded tags or sidecar .lrc / .krc.
-            if let Some(doc) = lyrics::read_local_lyrics(Path::new(&track.path), track_id) {
+            if let Some(doc) = lyrics::read_local_lyrics_with(Path::new(&track.path), play_path.as_deref(), track_id) {
                 let db = self_guard.lock().unwrap();
                 let _ = db.set_track_lyrics_source(track_id, true, &doc.source);
                 return Ok(doc);
@@ -307,7 +315,7 @@ mod tests {
         assert!(msg.contains("没有找到受支持的音频文件"), "msg={msg}");
         assert!(msg.contains("没有扩展名的音频文件"), "msg={msg}");
 
-        // A folder with only unsupported files explains how many files were ignored.
+        // An undecodable encrypted file is reported instead of silently skipped.
         let folder2 = dir.join("music2");
         std::fs::create_dir_all(&folder2).unwrap();
         std::fs::write(folder2.join("a.kgm"), b"encrypted").unwrap();
@@ -319,9 +327,27 @@ mod tests {
             &cancel,
         )
         .unwrap();
-        assert_eq!(res2.total_found, 0);
+        assert_eq!(res2.total_found, 1);
+        assert_eq!(res2.added, 0);
+        assert_eq!(res2.unlock_failed, 1);
         let msg2 = res2.message.unwrap_or_default();
-        assert!(msg2.contains("2 个其他文件"), "msg2={msg2}");
+        assert!(msg2.contains("无法解码"), "msg2={msg2}");
+        assert!(msg2.contains("a.kgm"), "msg2={msg2}");
+
+        // A folder with only unsupported files explains how many files were ignored.
+        let folder3 = dir.join("music3");
+        std::fs::create_dir_all(&folder3).unwrap();
+        std::fs::write(folder3.join("b.txt"), b"hello").unwrap();
+        let res3 = scanner::scan_library(
+            &db,
+            &[folder3.to_string_lossy().to_string()],
+            &progress,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(res3.total_found, 0);
+        let msg3 = res3.message.unwrap_or_default();
+        assert!(msg3.contains("1 个其他文件"), "msg3={msg3}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -350,6 +376,8 @@ mod tests {
             mtime: 1,
             cover_key: None,
             has_embedded_lyrics: false,
+            play_path: String::new(),
+            src_kind: String::new(),
         };
         db.upsert_track(&mk("a.flac", "A", "A-Lin、叶蒨文", "Album X"), 1).unwrap();
         db.upsert_track(&mk("b.flac", "B", "A-Lin", "Album Y"), 1).unwrap();
@@ -427,6 +455,8 @@ mod tests {
             mtime: 1,
             cover_key: None,
             has_embedded_lyrics: false,
+            play_path: String::new(),
+            src_kind: String::new(),
         };
         let a = db.upsert_track(&nt("a.flac", "A"), 1).unwrap();
         let b = db.upsert_track(&nt("b.flac", "B"), 1).unwrap();

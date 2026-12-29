@@ -78,6 +78,10 @@ export const api = {
   unregisterFileAssociations: () => call('unregister_file_associations'),
   openDefaultApps: () => call('open_default_apps_settings'),
 
+  // encrypted audio (local decode cache)
+  unlockCacheInfo: () => call('unlock_cache_info'),
+  clearUnlockCache: () => call('clear_unlock_cache'),
+
   // player
   playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
   playNext: (trackId) => call('player_play_next', { trackId }),

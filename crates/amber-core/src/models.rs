@@ -31,6 +31,12 @@ pub struct Track {
     pub liked: bool,
     #[serde(default)]
     pub play_count: i64,
+    /// Plaintext cache path for encrypted containers (empty for ordinary files).
+    #[serde(default)]
+    pub play_path: String,
+    /// Source container code for encrypted tracks ("ncm", "kgm", "qmc2", ...), empty otherwise.
+    #[serde(default)]
+    pub src_kind: String,
 }
 
 /// Lightweight, queue-friendly view of a track used by the audio engine.
@@ -173,6 +179,9 @@ pub struct ScanProgress {
     pub updated: usize,
     pub skipped: usize,
     pub missing: usize,
+    /// Encrypted files that could not be decoded (unsupported variant, missing key, ...).
+    #[serde(default)]
+    pub unlock_failed: usize,
     pub current: String,
     pub elapsed_ms: u64,
     pub message: Option<String>,

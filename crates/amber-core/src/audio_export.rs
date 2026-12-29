@@ -253,7 +253,14 @@ pub struct AudioExportEntry {
     pub genre: String,
     pub track_no: i32,
     pub disc_no: i32,
+    /// Plaintext path actually read for export (for encrypted tracks this is the decoded cache).
     pub source_path: String,
+    /// Original library path (an encrypted container when `src_kind` is non-empty).
+    #[serde(default)]
+    pub orig_path: String,
+    /// Encrypted container code ("ncm", "kgm", "qmc2", ...), empty for ordinary files.
+    #[serde(default)]
+    pub src_kind: String,
     pub rel_path: String,
     pub abs_path: String,
     pub out_format: String,
@@ -1409,6 +1416,8 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
     let mut conflict_count = 0usize;
     let mut missing_count = 0usize;
     let mut skipped_count = 0usize;
+    let mut decode_failed_count = 0usize;
+    let mut decode_failed_notes: Vec<String> = Vec::new();
     let mut exportable = 0usize;
     let mut total_bytes = 0u64;
     let mut total_duration_ms = 0i64;
@@ -1416,18 +1425,29 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
     let mut target_inside_source = false;
 
     for (i, t) in tracks.iter().enumerate() {
+        let orig_path = PathBuf::from(&t.path);
+        let orig_meta = fs::metadata(&orig_path).ok().filter(|m| m.is_file());
+        // Encrypted tracks are exported from their decoded plaintext copy.
+        let mut src_path = orig_path.clone();
+        let mut decode_error: Option<String> = None;
+        if !t.src_kind.is_empty() {
+            match db.resolve_play_path(t.id, &t.path, &t.play_path, &t.src_kind) {
+                Ok(p) => src_path = PathBuf::from(p),
+                Err(e) => decode_error = Some(e.to_string()),
+            }
+        }
+        let src_ext_text = source_ext(&src_path.to_string_lossy());
         let ext = if mode == "transcode" {
             out_ext_for(&out_format).to_string()
         } else {
-            source_ext(&t.path)
+            src_ext_text.clone()
         };
         let vars = TemplateVars { playlist: &name, track: t, index: i + 1, ext: &ext };
         let rel_raw = render_template(&template, &vars);
         let mut rel = clamp_rel(&target_dir, &rel_raw, FULL_PATH_LIMIT);
 
-        let src_path = PathBuf::from(&t.path);
         let meta = fs::metadata(&src_path).ok().filter(|m| m.is_file());
-        let missing = t.missing || meta.is_none();
+        let missing = t.missing || orig_meta.is_none() || (decode_error.is_none() && meta.is_none());
         let source_size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(t.file_size);
         let duration_ms = t.duration_ms.max(0);
         let est_bytes = estimate_bytes(t, source_size.max(0) as u64, duration_ms, mode, &out_format, &req.transcode);
@@ -1435,7 +1455,7 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
         if missing {
             missing_count += 1;
         }
-        if let Some(parent) = src_path.parent() {
+        if let Some(parent) = orig_path.parent() {
             let tgt = norm_cmp(&target_dir);
             let par = norm_cmp(&parent.to_string_lossy());
             let trimmed = par.trim_end_matches('/');
@@ -1448,7 +1468,12 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
         let mut skip_reason: Option<String> = None;
         let mut note: Option<String> = None;
 
-        if missing {
+        if let Some(err) = &decode_error {
+            skip = true;
+            skip_reason = Some(format!("加密文件解码失败：{err}"));
+            decode_failed_count += 1;
+            decode_failed_notes.push(format!("《{}》：{}", t.title, err));
+        } else if missing {
             skip = true;
             skip_reason = Some("源文件缺失或无法读取".into());
         } else if is_fat32 && est_bytes > FAT32_MAX {
@@ -1526,10 +1551,12 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
             genre: t.genre.clone(),
             track_no: t.track_no,
             disc_no: t.disc_no,
-            source_path: t.path.clone(),
+            source_path: src_path.to_string_lossy().to_string(),
+            orig_path: t.path.clone(),
+            src_kind: t.src_kind.clone(),
             abs_path: abs_path_of(&target_dir, &rel).to_string_lossy().to_string(),
             rel_path: rel,
-            out_format: if mode == "transcode" { out_format.clone() } else { source_ext(&t.path) },
+            out_format: if mode == "transcode" { out_format.clone() } else { src_ext_text },
             out_ext: ext,
             duration_ms,
             source_size,
@@ -1554,6 +1581,14 @@ pub fn plan_audio_export(db: &Db, req: &AudioExportRequest) -> Result<AudioExpor
     }
     if missing_count > 0 {
         warnings.push(format!("有 {missing_count} 首源文件缺失或无法读取，将跳过。"));
+    }
+    if decode_failed_count > 0 {
+        let shown: Vec<String> = decode_failed_notes.iter().take(2).cloned().collect();
+        let more = if decode_failed_count > 2 { " 等" } else { "" };
+        warnings.push(format!(
+            "有 {decode_failed_count} 首加密文件无法解码，将跳过：{}{more}",
+            shown.join("；")
+        ));
     }
     if target_inside_source {
         warnings.push("目标文件夹位于源音乐文件夹内部。不会修改源文件，但建议导出到其他目录。".into());
@@ -2329,7 +2364,8 @@ pub fn finalize_sidecars(
     // 1) Lyrics
     if req.sidecars.lrc {
         for e in &ok_entries {
-            let doc = lyrics::read_local_lyrics(Path::new(&e.source_path), e.track_id).or_else(|| {
+            let orig = if e.orig_path.is_empty() { e.source_path.as_str() } else { e.orig_path.as_str() };
+            let doc = lyrics::read_local_lyrics_with(Path::new(orig), Some(Path::new(&e.source_path)), e.track_id).or_else(|| {
                 lyrics_cache
                     .get(&e.track_id)
                     .and_then(|p| serde_json::from_str::<LyricsDoc>(p).ok())
@@ -2681,6 +2717,8 @@ mod tests {
             mtime: 0,
             cover_key: None,
             has_embedded_lyrics: false,
+            play_path: String::new(),
+            src_kind: String::new(),
         };
         db.upsert_track(&nt, 1).unwrap()
     }
@@ -2826,6 +2864,8 @@ mod tests {
                 mtime: 0,
                 cover_key: None,
                 has_embedded_lyrics: false,
+                play_path: String::new(),
+                src_kind: String::new(),
             };
             db.upsert_track(&nt, 1).unwrap()
         };
@@ -3005,6 +3045,8 @@ mod tests {
             mtime: 0,
             cover_key: None,
             has_embedded_lyrics: false,
+            play_path: String::new(),
+            src_kind: String::new(),
         };
         let id = db.upsert_track(&nt, 1).unwrap();
         let target = dir.join("out");

@@ -1908,6 +1908,8 @@ mod tests {
             mtime: 0,
             cover_key: None,
             has_embedded_lyrics: false,
+            play_path: String::new(),
+            src_kind: String::new(),
         };
         db.upsert_track(&nt, 1).unwrap()
     }

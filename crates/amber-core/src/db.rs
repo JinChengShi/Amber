@@ -40,6 +40,8 @@ pub struct NewTrack {
     pub mtime: i64,
     pub cover_key: Option<String>,
     pub has_embedded_lyrics: bool,
+    pub play_path: String,
+    pub src_kind: String,
 }
 
 pub struct Db {
@@ -51,7 +53,8 @@ pub struct Db {
 const TRACK_COLS: &str = "t.id, t.path, t.filename, t.title, t.artist, t.album, t.album_artist, \
  t.track_no, t.disc_no, t.year, t.genre, t.duration_ms, t.format, t.sample_rate, t.bit_depth, \
  t.bitrate, t.channels, t.file_size, t.mtime, t.cover_key, t.has_lyrics, t.lyrics_source, t.missing, \
- CASE WHEN f.track_id IS NULL THEN 0 ELSE 1 END AS liked, COALESCE(s.play_count, 0) AS play_count";
+ CASE WHEN f.track_id IS NULL THEN 0 ELSE 1 END AS liked, COALESCE(s.play_count, 0) AS play_count, \
+ t.play_path, t.src_kind";
 
 const TRACK_FROM: &str = "FROM tracks t \
  LEFT JOIN favorites f ON f.track_id = t.id \
@@ -84,6 +87,8 @@ fn row_to_track(row: &Row) -> rusqlite::Result<Track> {
         missing: row.get(22)?,
         liked: row.get::<_, i64>(23)? != 0,
         play_count: row.get(24)?,
+        play_path: row.get(25)?,
+        src_kind: row.get(26)?,
     })
 }
 
@@ -223,6 +228,8 @@ impl Db {
                 cover_key TEXT,
                 has_lyrics INTEGER NOT NULL DEFAULT 0,
                 lyrics_source TEXT NOT NULL DEFAULT '',
+                play_path TEXT NOT NULL DEFAULT '',
+                src_kind TEXT NOT NULL DEFAULT '',
                 missing INTEGER NOT NULL DEFAULT 0,
                 added_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
@@ -297,6 +304,28 @@ impl Db {
             );
             "#,
         )?;
+        // Incremental migrations for databases created by earlier versions.
+        self.ensure_column("tracks", "play_path", "TEXT NOT NULL DEFAULT ''")?;
+        self.ensure_column("tracks", "src_kind", "TEXT NOT NULL DEFAULT ''")?;
+        Ok(())
+    }
+
+    fn ensure_column(&self, table: &str, column: &str, decl: &str) -> Result<()> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let mut rows = stmt.query([])?;
+        let mut exists = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == column {
+                exists = true;
+                break;
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        if !exists {
+            self.conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
+        }
         Ok(())
     }
 
@@ -447,8 +476,9 @@ impl Db {
             r#"INSERT INTO tracks (
                 path, filename, title, artist, album, album_artist, track_no, disc_no, year, genre,
                 duration_ms, format, sample_rate, bit_depth, bitrate, channels, file_size, mtime,
-                cover_key, has_lyrics, lyrics_source, missing, added_at, updated_at, scanned_at
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,0,?22,?22,?23)
+                cover_key, has_lyrics, lyrics_source, missing, added_at, updated_at, scanned_at,
+                play_path, src_kind
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,0,?22,?22,?23,?24,?25)
             ON CONFLICT(path) DO UPDATE SET
                 filename = excluded.filename,
                 title = excluded.title,
@@ -472,7 +502,9 @@ impl Db {
                 lyrics_source = CASE WHEN excluded.has_lyrics = 1 THEN 'embedded' ELSE tracks.lyrics_source END,
                 missing = 0,
                 updated_at = excluded.updated_at,
-                scanned_at = excluded.scanned_at"#,
+                scanned_at = excluded.scanned_at,
+                play_path = excluded.play_path,
+                src_kind = excluded.src_kind"#,
             params![
                 t.path,
                 t.filename,
@@ -497,6 +529,8 @@ impl Db {
                 lyrics_source,
                 now,
                 scanned_at,
+                t.play_path,
+                t.src_kind,
             ],
         )?;
         let id: i64 = self.conn.query_row(
@@ -646,38 +680,65 @@ impl Db {
         }
         let mut stmt = self.conn.prepare(
             "SELECT id, path, filename, title, artist, album, album_artist, duration_ms, cover_key, \
-             format, sample_rate, bit_depth, bitrate, channels FROM tracks WHERE id = ?1",
+             format, sample_rate, bit_depth, bitrate, channels, play_path, src_kind FROM tracks WHERE id = ?1",
         )?;
         let mut map: HashMap<i64, PlayableTrack> = HashMap::new();
         for id in ids {
             if map.contains_key(id) {
                 continue;
             }
-            if let Some(p) = stmt
+            let row = stmt
                 .query_row(params![id], |r| {
-                    Ok(PlayableTrack {
-                        id: r.get(0)?,
-                        path: r.get(1)?,
-                        filename: r.get(2)?,
-                        title: r.get(3)?,
-                        artist: r.get(4)?,
-                        album: r.get(5)?,
-                        album_artist: r.get(6)?,
-                        duration_ms: r.get(7)?,
-                        cover_key: r.get(8)?,
-                        format: r.get(9)?,
-                        sample_rate: r.get(10)?,
-                        bit_depth: r.get(11)?,
-                        bitrate: r.get(12)?,
-                        channels: r.get(13)?,
-                    })
+                    Ok((
+                        PlayableTrack {
+                            id: r.get(0)?,
+                            path: r.get(1)?,
+                            filename: r.get(2)?,
+                            title: r.get(3)?,
+                            artist: r.get(4)?,
+                            album: r.get(5)?,
+                            album_artist: r.get(6)?,
+                            duration_ms: r.get(7)?,
+                            cover_key: r.get(8)?,
+                            format: r.get(9)?,
+                            sample_rate: r.get(10)?,
+                            bit_depth: r.get(11)?,
+                            bitrate: r.get(12)?,
+                            channels: r.get(13)?,
+                        },
+                        r.get::<_, String>(14)?,
+                        r.get::<_, String>(15)?,
+                    ))
                 })
-                .optional()?
-            {
+                .optional()?;
+            if let Some((mut p, stored_play, src_kind)) = row {
+                p.path = self.resolve_play_path(p.id, &p.path, &stored_play, &src_kind)?;
                 map.insert(*id, p);
             }
         }
         Ok(ids.iter().filter_map(|id| map.get(id).cloned()).collect())
+    }
+
+    /// Returns the plaintext path for a track. Encrypted tracks keep their source path in
+    /// `path` and a cache path in `play_path`; if the cache was cleared, it is rebuilt lazily.
+    pub fn resolve_play_path(&self, id: i64, original: &str, stored_play: &str, src_kind: &str) -> Result<String> {
+        if src_kind.is_empty() {
+            return Ok(original.to_string());
+        }
+        if !stored_play.is_empty() && Path::new(stored_play).is_file() {
+            return Ok(stored_play.to_string());
+        }
+        let cached = crate::unlock::ensure_cached(&self.data_dir, Path::new(original), &crate::unlock::UnlockOptions::default())
+            .map_err(|e| anyhow::anyhow!("解码加密音频失败（{src_kind}）：{e}"))?;
+        let play = cached.path.to_string_lossy().to_string();
+        let _ = self.conn.execute("UPDATE tracks SET play_path = ?1 WHERE id = ?2", params![play, id]);
+        Ok(play)
+    }
+
+    /// Clears cached plaintext paths after the decoded cache directory has been removed.
+    pub fn clear_play_paths(&self) -> Result<()> {
+        self.conn.execute("UPDATE tracks SET play_path = '' WHERE play_path != '' OR src_kind != ''", [])?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------ albums / artists

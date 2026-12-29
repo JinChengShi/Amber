@@ -702,6 +702,8 @@ fn export_suggest_dir() -> String {
 struct OpenFilesResult {
     ids: Vec<i64>,
     skipped: usize,
+    #[serde(default)]
+    errors: Vec<String>,
 }
 
 #[tauri::command]
@@ -743,7 +745,7 @@ async fn open_audio_files(state: State<'_, AppState>, paths: Vec<String>) -> Cmd
             continue;
         }
         let p = shell_integration::normalize_open_path(trimmed);
-        if p.is_file() && scanner::is_playable_format(&p) {
+        if p.is_file() && (scanner::is_playable_format(&p) || amber_core::unlock::is_encrypted_path(&p)) {
             if !files.iter().any(|x| x == &p) {
                 files.push(p);
             }
@@ -751,15 +753,31 @@ async fn open_audio_files(state: State<'_, AppState>, paths: Vec<String>) -> Cmd
             skipped += 1;
         }
     }
-    let ids = {
+    let report = {
         let db = state.amber.db.lock().unwrap();
-        scanner::import_files(&db, &files).map_err(e2s)?
+        scanner::import_files_report(&db, &files).map_err(e2s)?
     };
-    skipped += files.len().saturating_sub(ids.len());
-    Ok(OpenFilesResult { ids, skipped })
+    skipped += files.len().saturating_sub(report.ids.len());
+    Ok(OpenFilesResult { ids: report.ids, skipped, errors: report.errors })
 }
 
 // ---------------------------------------------------------------------------- player
+
+/// Information about the decrypted-audio cache (encrypted containers are decoded on demand).
+#[tauri::command]
+async fn unlock_cache_info(state: State<'_, AppState>) -> CmdResult<amber_core::unlock::UnlockCacheInfo> {
+    let data_dir = state.amber.db.lock().unwrap().data_dir.clone();
+    Ok(amber_core::unlock::cache_info(&data_dir))
+}
+
+/// Removes cached plaintext copies and forgets stored cache paths so they are rebuilt on demand.
+#[tauri::command]
+async fn clear_unlock_cache(state: State<'_, AppState>) -> CmdResult<amber_core::unlock::UnlockCacheInfo> {
+    let db = state.amber.db.lock().unwrap();
+    amber_core::unlock::clear_cache(&db.data_dir)?;
+    db.clear_play_paths().map_err(e2s)?;
+    Ok(amber_core::unlock::cache_info(&db.data_dir))
+}
 
 #[tauri::command]
 async fn player_play_tracks(state: State<'_, AppState>, track_ids: Vec<i64>, start_index: Option<usize>) -> CmdResult<()> {
@@ -1109,6 +1127,8 @@ pub fn run() {
             open_default_apps_settings,
             take_pending_open,
             open_audio_files,
+            unlock_cache_info,
+            clear_unlock_cache,
             player_play_tracks,
             player_play_next,
             reveal_in_folder,

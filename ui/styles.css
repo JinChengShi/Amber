@@ -1078,6 +1078,26 @@ a {
   text-overflow: ellipsis;
   margin-top: 1px;
 }
+.src-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 99px;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--amber-hover);
+  background: var(--amber-soft);
+  border: 1px solid rgba(232, 163, 61, 0.25);
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.src-badge .ic {
+  width: 10px;
+  height: 10px;
+}
 .t-idx-num {
   display: inline-block;
   transition: opacity 0.12s;
@@ -3945,6 +3965,15 @@ body.reduce-motion .eq i {
   font-size: 11px;
   color: var(--amber-hover);
   flex: none;
+}
+.exp-sample em.enc {
+  color: var(--text2);
+  padding: 0 5px;
+  border-radius: 99px;
+  border: 1px solid var(--line-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 .exp-sample.is-skip .exp-sample-path {
   text-decoration: line-through;

@@ -38,7 +38,7 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["mp3", "flac", "wav", "wave", "ogg", "oga", "m4a", "mp4", "aac", "aiff", "aif"],
+        "ext": ["mp3", "flac", "wav", "wave", "ogg", "oga", "m4a", "mp4", "aac", "aiff", "aif", "ncm", "kgm", "kgma", "vpr", "kwm", "kgg", "qmc0", "qmc2", "qmc3", "qmc4", "qmc6", "qmc8", "qmcra", "qmcflac", "qmcogg", "qflac", "tkm", "bkc", "bkcmp3", "bkcm4a", "bkcflac", "mmp4", "mflac", "mflac0", "mflac1", "mflac2", "mgg", "mgg0", "mgg1", "mgg2"],
         "name": "Amber Audio",
         "description": "琥珀 Amber 音频文件",
         "role": "Viewer"

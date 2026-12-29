@@ -77,6 +77,7 @@ const S = {
   renderToken: 0,
   songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [] },
   assoc: null,
+  unlockCache: null,
 };
 
 const SOURCE_LABELS = {
@@ -91,6 +92,22 @@ const SOURCE_LABELS = {
   manual: '手动导入',
   none: '无歌词',
 };
+
+const SRC_KIND_LABELS = {
+  ncm: '网易云 NCM',
+  kgm: '酷狗 KGM',
+  kgma: '酷狗 KGMA',
+  vpr: '酷狗 VPR',
+  kwm: '酷我 KWM',
+  kgg: '酷狗 KGG',
+  qmc1: 'QQ 音乐 QMC',
+  qmc2: 'QQ 音乐 QMC',
+};
+
+function srcKindLabel(kind) {
+  const k = String(kind || '').toLowerCase();
+  return SRC_KIND_LABELS[k] || (k ? k.toUpperCase() : '加密音频');
+}
 
 const PLAY_MODES = [
   { id: 'order', label: '顺序播放', icon: 'order', desc: '按列表顺序播放，播完停止' },
@@ -158,11 +175,13 @@ async function openAndPlayFiles(paths) {
     return;
   }
   const ids = res?.ids || [];
+  const errs = res?.errors || [];
   if (!ids.length) {
-    toast('无法打开：文件不存在或格式暂不支持', 'err');
+    toast(`无法打开：${errs.length ? errs.join('；') : '文件不存在或格式暂不支持'}`, 'err', 7000);
     return;
   }
-  if (res.skipped) toast(`已忽略 ${res.skipped} 个无法播放的文件`, 'warn');
+  if (errs.length) toast(`已打开 ${ids.length} 首；跳过：${errs.join('；')}`, 'warn', 7000);
+  else if (res.skipped) toast(`已忽略 ${res.skipped} 个无法播放的文件`, 'warn');
   try {
     await refreshLibraryData();
     renderSidebar();
@@ -189,7 +208,7 @@ function applySettingsToBody() {
 // ---------------------------------------------------------------------------- data loading
 
 async function refreshLibraryData() {
-  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc] = await Promise.all([
+  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc, unlockCache] = await Promise.all([
     api.stats(),
     api.albums(),
     api.artists(),
@@ -200,6 +219,7 @@ async function refreshLibraryData() {
     api.doctor(),
     api.artistImages().catch(() => ({})),
     api.fileAssociationStatus().catch(() => null),
+    api.unlockCacheInfo().catch(() => null),
   ]);
   S.stats = stats;
   S.albums = albums;
@@ -211,6 +231,7 @@ async function refreshLibraryData() {
   S.liked = new Set(likedTracks.map((t) => t.id));
   S.artistImgs = new Map(Object.entries(artistImgs || {}));
   S.assoc = assoc;
+  if (unlockCache) S.unlockCache = unlockCache;
 }
 
 // 封面与歌手照片都存放在应用数据目录的 covers 文件夹里。用 Tauri asset 协议直接读取磁盘
@@ -694,7 +715,7 @@ function trackTableHTML(tracks, opts = {}) {
       const cover = opts.showCover ? coverHTML(t.coverKey, t.album || t.title, 'xs') : '';
       return `<tr data-ctx="${esc(ctx)}" data-index="${idx}" data-track-id="${t.id}"${playlistId != null ? ` data-pl="${playlistId}"` : ''} class="${t.missing ? 'missing-row' : ''}" aria-selected="false">
         <td class="col-idx"><span class="t-idx-num">${idx + 1}</span><span class="t-idx-eq">${eqHTML()}</span></td>
-        <td class="col-title"><div class="t-title-cell">${cover}<div class="t-texts"><div class="t-title">${esc(t.title)}</div><div class="t-sub">${esc(t.artist)}</div></div></div></td>
+        <td class="col-title"><div class="t-title-cell">${cover}<div class="t-texts"><div class="t-title">${esc(t.title)}</div><div class="t-sub">${esc(t.artist)}${t.srcKind ? `<span class="src-badge" title="加密音频（${esc(srcKindLabel(t.srcKind))}）：本机解密播放，源文件未修改">${icon('lock', 10)} ${esc(srcKindLabel(t.srcKind))}</span>` : ''}</div></div></div></td>
         ${showAlbum ? `<td class="col-album">${esc(t.album)}</td>` : ''}
         <td class="col-dur num">${fmtTime(t.durationMs)}</td>
         <td class="col-act">
@@ -1087,6 +1108,7 @@ function viewSettings() {
   const reduce = S.settings.reduce_motion === '1';
   const out = S.player.output;
   const assoc = S.assoc;
+  const unlockCache = S.unlockCache;
   const assocSupported = !!(assoc && assoc.supported);
   const assocRegistered = assocSupported && assoc.registered;
   const assocState = !assoc
@@ -1120,6 +1142,27 @@ function viewSettings() {
         <button class="btn soft" data-action="scan" ${S.roots.length ? '' : 'disabled'}>${icon('refresh', 16)} 重新扫描曲库</button>
       </div>
       <div class="hero-meta" style="margin-top:14px"><span>${s.trackCount || 0} 首歌</span><span class="sep">·</span><span>${s.albumCount || 0} 张专辑</span><span class="sep">·</span><span>${s.artistCount || 0} 位艺人</span><span class="sep">·</span><span>${fmtBytes(s.totalSize || 0)}</span></div>
+    </div>
+
+    <div class="card">
+      <h3>${icon('lock', 18)} 加密音频解码</h3>
+      <p class="card-desc">直接播放本地下载的加密音频：网易云 NCM，酷狗 KGM / KGMA / VPR / KGG，酷我 KWM，QQ 音乐 QMC（qmc* / qflac / mflac / mgg 等）。解密只在本机进行，<b>源文件只读、不会被修改或上传</b>；解码出的明文暂存在应用数据目录，供播放、读取标签、歌词与导出使用。</p>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">解码缓存</div>
+          <div class="sr-desc">${unlockCache ? `已有 <b>${unlockCache.files}</b> 个文件，占用 ${fmtBytes(unlockCache.bytes)}。<br/>缓存目录：<span class="mono">${esc(unlockCache.dir)}</span>` : '正在读取解码缓存…'}<br/>清空不会删除任何歌曲或源文件；下次播放、扫描或导出加密音频时会自动重新解码。</div>
+        </div>
+        <div class="sr-side" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+          ${unlockCache && unlockCache.files ? `<button class="btn soft sm" data-action="reveal-unlock-cache">${icon('folder', 15)} 打开缓存目录</button>` : ''}
+          <button class="btn soft sm" data-action="clear-unlock-cache" ${unlockCache && unlockCache.files ? '' : 'disabled'}>清空解码缓存</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">支持说明</div>
+          <div class="sr-desc">KGG 需要本机酷狗客户端的数据库（${unlockCache?.kugouDb ? '已检测到' : '未检测到'}）。新版 QQ 音乐 musicex / STag 容器不含密钥，无法解码，扫描或打开时会跳过并提示。导出音频时，原样导出会输出解码后的明文（MP3 / FLAC 等），转码导出同样基于解码结果。</div>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -1169,7 +1212,7 @@ function viewSettings() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">在“打开方式”中显示 琥珀 Amber</div>
-          <div class="sr-desc">${assocState}${assocSupported && assoc.extensions && assoc.extensions.length ? `<br/>已声明扩展名：${esc(assoc.extensions.join(' '))}` : ''}</div>
+          <div class="sr-desc">${assocState}${assocSupported && assoc.extensions && assoc.extensions.length ? `<br/>已声明扩展名：${esc(assoc.extensions.slice(0, 12).join(' '))}${assoc.extensions.length > 12 ? ` 等 ${assoc.extensions.length} 种格式（含加密音频）` : ''}` : ''}</div>
         </div>
         <div class="sr-side" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
           ${assocSupported ? `<button class="btn soft sm" data-action="register-assoc">${assocRegistered ? '重新注册' : '注册到打开方式'}</button><button class="btn soft sm" data-action="open-default-apps">设为默认应用…</button>${assocRegistered ? '<button class="btn ghost sm" data-action="unregister-assoc">移除注册</button>' : ''}` : ''}
@@ -1964,6 +2007,7 @@ async function openTrackInfo(trackId) {
   rows.push(['文件大小', fmtBytes(t.fileSize)]);
   rows.push(['播放次数', `${t.playCount || 0} 次`]);
   rows.push(['歌词', esc(lyrics)]);
+  if (t.srcKind) rows.push(['加密来源', `${esc(srcKindLabel(t.srcKind))} · 本机解密播放（源文件只读，未修改）`]);
   rows.push(['文件路径', esc(t.path), 'mono']);
   const wrap = openModal(
     `<div class="ti-head">
@@ -1978,6 +2022,7 @@ async function openTrackInfo(trackId) {
        .join('')}</div>
      <div class="modal-foot">
        <button class="btn ghost" data-dismiss>关闭</button>
+       ${t.srcKind && t.playPath ? `<button class="btn soft" data-role="reveal-cache">${icon('lock', 15)} 打开解码缓存</button>` : ''}
        <button class="btn soft" data-role="reveal">${icon('folder', 15)} 打开所在目录</button>
      </div>`,
     {
@@ -1985,6 +2030,13 @@ async function openTrackInfo(trackId) {
         modal.querySelector('[data-role="reveal"]').addEventListener('click', async () => {
           try {
             await api.revealInFolder(t.id);
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+        });
+        modal.querySelector('[data-role="reveal-cache"]')?.addEventListener('click', async () => {
+          try {
+            await api.revealPath(t.playPath);
           } catch (e) {
             toast(e.message, 'err');
           }
@@ -2868,7 +2920,8 @@ async function openAudioExportWizard(opts = {}) {
         const samples = (p.samples || [])
           .map((e) => {
             const tag = e.skip ? `<em class="skip">${esc(e.skipReason || '跳过')}</em>` : e.note ? `<em>${esc(e.note)}</em>` : '';
-            return `<div class="exp-sample${e.skip ? ' is-skip' : ''}">${icon('fileText', 14)}<span class="exp-sample-path" title="${esc(e.absPath)}">${esc(e.relPath)}</span>${tag}</div>`;
+            const enc = e.srcKind ? `<em class="enc" title="来源为加密音频，导出的是本机解码后的明文">${icon('lock', 11)} ${esc(srcKindLabel(e.srcKind))} 已解码</em>` : '';
+            return `<div class="exp-sample${e.skip ? ' is-skip' : ''}">${icon('fileText', 14)}<span class="exp-sample-path" title="${esc(e.absPath)}">${esc(e.relPath)}</span>${enc}${tag}</div>`;
           })
           .join('');
         const more = p.total > (p.samples || []).length ? `<div class="exp-more">… 其余 ${p.total - (p.samples || []).length} 首</div>` : '';
@@ -3800,10 +3853,13 @@ function onScanProgress(p) {
   S.scan = p;
   if (p.phase === 'done') {
     const empty = !p.totalFound;
+    const unlockFailed = Number(p.unlockFailed || 0);
     if (empty) {
       toast(p.message || '没有在所选文件夹中找到音频文件', 'warn', 6000);
     } else {
-      toast(`扫描完成：新增 ${p.added} 首，更新 ${p.updated} 首，共 ${p.totalFound} 个音频文件`, 'ok', 3800);
+      const base = `扫描完成：新增 ${p.added} 首，更新 ${p.updated} 首，共 ${p.totalFound} 个音频文件`;
+      if (unlockFailed > 0) toast(`${base}；${unlockFailed} 个加密文件无法解码：${p.message || ''}`, 'warn', 7000);
+      else toast(base, 'ok', 3800);
     }
     renderScanHud();
     const doneRef = p;
@@ -3833,12 +3889,14 @@ function renderScanHud() {
   const pct = p.totalFound > 0 ? Math.min(100, Math.round((p.processed / p.totalFound) * 100)) : p.phase === 'done' ? 100 : 6;
   const done = p.phase === 'done';
   const empty = done && !p.totalFound;
+  const unlockFailed = Number(p.unlockFailed || 0);
+  const warnOnly = done && !empty && unlockFailed > 0;
   const err = p.phase === 'error' || p.phase === 'cancelled' || empty;
-  const title = empty ? '没有找到音频文件' : err ? (p.phase === 'error' ? '扫描遇到问题' : '扫描已取消') : done ? '扫描完成' : '正在整理曲库…';
+  const title = empty ? '没有找到音频文件' : err ? (p.phase === 'error' ? '扫描遇到问题' : '扫描已取消') : done ? (warnOnly ? `扫描完成（${unlockFailed} 个加密文件无法解码）` : '扫描完成') : '正在整理曲库…';
   const fileName = p.current ? String(p.current).split(/[\\/]/).pop() : '';
   const showMessage = !!p.message && (done || err);
   const showFile = !showMessage && !done && fileName;
-  const state = empty ? 'warn' : err ? 'error' : '';
+  const state = empty || warnOnly ? 'warn' : err ? 'error' : '';
 
   if (!el) {
     $('layer').insertAdjacentHTML('beforeend', `<div class="scan-hud" id="scanHud" role="status">
@@ -3865,7 +3923,7 @@ function renderScanHud() {
   fileEl.style.display = fileText ? '' : 'none';
   el.querySelector('.sh-fill').style.width = `${pct}%`;
   setHudText(el.querySelector('.sh-left'), `${p.processed} / ${p.totalFound} 个文件`);
-  setHudText(el.querySelector('.sh-right'), `新增 ${p.added} · 更新 ${p.updated} · 跳过 ${p.skipped}`);
+  setHudText(el.querySelector('.sh-right'), `新增 ${p.added} · 更新 ${p.updated} · 跳过 ${p.skipped}${unlockFailed ? ` · 无法解码 ${unlockFailed}` : ''}`);
 }
 
 async function toggleOnlineLyricsFlow() {
@@ -4460,6 +4518,27 @@ async function handleAction(action, el, e) {
         const n = await api.clearLyricsCache();
         S.lyricsCache.clear();
         toast(`已清空 ${n} 条歌词缓存`, 'ok');
+        break;
+      }
+      case 'reveal-unlock-cache': {
+        try {
+          if (S.unlockCache?.dir) await api.revealPath(S.unlockCache.dir);
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
+        break;
+      }
+      case 'clear-unlock-cache': {
+        const ok = await confirmDialog({ title: '清空解码缓存？', desc: '会删除应用数据目录里已解码的明文音频副本，不会删除任何源文件、歌单或曲库记录。下次播放或扫描加密音频时会自动重新解码。', okText: '清空缓存' });
+        if (!ok) break;
+        try {
+          const info = await api.clearUnlockCache();
+          S.unlockCache = info;
+          toast('已清空解码缓存，加密音频播放时会自动重新解码', 'ok');
+          if (S.route.view === 'settings') render();
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
         break;
       }
       case 'register-assoc': {

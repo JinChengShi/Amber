@@ -348,8 +348,15 @@ pub fn find_local_lyric_file(audio_path: &Path) -> Option<std::path::PathBuf> {
 }
 
 pub fn read_local_lyrics(audio_path: &Path, track_id: i64) -> Option<LyricsDoc> {
+    read_local_lyrics_with(audio_path, None, track_id)
+}
+
+/// Like `read_local_lyrics`, but reads embedded tags from `read_path` when the original file is
+/// an encrypted container (its decrypted cache copy), while `.lrc` / `.krc` sidecars are still
+/// looked up next to the original file.
+pub fn read_local_lyrics_with(audio_path: &Path, read_path: Option<&Path>, track_id: i64) -> Option<LyricsDoc> {
     // 1. Embedded lyrics in tags.
-    if let Ok(tagged) = lofty::read_from_path(audio_path) {
+    if let Ok(tagged) = lofty::read_from_path(read_path.unwrap_or(audio_path)) {
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             if let Some(raw) = tag.get_string(ItemKey::Lyrics) {
                 let raw = raw.trim();
