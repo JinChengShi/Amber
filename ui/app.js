@@ -4008,7 +4008,7 @@ function candidateLabel(c) {
 }
 
 async function openRelinkModal(playlistId) {
-  const folder = await api.pickFolder('选择歌曲原来所在的文件夹（重新定位）', 'musicFolder');
+  const folder = await api.pickFolder('选择歌曲原来所在的文件夹（重新定位）', 'relinkFolder');
   if (!folder) return;
   let preview;
   try {
@@ -5085,7 +5085,7 @@ async function handleAction(action, el, e) {
         break;
       }
       case 'unlock-pick-dest': {
-        const folder = await api.pickFolder('选择导出目录', 'exportDir');
+        const folder = await api.pickFolder('选择导出目录', 'unlockExportDir');
         if (folder) {
           S.unlock.destDir = folder;
           await renderKeepScroll();
