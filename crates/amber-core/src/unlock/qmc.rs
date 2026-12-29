@@ -6,8 +6,10 @@
 //!   base64-decoded, optionally double-encrypted with Tencent TEA (`QQMusic EncV2,Key:`), then
 //!   turned into a key whose length selects a map cipher (<= 300 bytes) or a segmented RC4
 //!   variant (> 300 bytes).
-//! * musicex / STag tails do not contain a key at all; they are reported explicitly so the
-//!   scanner can tell the user why the file was skipped.
+//! * musicex (QQ Music >= 19.57 / 22.x) stores no key in the file; its eKey is fetched from the
+//!   local QQ Music login (`qqmusic.rs`) or supplied manually.
+//! * STag headers (newer QMC2 variant) carry their eKey in the header; STag tails are reported
+//!   with an explicit reason.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -53,6 +55,11 @@ const QMC_V2_ONLY_EXTENSIONS: &[&str] = &["mflac", "mflac0", "mflac1", "mflac2",
 
 pub fn is_qmc_ext(ext: &str) -> bool {
     QMC_EXTENSIONS.contains(&ext)
+}
+
+/// Extensions that only ever appear with QMC v2 (no QMC v1 static interpretation).
+pub fn is_v2_only_ext(ext: &str) -> bool {
+    QMC_V2_ONLY_EXTENSIONS.contains(&ext)
 }
 
 // ---------------------------------------------------------------------------- ciphers
@@ -374,6 +381,7 @@ pub fn cipher_from_ekey(ekey: &str) -> Result<QmcCipher, String> {
 
 pub struct QmcPlan {
     pub cipher: QmcCipher,
+    pub audio_offset: u64,
     pub audio_len: u64,
     pub kind: Kind,
 }
@@ -406,21 +414,41 @@ fn validates(path: &Path, cipher: &mut QmcCipher) -> Option<String> {
     sniff_audio_ext(&buf[..n]).map(|s| s.to_string())
 }
 
-struct MusicExTag {
-    tag_size: u64,
-    media_file: String,
+/// Metadata stored in the footer of a QQ Music `musicex` container.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MusicExMeta {
+    /// Total footer size in bytes (`0xC0` for version 1), including the 16-byte trailer.
+    pub tag_size: u64,
+    pub song_id: u32,
+    /// Media mid used by `GetEVkey` (the song-id field in the footer, not the file id).
+    pub media_mid: String,
+    /// Resource file name such as `F0M000479rJ12aC4xp.mflac`.
+    pub media_file: String,
 }
 
-fn parse_musicex(path: &Path, size: u64) -> Result<MusicExTag, String> {
+fn utf16_low_bytes(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.chunks_exact(2) {
+        let c = chunk[0];
+        if c == 0 {
+            break;
+        }
+        out.push(c as char);
+    }
+    out
+}
+
+/// Parses the `musicex` V1 footer (`cex\0` trailer). Returns an error for other trailers.
+pub fn parse_musicex(path: &Path, size: u64) -> Result<MusicExMeta, String> {
     if size < 16 {
         return Err("文件过短".into());
     }
     let tail = read_tail(path, size, 16)?;
-    let tag_size = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
-    let version = u32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]);
     if &tail[8..16] != b"musicex\0" {
         return Err("musicex 尾包魔数不匹配".into());
     }
+    let tag_size = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as u64;
+    let version = u32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]);
     if version != 1 {
         return Err(format!("不支持的 musicex 版本 {version}"));
     }
@@ -428,17 +456,13 @@ fn parse_musicex(path: &Path, size: u64) -> Result<MusicExTag, String> {
         return Err("musicex 尾包大小无效".into());
     }
     let tag = read_at(path, size - tag_size, tag_size as usize)?;
-    let mut media_file = String::new();
-    if tag.len() >= 0x48 + 100 {
-        for i in (0x48..0x48 + 100).step_by(2) {
-            let c = tag[i];
-            if c == 0 {
-                break;
-            }
-            media_file.push(c as char);
-        }
+    if tag.len() < 0xB0 {
+        return Err("musicex 尾包不完整".into());
     }
-    Ok(MusicExTag { tag_size, media_file })
+    let song_id = u32::from_le_bytes([tag[0], tag[1], tag[2], tag[3]]);
+    let media_mid = utf16_low_bytes(&tag[0x0c..0x0c + 60]);
+    let media_file = utf16_low_bytes(&tag[0x48..0x48 + 100]);
+    Ok(MusicExMeta { tag_size, song_id, media_mid, media_file })
 }
 
 fn split_ekey(meta: &[u8]) -> Option<String> {
@@ -453,13 +477,38 @@ fn split_ekey(meta: &[u8]) -> Option<String> {
 }
 
 /// Determines the QMC variant, extracts the eKey (when present) and prepares the cipher.
-/// `ekey_override` allows a user-supplied key for musicex/STag files.
-pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>) -> Result<QmcPlan, String> {
+/// `ekey_override` allows a user-supplied key for musicex/STag files; `data_dir` lets the
+/// musicex path cache/read automatically fetched QQ Music eKeys.
+pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Option<&Path>) -> Result<QmcPlan, String> {
     let size = std::fs::metadata(path).map_err(|e| format!("无法读取文件信息：{e}"))?.len();
     if size < 32 {
         return Err("文件过短，不是有效的 QMC 音频".into());
     }
     let tail4 = read_tail(path, size, 4)?;
+
+    // STag header: "STag" + 0x10 bytes + u32le keyLen@0x14 + eKey + audio.
+    if size >= 0x18 {
+        let head = read_at(path, 0, 0x18)?;
+        if &head[0..4] == b"STag" {
+            let key_len = u32::from_le_bytes([head[0x14], head[0x15], head[0x16], head[0x17]]) as u64;
+            if key_len >= 8 && key_len <= 4096 && 0x18 + key_len < size {
+                let raw = read_at(path, 0x18, key_len as usize)?;
+                let end = raw.iter().rposition(|&b| b != 0).map(|i| i + 1).unwrap_or(0);
+                if let Ok(text) = std::str::from_utf8(&raw[..end]) {
+                    if let Ok(mut cipher) = cipher_from_ekey(text.trim()) {
+                        if validate_at(path, 0x18 + key_len, &mut cipher).is_some() {
+                            return Ok(QmcPlan {
+                                cipher,
+                                audio_offset: 0x18 + key_len,
+                                audio_len: size - 0x18 - key_len,
+                                kind: Kind::Qmc2,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // musicex footer needs to be parsed up front to know the audio length.
     let musicex = if &tail4 == b"cex\0" { parse_musicex(path, size).ok() } else { None };
@@ -468,7 +517,7 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>) -> Result<QmcPl
     if let Some(ek) = ekey_override.map(str::trim).filter(|s| !s.is_empty()) {
         let mut cipher = cipher_from_ekey(ek).map_err(|e| format!("提供的手动 eKey 无法解析：{e}"))?;
         if validates(path, &mut cipher).is_some() {
-            return Ok(QmcPlan { cipher, audio_len: musicex_audio_len, kind: Kind::Qmc2 });
+            return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: musicex_audio_len, kind: Kind::Qmc2 });
         }
         return Err("提供的手动 eKey 无法解密此文件（密钥不匹配）".into());
     }
@@ -487,19 +536,30 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>) -> Result<QmcPl
         let ekey = split_ekey(&meta).ok_or_else(|| "QTag 尾包中没有 eKey".to_string())?;
         let mut cipher = cipher_from_ekey(&ekey).map_err(|e| format!("QTag eKey 解析失败：{e}"))?;
         validate_audio_or_err(path, &mut cipher, "QTag")?;
-        return Ok(QmcPlan { cipher, audio_len: size - 8 - meta_len, kind: Kind::Qmc2 });
+        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size - 8 - meta_len, kind: Kind::Qmc2 });
     }
 
     if &tail4 == b"STag" {
-        return Err("该文件使用 STag 尾包且不含内嵌 eKey，无法离线解码（需旧版客户端重新下载）".into());
+        return Err("该文件使用 STag 尾包且不含内嵌 eKey，无法离线解码（需旧版客户端重新下载或提供 eKey）".into());
     }
 
     if &tail4 == b"cex\0" {
-        let tag = musicex.ok_or_else(|| "musicex 尾包解析失败".to_string())?;
-        let name = if tag.media_file.is_empty() { String::new() } else { format!("（{}）", tag.media_file) };
-        return Err(format!(
-            "该文件是新版 QQ 音乐加密（musicex 尾包{name}，文件内不含 eKey），无法离线解码；请用旧版客户端重新下载或提供 eKey"
-        ));
+        let meta = musicex.ok_or_else(|| "musicex 尾包解析失败".to_string())?;
+        let display = if meta.media_file.is_empty() {
+            String::new()
+        } else {
+            format!("（{}）", meta.media_file)
+        };
+        let ekey = super::qqmusic::musicex_ekey(data_dir, &meta).map_err(|e| {
+            format!(
+                "该文件是新版 QQ 音乐加密（musicex 尾包{display}，文件内不含 eKey）。自动获取 eKey 失败：{e}。可在「加密音乐解锁」页手动填写 eKey 后重试"
+            )
+        })?;
+        let mut cipher = cipher_from_ekey(&ekey).map_err(|e| format!("QQ 音乐返回的 eKey 无法解析：{e}"))?;
+        if validates(path, &mut cipher).is_none() {
+            return Err("自动获取的 QQ 音乐 eKey 无法解密此文件（密钥不匹配，或文件内容已变化）".into());
+        }
+        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: musicex_audio_len, kind: Kind::Qmc2 });
     }
 
     // V1 / legacy raw-key footer: u32le keyLen followed by key bytes at EOF.
@@ -511,7 +571,7 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>) -> Result<QmcPl
         if let Ok(text) = std::str::from_utf8(key_trimmed) {
             if let Ok(mut cipher) = cipher_from_ekey(text.trim()) {
                 if validates(path, &mut cipher).is_some() {
-                    return Ok(QmcPlan { cipher, audio_len: size - 4 - raw_key_len, kind: Kind::Qmc2 });
+                    return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size - 4 - raw_key_len, kind: Kind::Qmc2 });
                 }
             }
         }
@@ -524,9 +584,21 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>) -> Result<QmcPl
     // QMC v1 static keystream.
     let mut cipher = QmcCipher::Static;
     if validates(path, &mut cipher).is_some() {
-        return Ok(QmcPlan { cipher, audio_len: size, kind: Kind::Qmc1 });
+        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size, kind: Kind::Qmc1 });
     }
     Err("QMC 解密失败：无法识别加密版本或密钥不匹配".into())
+}
+
+fn validate_at(path: &Path, offset: u64, cipher: &mut QmcCipher) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = [0u8; 64];
+    let n = f.read(&mut buf).ok()?;
+    if n < 8 {
+        return None;
+    }
+    cipher.decrypt(&mut buf[..n], 0);
+    sniff_audio_ext(&buf[..n]).map(|s| s.to_string())
 }
 
 fn validate_audio_or_err(path: &Path, cipher: &mut QmcCipher, label: &str) -> Result<(), String> {

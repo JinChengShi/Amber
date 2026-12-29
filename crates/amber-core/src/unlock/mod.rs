@@ -17,6 +17,8 @@ pub mod kugou_db;
 pub mod kwm;
 pub mod ncm;
 pub mod qmc;
+pub mod qqmusic;
+pub mod tool;
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -272,7 +274,7 @@ fn decrypt_stream(
     Ok(ext.unwrap())
 }
 
-fn decrypt_new(src: &Path, tmp: &Path, opts: &UnlockOptions) -> Result<(String, Kind, UnlockedMeta), String> {
+fn decrypt_new(src: &Path, tmp: &Path, opts: &UnlockOptions, data_dir: &Path) -> Result<(String, Kind, UnlockedMeta), String> {
     let hint = detect_kind(src).ok_or_else(|| "不是受支持的加密音频格式".to_string())?;
     let ext = ext_of(src);
     match hint {
@@ -294,11 +296,29 @@ fn decrypt_new(src: &Path, tmp: &Path, opts: &UnlockOptions) -> Result<(String, 
             Ok((format, Kind::Kwm, UnlockedMeta::default()))
         }
         Kind::Qmc1 | Kind::Qmc2 => {
-            let plan = qmc::plan(src, &ext, opts.ekey.as_deref())?;
+            let plan = qmc::plan(src, &ext, opts.ekey.as_deref(), Some(data_dir))?;
             let mut cipher = plan.cipher;
-            let format = decrypt_stream(src, 0, Some(plan.audio_len), &mut cipher, tmp, "QMC")?;
+            let format = decrypt_stream(src, plan.audio_offset, Some(plan.audio_len), &mut cipher, tmp, "QMC")?;
             Ok((format, plan.kind, UnlockedMeta::default()))
         }
+    }
+}
+
+/// Returns the cache file for an encrypted source if it has already been decoded.
+pub fn peek_cached(data_dir: &Path, src: &Path) -> Option<(PathBuf, String)> {
+    let hint = detect_kind(src)?;
+    let key = cache_key(src, hint);
+    find_cached(&decoded_dir(data_dir), &key)
+}
+
+/// `detect_kind` only tells QMC v1/v2 apart by content magic; for extensions that are always
+/// QMC v2 (musicex `.mflac` / `.mgg` …) report the more precise kind everywhere, including when
+/// the plaintext came from the cache (so `src_kind` stays stable across cache hits).
+fn effective_kind(src: &Path, hint: Kind) -> Kind {
+    if hint == Kind::Qmc1 && qmc::is_v2_only_ext(&ext_of(src)) {
+        Kind::Qmc2
+    } else {
+        hint
     }
 }
 
@@ -316,11 +336,11 @@ pub fn ensure_cached(data_dir: &Path, src: &Path, opts: &UnlockOptions) -> Resul
         } else {
             UnlockedMeta::default()
         };
-        return Ok(UnlockedAudio { path, ext, kind: hint, meta });
+        return Ok(UnlockedAudio { path, ext, kind: effective_kind(src, hint), meta });
     }
 
     let tmp = decoded_dir.join(format!(".{key}.{}.{}.part", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
-    match decrypt_new(src, &tmp, opts) {
+    match decrypt_new(src, &tmp, opts, data_dir) {
         Ok((ext, kind, meta)) => {
             let dst = decoded_dir.join(format!("{key}.{ext}"));
             if let Err(e) = fs::rename(&tmp, &dst) {
@@ -454,7 +474,9 @@ mod tests {
     }
 
     /// Decrypts the real samples in `<workspace>/samples` when they are present. Ignored by
-    /// default because the directory is intentionally not committed.
+    /// default because the directory is intentionally not committed. `musicex` samples are
+    /// decrypted automatically when this machine has a running, logged-in QQ Music client
+    /// (or `AMBER_QQ_EKEY` is set).
     #[test]
     #[ignore = "需要本地 samples/ 加密样本"]
     fn decrypts_workspace_samples_if_present() {
@@ -494,9 +516,30 @@ mod tests {
                         assert_eq!(a.ext, "flac");
                     }
                 }
-                "mflac" => {
-                    let err = res.expect_err("musicex without eKey must fail");
-                    assert!(err.contains("musicex") && err.contains("eKey"), "{err}");
+                "mflac" | "mgg" => {
+                    // musicex has no embedded key. With a running, logged-in QQ Music client on
+                    // this machine the eKey is fetched automatically; otherwise the error must
+                    // explain the musicex container and how to supply an eKey.
+                    match res {
+                        Ok(a) => {
+                            assert_eq!(a.kind, Kind::Qmc2, "{name}");
+                            // `.mflac` 解出 FLAC，`.mgg` 通常是 OGG，按真实流内容嗅探。
+                            assert!(a.ext == "flac" || a.ext == "ogg", "{name}: ext={}", a.ext);
+                            assert!(a.path.is_file());
+                            assert!(fs::metadata(&a.path).unwrap().len() > 1_000_000);
+                            assert!(a.meta.title.is_none());
+                            // 命中缓存时仍须报告 QMC v2，保证 src_kind 稳定。
+                            let again = ensure_cached(&data, &p, &opts).unwrap_or_else(|e| panic!("{name} cache: {e}"));
+                            assert_eq!(again.kind, Kind::Qmc2, "{name} cache");
+                            assert_eq!(again.path, a.path);
+                        }
+                        Err(err) => {
+                            assert!(
+                                err.contains("musicex") && err.contains("eKey"),
+                                "{name}: {err}"
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }

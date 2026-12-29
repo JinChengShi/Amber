@@ -68,7 +68,7 @@ node scripts/e2e.js
 - 来源与许可证：FFmpeg 7.1（LGPL-2.1-or-later）+ LAME 3.100（LGPL）+ Opus 1.5.2（BSD）+ zlib；文件与说明见 `src-tauri/vendor/ffmpeg/`，重新构建脚本见 `scripts/build_bundled_ffmpeg.sh`。
 - macOS / Linux 构建未内嵌二进制，仍按上述顺序查找系统或自定义的 ffmpeg。
 
-## 加密音频（NCM / KGM / KWM / KGG / QMC）
+## 加密音频（NCM / KGM / KWM / KGG / QMC / musicex）
 
 可以直接把常见音乐客户端下载的加密音频放进曲库扫描、播放、读标签/封面、导出，**源文件只读、永不修改、不上传**：
 
@@ -78,16 +78,38 @@ node scripts/e2e.js
 | 酷狗 KGM v3 | `.kgm` `.kgma` `.vpr` | 密钥内嵌在文件头，无需安装酷狗。 |
 | 酷狗 KGG v5 | `.kgg` | 密钥不随文件分发：自动读取本机酷狗数据库 `%APPDATA%\KuGou8\KGMusicV3.db` 查 `ShareFileItems`（数据库只在内存中解密，不落盘；也可用环境变量 `AMBER_KUGOU_DB` 指定数据库路径）。未检测到会明确提示。 |
 | 酷我 KWM | `.kwm` | 文件头内嵌 128 位密钥。 |
-| QQ 音乐 QMC | `.qmc*` `.qflac` `.tkm` `.bkc*` `.mmp4` `.mflac*` `.mgg*` `.666c6163` 等 | QMC v1 静态表；QMC v2 支持 QTag 尾包、文件尾部原始 eKey 与 `QQMusic EncV2` TEA 密钥派生。新版 `musicex` / `STag` 尾包不内嵌 eKey，会跳过并提示“用旧版客户端重新下载”。 |
+| QQ 音乐 QMC | `.qmc*` `.qflac` `.tkm` `.bkc*` `.mmp4` `.mflac*` `.mgg*` `.666c6163` 等 | QMC v1 静态表；QMC v2 支持 QTag 尾包、`STag` 头（内嵌 eKey）、文件尾部原始 eKey 与 `QQMusic EncV2` TEA 密钥派生。 |
+| QQ 音乐 musicex | `.mflac*` `.mgg*` `.mmp4` 等新版下载 | 文件尾只有 192 字节 `musicex` 标签（歌名 ID、media mid、资源文件名），不含 eKey：解锁时自动从本机已登录的 QQ 音乐客户端获取 eKey（见下）。 |
 
 工作方式：
 
+- **加入音乐文件夹后自动识别**：扫描时把加密文件当作音频候选，自动解码出明文副本缓存，再从明文读取标签、时长、封面与内嵌歌词。`tracks.path` 仍是源文件路径，`tracks.play_path` 指向解码缓存，`tracks.src_kind` 记录容器类型；无法解码的文件不建条目，并在扫描 HUD / 提示中列出原因。
 - 解密由 `crates/amber-core/src/unlock/` 流式完成，明文写入 `%APPDATA%\app.amber.player\decoded\<key>.<ext>`（临时文件写完后原子改名，失败不留半成品；key 由源路径 + 大小 + mtime + 类型哈希得到）。
-- 扫描时把加密文件当作音频候选：解码后从明文读取标签、时长、封面与内嵌歌词，`tracks.path` 仍是源文件路径，`tracks.play_path` 指向解码缓存，`tracks.src_kind` 记录容器类型；无法解码的文件不建条目，并在扫描 HUD / 提示中列出原因（如 musicex 无 eKey）。
-- 播放、队列、歌词、导出都按需解析明文路径：清空缓存后再次播放/导出会自动重新解码；内嵌歌词读明文，同目录 `.lrc` / `.krc` 仍从源文件旁边查找。
+- 播放、队列、歌词、导出都按需解析明文路径：清空缓存后再次播放/扫描/导出会自动重新解码；内嵌歌词读明文，同目录 `.lrc` / `.krc` 仍从源文件旁边查找。
 - 导出音频时，「原样导出」输出解码后的明文音频（例如 `.ncm` 导出为 `.mp3` / `.flac`，扩展名取自明文容器），「转码导出」同样基于解码结果；预览和曲目信息会标注加密来源（如 `网易云 NCM · 已解码`）。
-- 设置页「加密音频解码」卡片显示缓存文件数 / 占用空间 / 目录，可打开缓存目录或一键清空（不删源文件，也不删曲库记录）。
+- 设置页「加密音频解码」卡片显示缓存文件数 / 占用空间 / 目录，可打开缓存目录或一键清空（不删源文件，也不删曲库记录），并可跳转到独立的解锁页。
 - 「打开方式」注册与命令行参数同样支持加密扩展名（见下节），无法解码时会把具体原因返回给界面提示。
+
+### musicex 的 eKey 自动获取（QQ 音乐）
+
+新版 QQ 音乐客户端下载的 `.mflac` / `.mgg` 等文件使用 `musicex` 尾包，密钥不在文件内，必须向 QQ 音乐的 `music.vkey.GetEVkey` 接口按资源换取 eKey。琥珀在**本机**完成以下步骤：
+
+1. 从 `%APPDATA%\Tencent\QQMusic\QQMusicServiceConfig.ini` 读取已登录的账号 UIN；
+2. 从正在运行的 `QQMusic.exe` 进程内存（或本地 Cookie 文件，若存在）读取短期登录票据 `authst`；
+3. 以解析出的 media mid / 资源文件名调用 QQ 音乐的 `GetEVkey` 获取该文件的 eKey，再按 QMC v2 派生解密；
+4. 成功获取的 eKey 缓存在 `%APPDATA%\app.amber.player\unlock_ekeys.json`（带过期时间，约 22 小时；过期自动清理）。
+
+前提：Windows 上安装并登录 QQ 音乐桌面版，解锁时保持 `QQMusic.exe` 运行且与琥珀使用相同的权限级别。登录票据只保存在内存中，仅发送给 QQ 音乐自己的接口，不写日志、不写数据库；音频文件不会上传。eKey 来源优先级：环境变量 `AMBER_QQ_EKEY`（手动指定）→ 本地 eKey 缓存 → 自动获取；也可以在解锁页下方手动填写 eKey。
+
+### 加密音乐解锁 / 导出页
+
+侧栏「工具 → 加密音乐解锁」是独立的解锁导出页面（不依赖曲库）：
+
+- 添加文件 / 文件夹（递归查找，最多 3000 个）或直接把文件、文件夹拖进窗口；列表显示每个文件的来源类型、大小与解码/导出/导入状态，可按「加密音乐 / 全部音频」筛选。
+- 支持逐个或批量（勾选）操作：**解锁并导出**、**导入曲库**。
+- 导出可选「原样保留」（输出解码后的明文，保留真实格式 FLAC / MP3 / OGG 等）或「转为 MP3」（内置 ffmpeg 320 kbps，本身是 MP3 则直接复制）；输出目录默认与源文件相同，也可另选目录；**同名文件不覆盖**，自动追加 ` (1)` 等序号。
+- 页面顶部显示解码缓存（文件数 / 体积 / 目录，可打开或清空）、本机 QQ 音乐密钥状态（musicex / STag 是否可自动获取）和酷狗数据库状态（KGG 是否可解码）；下方可填写可选的手动 eKey。
+- 导出与导入结果逐条列出成功/失败原因；导入成功后可直接播放刚导入的歌曲。
 
 ## 打开方式与命令行（Windows）
 
@@ -99,7 +121,7 @@ node scripts/e2e.js
 
 ## 数据位置
 
-- Windows: `%APPDATA%\app.amber.player\`（`amber.db` 曲库索引 + `covers\` 封面缓存 + `decoded\` 加密音频明文缓存 + `bin\ffmpeg.exe` 内置转码引擎）
+- Windows: `%APPDATA%\app.amber.player\`（`amber.db` 曲库索引 + `covers\` 封面缓存 + `decoded\` 加密音频明文缓存 + `unlock_ekeys.json` QQ 音乐 eKey 缓存 + `bin\ffmpeg.exe` 内置转码引擎）
 - macOS: `~/Library/Application Support/app.amber.player/`
 - 删除这两个目录即可完全重置（内置 ffmpeg 会在下次启动时自动重新释放）；不会动你的音频文件。
 

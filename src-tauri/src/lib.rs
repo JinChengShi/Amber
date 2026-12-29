@@ -779,6 +779,62 @@ async fn clear_unlock_cache(state: State<'_, AppState>) -> CmdResult<amber_core:
     Ok(amber_core::unlock::cache_info(&db.data_dir))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnlockStatus {
+    cache: amber_core::unlock::UnlockCacheInfo,
+    qqmusic: amber_core::unlock::qqmusic::QqMusicStatus,
+    kugou_db: bool,
+}
+
+/// Status shown at the top of the "encrypted audio unlock / export" page.
+#[tauri::command]
+async fn unlock_status(state: State<'_, AppState>) -> CmdResult<UnlockStatus> {
+    let data_dir = state.amber.db.lock().unwrap().data_dir.clone();
+    Ok(UnlockStatus {
+        cache: amber_core::unlock::cache_info(&data_dir),
+        qqmusic: amber_core::unlock::qqmusic::status(),
+        kugou_db: amber_core::unlock::kugou_db::default_db_path().is_some(),
+    })
+}
+
+/// Expands files / folders into supported candidates and reports their container type and cache state.
+#[tauri::command]
+async fn unlock_collect(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<Vec<amber_core::unlock::tool::UnlockCandidate>> {
+    let data_dir = state.amber.db.lock().unwrap().data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || amber_core::unlock::tool::collect_candidates(&paths, &data_dir))
+        .await
+        .map_err(e2s)
+}
+
+/// Unlocks one file into the output folder (plaintext in its real container, or MP3).
+#[tauri::command]
+async fn unlock_export(
+    state: State<'_, AppState>,
+    req: amber_core::unlock::tool::UnlockExportRequest,
+) -> CmdResult<amber_core::unlock::tool::UnlockExportResult> {
+    let data_dir = state.amber.db.lock().unwrap().data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || amber_core::unlock::tool::export_one(&data_dir, &req))
+        .await
+        .map_err(e2s)
+}
+
+/// Imports the given files into the library index (decoding into the plaintext cache as needed).
+#[tauri::command]
+async fn unlock_import(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    ekey: Option<String>,
+) -> CmdResult<Vec<amber_core::unlock::tool::UnlockImportItem>> {
+    let amber = state.amber.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = amber.db.lock().unwrap();
+        amber_core::unlock::tool::import_paths(&db, &paths, ekey.as_deref())
+    })
+    .await
+    .map_err(e2s)?
+}
+
 #[tauri::command]
 async fn player_play_tracks(state: State<'_, AppState>, track_ids: Vec<i64>, start_index: Option<usize>) -> CmdResult<()> {
     if track_ids.is_empty() {
@@ -1129,6 +1185,10 @@ pub fn run() {
             open_audio_files,
             unlock_cache_info,
             clear_unlock_cache,
+            unlock_status,
+            unlock_collect,
+            unlock_export,
+            unlock_import,
             player_play_tracks,
             player_play_next,
             reveal_in_folder,

@@ -78,9 +78,13 @@ export const api = {
   unregisterFileAssociations: () => call('unregister_file_associations'),
   openDefaultApps: () => call('open_default_apps_settings'),
 
-  // encrypted audio (local decode cache)
+  // encrypted audio (local decode cache / unlock & export page)
   unlockCacheInfo: () => call('unlock_cache_info'),
   clearUnlockCache: () => call('clear_unlock_cache'),
+  unlockStatus: () => call('unlock_status'),
+  unlockCollect: (paths) => call('unlock_collect', { paths }),
+  unlockExport: (req) => call('unlock_export', { req }),
+  unlockImport: (paths, ekey) => call('unlock_import', { paths, ekey: ekey || null }),
 
   // player
   playTracks: (trackIds, startIndex = 0) => call('player_play_tracks', { trackIds, startIndex }),
@@ -113,6 +117,27 @@ export const api = {
   listen: (event, handler) => window.__TAURI__?.event?.listen(event, handler),
 
   // native dialogs
+  pickAudioFiles: async (title = '选择音频文件（含加密音乐）') => {
+    const plain = ['mp3', 'flac', 'wav', 'wave', 'ogg', 'oga', 'opus', 'm4a', 'mp4', 'aac', 'aiff', 'aif', 'ape', 'wv', 'dsf', 'dff', 'mka', 'wma'];
+    const enc = ['ncm', 'kgm', 'kgma', 'vpr', 'kgg', 'kwm', 'qmc0', 'qmc2', 'qmc3', 'qmc4', 'qmc6', 'qmc8', 'qmcflac', 'qmcogg', 'qflac', 'tkm', 'bkc', 'bkcmp3', 'bkcm4a', 'bkcflac', 'bkcwav', 'bkcape', 'bkcogg', 'bkcwma', 'mmp4', 'mflac', 'mflac0', 'mflac1', 'mflac2', 'mflac4', 'mflaca', 'mflach', 'mflacl', 'mflacm', 'mgg', 'mgg0', 'mgg1', 'mgg2', 'mgg4', 'mgga', 'mggl'];
+    try {
+      const r = await window.__TAURI__.dialog.open({
+        directory: false,
+        multiple: true,
+        title,
+        filters: [
+          { name: '音频与加密音乐', extensions: [...enc, ...plain] },
+          { name: '加密音乐（NCM / KGM / KGG / KWM / QMC 等）', extensions: enc },
+          { name: '普通音频', extensions: plain },
+        ],
+      });
+      if (!r) return [];
+      return Array.isArray(r) ? r : [r];
+    } catch (e) {
+      console.error('pickAudioFiles failed', e);
+      return [];
+    }
+  },
   pickFolder: async (title = '选择音乐文件夹') => {
     try {
       const r = await window.__TAURI__.dialog.open({ directory: true, multiple: false, title });

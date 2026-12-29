@@ -78,6 +78,20 @@ const S = {
   songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [] },
   assoc: null,
   unlockCache: null,
+  unlockStatus: null,
+  // 加密音乐解锁 / 导出页
+  unlock: {
+    files: [],
+    selected: new Set(),
+    filter: 'encrypted',
+    destDir: '',
+    format: 'original',
+    ekey: '',
+    busy: null,
+    results: {},
+    imports: {},
+    importedIds: [],
+  },
 };
 
 const SOURCE_LABELS = {
@@ -195,7 +209,7 @@ async function openAndPlayFiles(paths) {
 
 function parseHash() {
   const v = (location.hash || '').replace(/^#\/?/, '').trim();
-  const allowed = ['listen', 'albums', 'artists', 'songs', 'genres', 'playlists', 'liked', 'recent', 'top', 'doctor', 'pro', 'settings'];
+  const allowed = ['listen', 'albums', 'artists', 'songs', 'genres', 'playlists', 'liked', 'recent', 'top', 'doctor', 'unlock', 'pro', 'settings'];
   return { view: allowed.includes(v) ? v : 'albums', params: {} };
 }
 
@@ -208,7 +222,7 @@ function applySettingsToBody() {
 // ---------------------------------------------------------------------------- data loading
 
 async function refreshLibraryData() {
-  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc, unlockCache] = await Promise.all([
+  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc, unlockCache, unlockStatus] = await Promise.all([
     api.stats(),
     api.albums(),
     api.artists(),
@@ -220,6 +234,7 @@ async function refreshLibraryData() {
     api.artistImages().catch(() => ({})),
     api.fileAssociationStatus().catch(() => null),
     api.unlockCacheInfo().catch(() => null),
+    api.unlockStatus().catch(() => null),
   ]);
   S.stats = stats;
   S.albums = albums;
@@ -232,6 +247,10 @@ async function refreshLibraryData() {
   S.artistImgs = new Map(Object.entries(artistImgs || {}));
   S.assoc = assoc;
   if (unlockCache) S.unlockCache = unlockCache;
+  if (unlockStatus) {
+    S.unlockStatus = unlockStatus;
+    if (unlockStatus.cache) S.unlockCache = unlockStatus.cache;
+  }
 }
 
 // 封面与歌手照片都存放在应用数据目录的 covers 文件夹里。用 Tauri asset 协议直接读取磁盘
@@ -343,6 +362,7 @@ function renderSidebar() {
       ${item('playlists', 'queue', '我的歌单', S.playlists.length ? `<span class="nav-count">${S.playlists.length}</span>` : '')}
       ${plItems ? `<div class="nav-sub">${plItems}</div>` : ''}
       <div class="nav-label">工具</div>
+      ${item('unlock', 'lock', '加密音乐解锁')}
       ${item('doctor', 'doctor', '曲库医生', `<span class="nav-badge ${issues === 0 ? 'zero' : ''}">${issues === 0 ? '健康' : issues}</span>`)}
       ${S.pro ? `<div class="nav-label">专业</div>${item('pro', 'wave', '输出与技术')}` : ''}
     </nav>
@@ -388,6 +408,8 @@ function topbarMeta() {
       return { title: '最常播放', sub: '按播放次数排序' };
     case 'doctor':
       return { title: '曲库医生', sub: '只读体检 · 不会修改你的文件' };
+    case 'unlock':
+      return { title: '加密音乐解锁与导出', sub: '本机解密导出 · 不修改源文件' };
     case 'pro':
       return { title: '输出与技术', sub: '专业模式 · 输入输出规格与曲目参数' };
     case 'settings':
@@ -1044,6 +1066,216 @@ async function viewDoctor() {
     </div>`;
 }
 
+// ---------------------------------------------------------------------------- unlock / export page
+
+function unlockVisibleFiles() {
+  const u = S.unlock;
+  return u.filter === 'all' ? u.files : u.files.filter((f) => f.isEncrypted);
+}
+
+function unlockSelectedFiles() {
+  return S.unlock.files.filter((f) => S.unlock.selected.has(f.path));
+}
+
+function unlockRowHTML(f) {
+  const u = S.unlock;
+  const busy = !!u.busy;
+  const checked = u.selected.has(f.path);
+  const res = u.results[f.path];
+  const imp = u.imports[f.path];
+  const chips = [];
+  if (!f.isEncrypted) chips.push(`<span class="ul-chip">普通音频</span>`);
+  else if (f.cached) chips.push(`<span class="ul-chip ok" title="解码副本已存在，可直接导出">${icon('check', 11)} 已解码${f.cachedExt ? ` · ${esc(String(f.cachedExt).toUpperCase())}` : ''}</span>`);
+  else chips.push(`<span class="ul-chip">未解码</span>`);
+  if (res) {
+    chips.push(
+      res.ok
+        ? `<span class="ul-chip ok" title="已导出到 ${esc(res.output || '')}">${icon('export', 11)} 已导出</span>`
+        : `<span class="ul-chip err" title="${esc(res.error || '导出失败')}">${icon('x', 11)} 导出失败</span>`
+    );
+  }
+  if (imp) {
+    chips.push(
+      imp.ok
+        ? `<span class="ul-chip ok" title="已加入曲库${imp.trackId != null ? `（#${imp.trackId}）` : ''}">${icon('import', 11)} 已导入</span>`
+        : `<span class="ul-chip err" title="${esc(imp.error || '导入失败')}">${icon('x', 11)} 导入失败</span>`
+    );
+  }
+  return `<div class="ul-row${checked ? ' selected' : ''}${f.isEncrypted ? '' : ' plain'}" data-unlock-row="${esc(f.path)}">
+    <label class="ul-check"><input type="checkbox" data-unlock-check="one" data-path="${esc(f.path)}"${checked ? ' checked' : ''}${busy ? ' disabled' : ''} aria-label="选择 ${esc(f.name)}" /></label>
+    <div class="ul-main">
+      <div class="ul-name" title="${esc(f.path)}">${esc(f.name)}</div>
+      <div class="ul-sub" title="${esc(f.path)}">${esc(f.path)}</div>
+    </div>
+    <div class="ul-kind">${f.isEncrypted ? `<span class="src-badge" title="加密音频（${esc(f.kindLabel)}）">${icon('lock', 10)} ${esc(f.kindLabel)}</span>` : `<span class="ul-plain-tag">${esc(f.kindLabel)}</span>`}</div>
+    <div class="ul-size">${fmtBytes(f.size)}</div>
+    <div class="ul-state">${chips.join('')}</div>
+    <div class="ul-act">
+      <button class="btn soft sm" data-action="unlock-export-one" data-path="${esc(f.path)}"${busy ? ' disabled' : ''} title="${f.isEncrypted ? '解锁并导出这个文件' : '导出这个普通音频的副本或转成 MP3'}">${icon('export', 14)} 导出</button>
+      <button class="btn ghost sm" data-action="unlock-import-one" data-path="${esc(f.path)}"${busy ? ' disabled' : ''} title="解码并加入曲库">${icon('import', 14)} 导入</button>
+    </div>
+  </div>`;
+}
+
+function unlockResultsHTML() {
+  const u = S.unlock;
+  const rows = [];
+  let expOk = 0;
+  let expFail = 0;
+  let impOk = 0;
+  let impFail = 0;
+  for (const f of u.files) {
+    const r = u.results[f.path];
+    if (r) {
+      if (r.ok) {
+        expOk++;
+        rows.push(`<div class="ul-res-row ok"><span class="ul-res-ic">${icon('check', 15)}</span><div class="ul-res-main"><div class="ul-res-name">${esc(f.name)} <span class="ul-res-arrow">→</span> <span class="ul-res-out" title="${esc(r.output || '')}">${esc(r.output || '')}</span></div><div class="ul-res-sub">${esc(String(r.ext || '').toUpperCase() || '文件')} · ${fmtBytes(r.bytes || 0)}</div></div>${r.output ? `<button class="btn ghost sm" data-action="unlock-reveal-output" data-path="${esc(r.output)}">${icon('folder', 14)} 打开所在目录</button>` : ''}</div>`);
+      } else {
+        expFail++;
+        rows.push(`<div class="ul-res-row err"><span class="ul-res-ic">${icon('x', 15)}</span><div class="ul-res-main"><div class="ul-res-name">${esc(f.name)}</div><div class="ul-res-sub">${esc(r.error || '导出失败')}</div></div></div>`);
+      }
+    }
+    const im = u.imports[f.path];
+    if (im) {
+      if (im.ok) {
+        impOk++;
+        rows.push(`<div class="ul-res-row ok"><span class="ul-res-ic">${icon('check', 15)}</span><div class="ul-res-main"><div class="ul-res-name">${esc(f.name)}</div><div class="ul-res-sub">已加入曲库${im.trackId != null ? ` · 曲库编号 #${im.trackId}` : ''}</div></div></div>`);
+      } else {
+        impFail++;
+        rows.push(`<div class="ul-res-row err"><span class="ul-res-ic">${icon('x', 15)}</span><div class="ul-res-main"><div class="ul-res-name">${esc(f.name)}</div><div class="ul-res-sub">${esc(im.error || '导入失败')}</div></div></div>`);
+      }
+    }
+  }
+  if (!rows.length) return '';
+  const summary = [];
+  if (expOk || expFail) summary.push(`导出成功 ${expOk} 个${expFail ? `，失败 ${expFail} 个` : ''}`);
+  if (impOk || impFail) summary.push(`导入成功 ${impOk} 首${impFail ? `，失败 ${impFail} 个` : ''}`);
+  return `<div class="card">
+    <h3>${icon('list', 18)} 处理结果</h3>
+    <p class="card-desc">${esc(summary.join('；'))}。导出的文件不会覆盖已有文件（重名时自动追加序号），失败原因显示在对应条目下方。</p>
+    <div class="ul-res-list">${rows.join('')}</div>
+    ${u.importedIds.length ? `<div class="hero-actions"><button class="btn primary sm" data-action="unlock-play-imported">${icon('play', 15)} 播放刚导入的 ${u.importedIds.length} 首歌曲</button></div>` : ''}
+  </div>`;
+}
+
+async function viewUnlock() {
+  S.unlockStatus = await api.unlockStatus().catch(() => S.unlockStatus);
+  if (S.unlockStatus?.cache) S.unlockCache = S.unlockStatus.cache;
+  const u = S.unlock;
+  const st = S.unlockStatus;
+  const cache = st?.cache || S.unlockCache || { files: 0, bytes: 0, dir: '', kugouDb: false };
+  const qqInfo = qqMusicStatusInfo();
+  const kugou = !!(st ? st.kugouDb : cache.kugouDb);
+  const busy = u.busy;
+
+  const encCount = u.files.filter((f) => f.isEncrypted).length;
+  const plainCount = u.files.length - encCount;
+  const visible = unlockVisibleFiles();
+  const selFiles = unlockSelectedFiles();
+  const selPlain = selFiles.filter((f) => !f.isEncrypted).length;
+  const visSel = visible.filter((f) => u.selected.has(f.path)).length;
+  const allChecked = visible.length > 0 && visSel === visible.length;
+  const busyPct = busy?.total ? Math.round((busy.done / busy.total) * 100) : 0;
+  const busyName = busy?.current ? String(busy.current).split(/[\\/]/).pop() : '';
+  const busyText = busy ? (busy.kind === 'export' ? `正在解锁并导出：${esc(busyName)}` : `正在导入曲库：${esc(busyName)}`) : '';
+
+  const listHTML = u.files.length
+    ? `<div class="ul-tabs">
+        <button class="ul-tab${u.filter === 'encrypted' ? ' active' : ''}" data-action="unlock-filter" data-filter="encrypted">${icon('lock', 14)} 加密音乐 <span class="ul-tab-n">${encCount}</span></button>
+        <button class="ul-tab${u.filter === 'all' ? ' active' : ''}" data-action="unlock-filter" data-filter="all">全部音频 <span class="ul-tab-n">${u.files.length}</span></button>
+        <span class="ul-tabs-spacer"></span>
+        <label class="ul-selall"><input type="checkbox" data-unlock-check="all"${allChecked ? ' checked' : ''}${busy ? ' disabled' : ''} /> 全选当前列表</label>
+      </div>
+      <div class="ul-toolbar">
+        <div class="ul-selinfo">已选 <b>${selFiles.length}</b> 个文件${selPlain ? `（其中 ${selPlain} 个普通音频）` : ''}</div>
+        <div class="ul-toolbar-actions">
+          <button class="btn primary sm" data-action="unlock-export-selected"${!selFiles.length || busy ? ' disabled' : ''}>${icon('export', 15)} <span class="ul-btn-label">解锁并导出所选${selFiles.length ? `（${selFiles.length}）` : ''}</span></button>
+          <button class="btn soft sm" data-action="unlock-import-selected"${!selFiles.length || busy ? ' disabled' : ''}>${icon('import', 15)} <span class="ul-btn-label">导入所选到曲库${selFiles.length ? `（${selFiles.length}）` : ''}</span></button>
+        </div>
+      </div>
+      <div class="ul-list">${visible.length ? visible.map(unlockRowHTML).join('') : `<div class="ul-empty small">${icon('lock', 22)}<span>${u.filter === 'encrypted' ? '当前没有加密音乐。' : '列表为空。'}${plainCount ? ' 切到“全部音频”可以看到普通音频。' : ''}</span></div>`}</div>`
+    : `<div class="ul-empty">${icon('sparkle', 24)}<span>还没有添加音乐。点击上面的按钮选择文件或文件夹，或把文件 / 文件夹直接拖进窗口。</span></div>`;
+
+  return `<div class="cards">
+    <div class="card">
+      <h3>${icon('lock', 18)} 加密音乐解锁与导出</h3>
+      <p class="card-desc">把本地下载的加密音频在本机解锁成可播放的明文文件，或转成 MP3。支持网易云 NCM，酷狗 KGM / KGMA / VPR / KGG，酷我 KWM，QQ 音乐 QMC（qmc* / qflac / mflac / mgg 等）。<b>解密只在本机进行，源文件只读、不会被修改或上传</b>；明文缓存在应用数据目录里，可随时清空。</p>
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="num">${cache.files || 0}</div>
+          <div class="label">解码缓存</div>
+          <div class="hint">占用 ${fmtBytes(cache.bytes || 0)}<br/><span class="ul-dir" title="${esc(cache.dir || '')}">${esc(cache.dir || '—')}</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="num ${qqInfo.cls}">${qqInfo.num}</div>
+          <div class="label">QQ 音乐密钥（musicex / STag）</div>
+          <div class="hint">${qqInfo.hint}</div>
+        </div>
+        <div class="stat-card">
+          <div class="num ${kugou ? 'good' : 'warn'}">${kugou ? '已就绪' : '未找到'}</div>
+          <div class="label">酷狗数据库（KGG）</div>
+          <div class="hint">${kugou ? '已检测到本机酷狗客户端的解密数据库，KGG 可直接自动解码。' : '未检测到本机酷狗客户端数据库；KGG 需要它来解密，请安装并登录酷狗客户端后重试。'}</div>
+        </div>
+      </div>
+      <div class="hero-actions" style="margin-top:16px">
+        ${cache.files ? `<button class="btn soft sm" data-action="reveal-unlock-cache">${icon('folder', 15)} 打开解码缓存目录</button>` : ''}
+        <button class="btn soft sm" data-action="clear-unlock-cache"${cache.files && !busy ? '' : ' disabled'}>${icon('trash', 15)} 清空解码缓存</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>${icon('folder', 18)} 选择要解锁的音乐</h3>
+      <p class="card-desc">添加文件或文件夹（文件夹会递归查找其中的音频与加密音乐，最多 3000 个），也可以直接把文件或文件夹拖进窗口。添加后加密音乐会自动勾选。</p>
+      <div class="hero-actions" style="margin-top:10px">
+        <button class="btn primary" data-action="unlock-pick-files"${busy ? ' disabled' : ''}>${icon('fileText', 16)} 添加文件…</button>
+        <button class="btn soft" data-action="unlock-pick-folder"${busy ? ' disabled' : ''}>${icon('folder', 16)} 添加文件夹…</button>
+        ${u.files.length ? `<button class="btn ghost" data-action="unlock-clear-list"${busy ? ' disabled' : ''}>${icon('trash', 16)} 清空列表</button>` : ''}
+      </div>
+      <div id="unlockProgress" class="ul-progress"${busy ? '' : ' hidden'}>
+        <div class="ulp-top"><span class="ulp-title">${busyText}</span><span class="ulp-count">${busy ? `${busy.done} / ${busy.total} · ${busyPct}%` : ''}</span></div>
+        <div class="ulp-bar"><div class="ulp-fill" style="width:${busyPct}%"></div></div>
+      </div>
+      ${listHTML}
+    </div>
+
+    <div class="card">
+      <h3>${icon('export', 18)} 导出设置</h3>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">输出目录</div>
+          <div class="sr-desc">${u.destDir ? `导出到：<span class="ul-dir" title="${esc(u.destDir)}">${esc(u.destDir)}</span>` : '默认导出到每个源文件所在的文件夹；同名文件不会覆盖，会自动追加序号。'}</div>
+        </div>
+        <div class="sr-side" style="flex-wrap:wrap;justify-content:flex-end">
+          <button class="btn soft sm" data-action="unlock-pick-dest"${busy ? ' disabled' : ''}>${icon('folder', 15)} 选择目录…</button>
+          ${u.destDir ? `<button class="btn ghost sm" data-action="unlock-reveal-dest">${icon('folder', 15)} 打开</button><button class="btn ghost sm" data-action="unlock-clear-dest"${busy ? ' disabled' : ''}>恢复默认</button>` : ''}
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">输出格式</div>
+          <div class="sr-desc">原样保留：输出解码后的明文，保留原始格式（FLAC / MP3 / OGG 等）。转为 MP3：用内置 ffmpeg 输出 320 kbps MP3（本身已是 MP3 的直接复制）。</div>
+        </div>
+        <div class="sr-side">
+          <div class="ul-seg" role="group" aria-label="输出格式">
+            <button class="ul-seg-btn${u.format === 'original' ? ' active' : ''}" data-action="unlock-format" data-format="original"${busy ? ' disabled' : ''}>原样保留</button>
+            <button class="ul-seg-btn${u.format === 'mp3' ? ' active' : ''}" data-action="unlock-format" data-format="mp3"${busy ? ' disabled' : ''}>转为 MP3</button>
+          </div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">手动 eKey（可选）</div>
+          <div class="sr-desc">仅新版 QQ 音乐 musicex / STag 容器需要。留空时自动从本机 QQ 音乐客户端获取；自动获取失败（例如客户端未运行）时可把通过其他方式取得的 eKey 填在这里，只在本机使用，不会写入曲库。</div>
+        </div>
+        <div class="sr-side"><input id="unlockEkeyInput" class="input ul-ekey" type="text" placeholder="留空自动获取" value="${esc(u.ekey)}" autocomplete="off" spellcheck="false"${busy ? ' disabled' : ''} /></div>
+      </div>
+      <div class="note" style="margin-top:4px">${icon('info', 17)}<div>解锁不会改动或删除源文件；输出文件与源文件同名（扩展名换成真实明文格式），重名时自动追加 “ (1)”。清空解码缓存不会影响已经导出的文件。</div></div>
+    </div>
+
+    ${unlockResultsHTML()}
+  </div>`;
+}
+
 function viewPro() {
   const p = S.player;
   const t = p.current;
@@ -1101,6 +1333,57 @@ function viewPro() {
   </div>`;
 }
 
+// 本机 QQ 音乐客户端状态（musicex / STag 自动获取 eKey 的前提），供设置页与解锁页共用。
+function qqMusicStatusInfo() {
+  const qq = S.unlockStatus?.qqmusic;
+  if (!qq) {
+    return {
+      num: '—',
+      cls: '',
+      hint: '正在读取 QQ 音乐客户端状态…',
+      short: '读取中',
+    };
+  }
+  if (!qq.supported) {
+    return {
+      num: '手动',
+      cls: '',
+      hint: '自动读取本机 QQ 音乐登录态目前仅支持 Windows；可在下方手动填写 eKey。',
+      short: '自动读取仅支持 Windows，可手动填写 eKey',
+    };
+  }
+  if (qq.processRunning && qq.accountFound) {
+    return {
+      num: '可用',
+      cls: 'good',
+      hint: qq.cookieToken ? '检测到 QQ 音乐已登录，解锁 musicex 时会自动获取 eKey。' : '检测到已登录的 QQ 音乐客户端；解锁 musicex 时会从客户端自动获取 eKey。',
+      short: 'QQ 音乐已运行并登录，musicex 可自动获取 eKey',
+    };
+  }
+  if (qq.processRunning) {
+    return {
+      num: '未登录',
+      cls: 'warn',
+      hint: 'QQ 音乐正在运行但尚未登录；登录后即可自动获取 musicex 的 eKey。',
+      short: 'QQ 音乐已运行但未登录，请先登录',
+    };
+  }
+  if (qq.accountFound) {
+    return {
+      num: '未运行',
+      cls: 'warn',
+      hint: '已找到 QQ 音乐账号配置，但客户端未运行。请启动并登录 QQ 音乐桌面版（保持运行）后再解锁 musicex。',
+      short: 'QQ 音乐未运行，请启动并保持登录后重试',
+    };
+  }
+  return {
+    num: '未就绪',
+    cls: 'warn',
+    hint: '未检测到 QQ 音乐客户端。请安装、启动并登录 QQ 音乐桌面版；也可在下方手动填写 eKey。',
+    short: '未检测到 QQ 音乐客户端，可手动填写 eKey',
+  };
+}
+
 function viewSettings() {
   const s = S.stats || {};
   const online = S.settings.online_lyrics_enabled === '1';
@@ -1109,6 +1392,7 @@ function viewSettings() {
   const out = S.player.output;
   const assoc = S.assoc;
   const unlockCache = S.unlockCache;
+  const unlockQqHint = `本机 QQ 音乐状态：${qqMusicStatusInfo().short}。`;
   const assocSupported = !!(assoc && assoc.supported);
   const assocRegistered = assocSupported && assoc.registered;
   const assocState = !assoc
@@ -1146,7 +1430,7 @@ function viewSettings() {
 
     <div class="card">
       <h3>${icon('lock', 18)} 加密音频解码</h3>
-      <p class="card-desc">直接播放本地下载的加密音频：网易云 NCM，酷狗 KGM / KGMA / VPR / KGG，酷我 KWM，QQ 音乐 QMC（qmc* / qflac / mflac / mgg 等）。解密只在本机进行，<b>源文件只读、不会被修改或上传</b>；解码出的明文暂存在应用数据目录，供播放、读取标签、歌词与导出使用。</p>
+      <p class="card-desc">直接播放本地下载的加密音频：网易云 NCM，酷狗 KGM / KGMA / VPR / KGG，酷我 KWM，QQ 音乐 QMC（qmc* / qflac / mflac / mgg 等）。加入音乐文件夹扫描时会自动识别并解出明文副本缓存，无需手动操作。解密只在本机进行，<b>源文件只读、不会被修改或上传</b>；解码出的明文暂存在应用数据目录，供播放、读取标签、歌词与导出使用。</p>
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">解码缓存</div>
@@ -1160,8 +1444,15 @@ function viewSettings() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">支持说明</div>
-          <div class="sr-desc">KGG 需要本机酷狗客户端的数据库（${unlockCache?.kugouDb ? '已检测到' : '未检测到'}）。新版 QQ 音乐 musicex / STag 容器不含密钥，无法解码，扫描或打开时会跳过并提示。导出音频时，原样导出会输出解码后的明文（MP3 / FLAC 等），转码导出同样基于解码结果。</div>
+          <div class="sr-desc">KGG 需要本机酷狗客户端的数据库（${unlockCache?.kugouDb ? '已检测到' : '未检测到'}）。新版 QQ 音乐 musicex / STag 容器不含密钥：琥珀会在本机自动读取已登录的 QQ 音乐客户端登录态，向 QQ 音乐换取该文件的 eKey 后解码（需 QQ 音乐桌面版保持运行并已登录；也可在解锁页手动填写 eKey）。${unlockQqHint}</div>
         </div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title">加密音乐解锁 / 导出页</div>
+          <div class="sr-desc">需要把加密音频另存为可播放的明文文件、转成 MP3 或批量导入曲库时，可以到独立的解锁页操作：添加文件或文件夹，选择原样保留或转为 MP3，导出到指定目录（不会覆盖已有文件）。</div>
+        </div>
+        <div class="sr-side"><button class="btn soft sm" data-action="nav" data-nav="unlock">${icon('lock', 15)} 打开解锁页</button></div>
       </div>
     </div>
 
@@ -1419,6 +1710,9 @@ async function render() {
         break;
       case 'doctor':
         html = await viewDoctor();
+        break;
+      case 'unlock':
+        html = await viewUnlock();
         break;
       case 'pro':
         html = viewPro();
@@ -3825,6 +4119,205 @@ async function pasteLyricsFlow() {
 
 // ---------------------------------------------------------------------------- settings / folders / scanning
 
+// ---------------------------------------------------------------------------- unlock flows
+
+async function addUnlockPaths(paths) {
+  if (!paths || !paths.length) return;
+  if (S.unlock.busy) return;
+  let added;
+  try {
+    added = await api.unlockCollect(paths);
+  } catch (e) {
+    toast(`添加失败：${e.message}`, 'err');
+    return;
+  }
+  if (!added || !added.length) {
+    toast('没有找到支持的音频文件（支持常见音频与 NCM / KGM / KGMA / VPR / KGG / KWM / QMC / mflac 等加密格式）', 'warn', 5200);
+    return;
+  }
+  const u = S.unlock;
+  const map = new Map(u.files.map((f) => [f.path.toLowerCase(), f]));
+  let newCount = 0;
+  let newEnc = 0;
+  for (const c of added) {
+    const key = c.path.toLowerCase();
+    if (!map.has(key)) {
+      newCount++;
+      if (c.isEncrypted) newEnc++;
+    }
+    map.set(key, c);
+    if (c.isEncrypted) u.selected.add(c.path);
+  }
+  u.files = [...map.values()];
+  if (!u.files.some((f) => f.isEncrypted)) u.filter = 'all';
+  await renderKeepScroll();
+  if (newCount) toast(`已添加 ${newCount} 个文件${newEnc ? `，其中 ${newEnc} 个加密音乐已勾选` : '（均为普通音频）'}`, 'ok', 3200);
+  else toast('这些文件已经在列表里了', 'info', 2200);
+}
+
+async function renderKeepScroll() {
+  const host = $('view');
+  const top = host ? host.scrollTop : 0;
+  await render();
+  if (host && S.route.view === 'unlock') host.scrollTop = top;
+}
+
+async function refreshUnlockAfterOp() {
+  const u = S.unlock;
+  try {
+    if (u.files.length) {
+      const fresh = await api.unlockCollect(u.files.map((f) => f.path));
+      const byPath = new Map(fresh.map((c) => [c.path.toLowerCase(), c]));
+      u.files = u.files.map((f) => byPath.get(f.path.toLowerCase()) || f);
+    }
+  } catch (e) {
+    console.warn('refresh unlock list', e);
+  }
+  S.unlockStatus = await api.unlockStatus().catch(() => S.unlockStatus);
+  if (S.unlockStatus?.cache) S.unlockCache = S.unlockStatus.cache;
+  await renderKeepScroll();
+  renderSidebar();
+}
+
+function updateUnlockProgressDom() {
+  const el = $('unlockProgress');
+  if (!el) return;
+  const b = S.unlock.busy;
+  if (!b) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const pct = b.total ? Math.round((b.done / b.total) * 100) : 0;
+  const name = b.current ? String(b.current).split(/[\\/]/).pop() : '';
+  const title = el.querySelector('.ulp-title');
+  const count = el.querySelector('.ulp-count');
+  const fill = el.querySelector('.ulp-fill');
+  if (title) title.textContent = b.kind === 'export' ? `正在解锁并导出：${name}` : `正在导入曲库：${name}`;
+  if (count) count.textContent = `${b.done} / ${b.total} · ${pct}%`;
+  if (fill) fill.style.width = `${pct}%`;
+}
+
+async function runUnlockExport(paths) {
+  const u = S.unlock;
+  if (!paths || !paths.length || u.busy) return;
+  const ekey = (u.ekey || '').trim();
+  const format = u.format === 'mp3' ? 'mp3' : 'original';
+  const destDir = (u.destDir || '').trim();
+  u.results = {};
+  u.busy = { kind: 'export', done: 0, total: paths.length, current: paths[0] };
+  await renderKeepScroll();
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i];
+    u.busy.current = p;
+    updateUnlockProgressDom();
+    let r;
+    try {
+      r = await api.unlockExport({ path: p, destDir, format, ekey: ekey || null });
+    } catch (err) {
+      r = { path: p, ok: false, error: err?.message || String(err) };
+    }
+    u.results[p] = r;
+    u.busy.done = i + 1;
+    updateUnlockProgressDom();
+  }
+  const results = Object.values(u.results);
+  const okN = results.filter((r) => r.ok).length;
+  const failN = results.length - okN;
+  u.busy = null;
+  await refreshUnlockAfterOp();
+  if (failN) toast(`导出完成：成功 ${okN} 个，失败 ${failN} 个`, okN ? 'warn' : 'err', 6000);
+  else toast(`已导出 ${okN} 个文件${destDir ? `到 ${destDir}` : '到源文件所在文件夹'}`, 'ok', 4200);
+}
+
+async function runUnlockImport(paths) {
+  const u = S.unlock;
+  if (!paths || !paths.length || u.busy) return;
+  const ekey = (u.ekey || '').trim();
+  u.imports = {};
+  u.importedIds = [];
+  u.busy = { kind: 'import', done: 0, total: paths.length, current: paths[0] };
+  await renderKeepScroll();
+  for (let i = 0; i < paths.length; i++) {
+    const p = paths[i];
+    u.busy.current = p;
+    updateUnlockProgressDom();
+    try {
+      const items = await api.unlockImport([p], ekey || null);
+      const it = items && items[0];
+      if (it) {
+        u.imports[p] = it;
+        if (it.ok && it.trackId != null) u.importedIds.push(it.trackId);
+      } else {
+        u.imports[p] = { path: p, ok: false, error: '后端没有返回结果' };
+      }
+    } catch (err) {
+      u.imports[p] = { path: p, ok: false, error: err?.message || String(err) };
+    }
+    u.busy.done = i + 1;
+    updateUnlockProgressDom();
+  }
+  const items = Object.values(u.imports);
+  const okN = items.filter((x) => x.ok).length;
+  const failN = items.length - okN;
+  u.busy = null;
+  await refreshLibraryData().catch(() => {});
+  await refreshUnlockAfterOp();
+  if (failN) toast(`导入完成：成功 ${okN} 首，失败 ${failN} 个`, okN ? 'warn' : 'err', 6000);
+  else toast(`已导入 ${okN} 首到曲库`, 'ok', 4200);
+}
+
+function onUnlockCheckChange(input) {
+  const u = S.unlock;
+  if (u.busy) return;
+  if (input.dataset.unlockCheck === 'all') {
+    for (const f of unlockVisibleFiles()) {
+      if (input.checked) u.selected.add(f.path);
+      else u.selected.delete(f.path);
+    }
+  } else {
+    const p = input.dataset.path;
+    if (!p) return;
+    if (input.checked) u.selected.add(p);
+    else u.selected.delete(p);
+  }
+  syncUnlockSelectionDom();
+}
+
+function syncUnlockSelectionDom() {
+  const u = S.unlock;
+  const visible = unlockVisibleFiles();
+  document.querySelectorAll('#view .ul-row[data-unlock-row]').forEach((row) => {
+    const on = u.selected.has(row.dataset.unlockRow);
+    row.classList.toggle('selected', on);
+    const cb = row.querySelector('input[data-unlock-check="one"]');
+    if (cb) cb.checked = on;
+  });
+  const all = document.querySelector('#view input[data-unlock-check="all"]');
+  if (all) {
+    const visSel = visible.filter((f) => u.selected.has(f.path)).length;
+    all.checked = visible.length > 0 && visSel === visible.length;
+    all.indeterminate = visSel > 0 && visSel < visible.length;
+  }
+  const selFiles = unlockSelectedFiles();
+  const selPlain = selFiles.filter((f) => !f.isEncrypted).length;
+  const info = document.querySelector('#view .ul-selinfo');
+  if (info) info.innerHTML = `已选 <b>${selFiles.length}</b> 个文件${selPlain ? `（其中 ${selPlain} 个普通音频）` : ''}`;
+  const busy = !!u.busy;
+  const expBtn = document.querySelector('#view [data-action="unlock-export-selected"]');
+  if (expBtn) {
+    expBtn.disabled = busy || !selFiles.length;
+    const lab = expBtn.querySelector('.ul-btn-label');
+    if (lab) lab.textContent = `解锁并导出所选${selFiles.length ? `（${selFiles.length}）` : ''}`;
+  }
+  const impBtn = document.querySelector('#view [data-action="unlock-import-selected"]');
+  if (impBtn) {
+    impBtn.disabled = busy || !selFiles.length;
+    const lab = impBtn.querySelector('.ul-btn-label');
+    if (lab) lab.textContent = `导入所选到曲库${selFiles.length ? `（${selFiles.length}）` : ''}`;
+  }
+}
+
 async function addFolderFlow() {
   const folder = await api.pickFolder();
   if (!folder) return;
@@ -4091,24 +4584,27 @@ async function registerBackendEvents() {
         await refreshLibraryData();
         renderSidebar();
         const v = S.route.view;
-        if (['albums', 'artists', 'songs', 'genres', 'playlists', 'doctor', 'settings', 'liked', 'recent', 'top', 'album', 'artist', 'playlist', 'pro'].includes(v)) {
+        if (['albums', 'artists', 'songs', 'genres', 'playlists', 'doctor', 'unlock', 'settings', 'liked', 'recent', 'top', 'album', 'artist', 'playlist', 'pro'].includes(v)) {
           await render();
         }
       } catch (err) {
         console.warn('library:changed', err);
       }
     });
-    // Drag playlist list files (M3U8 / M3U / JSON / CSV) into the window to import.
+    // Drag files / folders into the window: unlock page accepts music, other pages accept playlist files.
     const toggleDropOverlay = (on) => {
       let el = document.getElementById('dropOverlay');
       if (on) {
+        const unlockMode = S.route.view === 'unlock';
+        const title = unlockMode ? '松开以添加要解锁的音乐' : '松开以导入歌单';
+        const sub = unlockMode ? '支持音频文件与文件夹（NCM / KGM·KGMA / VPR / KGG / KWM / QMC·mflac 等）' : '支持 M3U8 / M3U / JSON / CSV（TXT 仅供阅读，不能导入）';
         if (!el) {
           el = document.createElement('div');
           el.id = 'dropOverlay';
           el.className = 'drop-overlay';
-          el.innerHTML = `<div class="drop-card">${icon('import', 36)}<div class="drop-title">松开以导入歌单</div><div class="drop-sub">支持 M3U8 / M3U / JSON / CSV（TXT 仅供阅读，不能导入）</div></div>`;
           document.body.appendChild(el);
         }
+        el.innerHTML = `<div class="drop-card">${icon('import', 36)}<div class="drop-title">${title}</div><div class="drop-sub">${sub}</div></div>`;
       } else if (el) {
         el.remove();
       }
@@ -4120,9 +4616,13 @@ async function registerBackendEvents() {
       toggleDropOverlay(false);
       const paths = e?.payload?.paths || [];
       if (!paths.length) return;
+      if (S.route.view === 'unlock') {
+        await addUnlockPaths(paths);
+        return;
+      }
       const files = paths.filter((p) => /\.(m3u8?|json|csv|txt)$/i.test(p));
       if (!files.length) {
-        toast('只支持拖入 M3U8 / M3U / JSON / CSV 歌单文件', 'info');
+        toast('只支持拖入 M3U8 / M3U / JSON / CSV 歌单文件；想解锁音频请先打开「加密音乐解锁」页', 'info', 4200);
         return;
       }
       await openImportFlow(files);
@@ -4211,6 +4711,10 @@ function bindGlobalEvents() {
       S.songs.sort = e.target.value;
       S.songs.limit = 300;
       render();
+      return;
+    }
+    if (e.target.matches('[data-unlock-check]')) {
+      onUnlockCheckChange(e.target);
     }
   });
 
@@ -4220,6 +4724,10 @@ function bindGlobalEvents() {
       e.target.style.setProperty('--vol', `${v * 100}%`);
       if (v > 0) S.lastVolume = v;
       api.setVolume(v).catch(() => {});
+      return;
+    }
+    if (e.target.id === 'unlockEkeyInput') {
+      S.unlock.ekey = e.target.value;
       return;
     }
     if (e.target.id === 'songsFilterInput') {
@@ -4529,16 +5037,103 @@ async function handleAction(action, el, e) {
         break;
       }
       case 'clear-unlock-cache': {
-        const ok = await confirmDialog({ title: '清空解码缓存？', desc: '会删除应用数据目录里已解码的明文音频副本，不会删除任何源文件、歌单或曲库记录。下次播放或扫描加密音频时会自动重新解码。', okText: '清空缓存' });
+        const ok = await confirmDialog({ title: '清空解码缓存？', desc: '会删除应用数据目录里已解码的明文音频副本，不会删除任何源文件、歌单或曲库记录，也不会删除已经导出的文件。下次播放或扫描加密音频时会自动重新解码。', okText: '清空缓存' });
         if (!ok) break;
         try {
           const info = await api.clearUnlockCache();
           S.unlockCache = info;
+          S.unlockStatus = await api.unlockStatus().catch(() => S.unlockStatus);
+          if (S.unlockStatus?.cache) S.unlockCache = S.unlockStatus.cache;
           toast('已清空解码缓存，加密音频播放时会自动重新解码', 'ok');
-          if (S.route.view === 'settings') render();
+          if (S.route.view === 'unlock') {
+            await refreshUnlockAfterOp();
+          } else {
+            S.unlock.files = S.unlock.files.map((f) => (f.isEncrypted ? { ...f, cached: false, cachedExt: null } : f));
+            if (S.route.view === 'settings') await render();
+          }
         } catch (err) {
           toast(err?.message || String(err), 'err');
         }
+        break;
+      }
+      case 'unlock-pick-files': {
+        const files = await api.pickAudioFiles();
+        if (files.length) await addUnlockPaths(files);
+        break;
+      }
+      case 'unlock-pick-folder': {
+        const folder = await api.pickFolder('选择要解锁的音乐文件夹');
+        if (folder) await addUnlockPaths([folder]);
+        break;
+      }
+      case 'unlock-clear-list': {
+        if (S.unlock.busy) break;
+        S.unlock.files = [];
+        S.unlock.selected = new Set();
+        S.unlock.results = {};
+        S.unlock.imports = {};
+        S.unlock.importedIds = [];
+        S.unlock.filter = 'encrypted';
+        await renderKeepScroll();
+        break;
+      }
+      case 'unlock-filter': {
+        S.unlock.filter = d.filter === 'all' ? 'all' : 'encrypted';
+        await renderKeepScroll();
+        break;
+      }
+      case 'unlock-pick-dest': {
+        const folder = await api.pickFolder('选择导出目录');
+        if (folder) {
+          S.unlock.destDir = folder;
+          await renderKeepScroll();
+        }
+        break;
+      }
+      case 'unlock-clear-dest': {
+        S.unlock.destDir = '';
+        await renderKeepScroll();
+        break;
+      }
+      case 'unlock-reveal-dest': {
+        if (S.unlock.destDir) await api.revealPath(S.unlock.destDir);
+        break;
+      }
+      case 'unlock-format': {
+        S.unlock.format = d.format === 'mp3' ? 'mp3' : 'original';
+        await renderKeepScroll();
+        break;
+      }
+      case 'unlock-export-selected': {
+        const files = unlockSelectedFiles();
+        if (!files.length) break;
+        await runUnlockExport(files.map((f) => f.path));
+        break;
+      }
+      case 'unlock-export-one': {
+        if (d.path) await runUnlockExport([d.path]);
+        break;
+      }
+      case 'unlock-import-selected': {
+        const files = unlockSelectedFiles();
+        if (!files.length) break;
+        await runUnlockImport(files.map((f) => f.path));
+        break;
+      }
+      case 'unlock-import-one': {
+        if (d.path) await runUnlockImport([d.path]);
+        break;
+      }
+      case 'unlock-reveal-output': {
+        if (d.path) await api.revealPath(d.path);
+        break;
+      }
+      case 'unlock-play-imported': {
+        const ids = S.unlock.importedIds || [];
+        if (!ids.length) break;
+        await api.playTracks(ids, 0);
+        await refreshPlayer();
+        nav('listen');
         break;
       }
       case 'register-assoc': {

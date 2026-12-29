@@ -130,6 +130,7 @@ fn read_track(
     path: &Path,
     covers_dir: &Path,
     data_dir: &Path,
+    unlock_opts: &UnlockOptions,
     sidecar_cache: &mut HashMap<PathBuf, Option<PathBuf>>,
 ) -> Result<NewTrack, String> {
     let path_str = path.to_string_lossy().to_string();
@@ -160,7 +161,7 @@ fn read_track(
     let mut src_kind = String::new();
     let mut container = unlock::UnlockedMeta::default();
     if unlock::is_encrypted_path(path) {
-        let unlocked = unlock::ensure_cached(data_dir, path, &UnlockOptions::default())?;
+        let unlocked = unlock::ensure_cached(data_dir, path, unlock_opts)?;
         src_kind = unlocked.kind.code().to_string();
         format = unlocked.ext.clone();
         play_path = unlocked.path.to_string_lossy().to_string();
@@ -465,8 +466,9 @@ pub fn scan_library(
                             let data_dir = &data_dir;
                             scope.spawn(move || {
                                 let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+                                let opts = UnlockOptions::default();
                                 part.into_iter()
-                                    .map(|(i, p)| (i, read_track(&p, covers_dir, data_dir, &mut cache)))
+                                    .map(|(i, p)| (i, read_track(&p, covers_dir, data_dir, &opts, &mut cache)))
                                     .collect::<Vec<_>>()
                             })
                         })
@@ -575,7 +577,10 @@ pub fn scan_library(
 /// are playable immediately without waiting for a full library scan. Returns the track ids in
 /// the order given; missing or unsupported files are skipped.
 pub fn import_files(db: &Db, files: &[PathBuf]) -> Result<Vec<i64>> {
-    Ok(import_files_report(db, files)?.ids)
+    Ok(import_files_detailed(db, files, &UnlockOptions::default())?
+        .into_iter()
+        .filter_map(|it| it.track_id)
+        .collect())
 }
 
 #[derive(Debug, Default)]
@@ -585,41 +590,63 @@ pub struct ImportReport {
     pub errors: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ImportItem {
+    pub path: String,
+    pub track_id: Option<i64>,
+    pub error: Option<String>,
+}
+
 /// Same as `import_files`, but also returns the reasons files were skipped so the UI can show
-/// them (for example a new QQ Music `musicex` container that carries no key).
+/// them (for example an undecodable QQ Music `musicex` container or a missing QQ Music login).
 pub fn import_files_report(db: &Db, files: &[PathBuf]) -> Result<ImportReport> {
+    let items = import_files_detailed(db, files, &UnlockOptions::default())?;
+    let mut report = ImportReport { ids: Vec::new(), errors: Vec::new() };
+    for it in items {
+        match (it.track_id, it.error) {
+            (Some(id), _) => report.ids.push(id),
+            (None, Some(e)) => report.errors.push(e),
+            (None, None) => {}
+        }
+    }
+    Ok(report)
+}
+
+/// Imports specific files and returns one result per input path (success → track id, failure →
+/// readable reason). `unlock_opts` lets the unlock page supply a manual QQ Music eKey.
+pub fn import_files_detailed(db: &Db, files: &[PathBuf], unlock_opts: &UnlockOptions) -> Result<Vec<ImportItem>> {
     let scan_ts = crate::db::now_ms();
-    let mut report = ImportReport { ids: Vec::with_capacity(files.len()), errors: Vec::new() };
+    let mut items = Vec::with_capacity(files.len());
     let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
     for file in files {
         let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let path_str = file.to_string_lossy().to_string();
         if !file.is_file() {
-            report.errors.push(format!("{name}：文件不存在"));
+            items.push(ImportItem { path: path_str, track_id: None, error: Some(format!("{name}：文件不存在")) });
             continue;
         }
         if !(is_playable_format(file) || unlock::is_encrypted_path(file)) {
-            report.errors.push(format!("{name}：不支持的音频格式"));
+            items.push(ImportItem { path: path_str, track_id: None, error: Some(format!("{name}：不支持的音频格式")) });
             continue;
         }
-        let path_str = file.to_string_lossy().to_string();
         // Keep an existing index row when only the letter case differs (Windows paths).
         if let Some(id) = db.track_id_by_path(&path_str)? {
             db.touch_track(&path_str, scan_ts)?;
-            report.ids.push(id);
+            items.push(ImportItem { path: path_str, track_id: Some(id), error: None });
             continue;
         }
-        let nt = match read_track(file, &db.covers_dir, &db.data_dir, &mut cache) {
+        let nt = match read_track(file, &db.covers_dir, &db.data_dir, unlock_opts, &mut cache) {
             Ok(nt) => nt,
             Err(e) => {
                 eprintln!("[amber] 跳过无法解码的加密文件 {}：{}", file.display(), e);
-                report.errors.push(format!("{name}：{e}"));
+                items.push(ImportItem { path: path_str, track_id: None, error: Some(format!("{name}：{e}")) });
                 continue;
             }
         };
         let id = db.upsert_track(&nt, scan_ts)?;
-        report.ids.push(id);
+        items.push(ImportItem { path: path_str, track_id: Some(id), error: None });
     }
-    Ok(report)
+    Ok(items)
 }
 
 #[cfg(test)]
@@ -659,9 +686,32 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
+        // Key sources that live on this machine decide whether KGG / musicex can be decoded.
         let kgg_ok = crate::unlock::kugou_db::default_db_path().is_some();
-        assert_eq!(res.unlock_failed, if kgg_ok { 1 } else { 2 }, "message={:?}", res.message);
-        assert!(res.message.as_deref().unwrap_or("").contains("musicex"), "message={:?}", res.message);
+        let qq = crate::unlock::qqmusic::status();
+        let qq_ok = qq.process_running && qq.account_found;
+        let musicex_like = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                // musicex 容器尾部以 "musicex\0" 结尾，必须依赖 QQ 音乐 eKey 才能解码。
+                use std::io::{Read, Seek, SeekFrom};
+                let p = e.path();
+                let Ok(mut f) = std::fs::File::open(&p) else { return false };
+                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                if len < 16 || f.seek(SeekFrom::End(-8)).is_err() {
+                    return false;
+                }
+                let mut tail = [0u8; 8];
+                f.read_exact(&mut tail).is_ok() && &tail == b"musicex\0"
+            })
+            .count();
+        let expected_failed = usize::from(!kgg_ok) + if qq_ok { 0 } else { musicex_like };
+        assert_eq!(res.unlock_failed, expected_failed, "message={:?}", res.message);
+        if expected_failed > 0 {
+            let msg = res.message.clone().unwrap_or_default();
+            assert!(msg.contains("无法解码"), "message={msg}");
+        }
 
         let tracks = db.list_tracks(&TrackQuery::default()).unwrap();
         let ncm = tracks
@@ -689,6 +739,26 @@ mod tests {
             .expect("kwm track indexed");
         assert_eq!(kwm.src_kind, "kwm");
         assert_eq!(kwm.format, "flac");
+
+        // musicex (.mflac / .mgg): auto eKey from a running QQ Music client, or a clear error.
+        if qq_ok {
+            let qmc2: Vec<_> = tracks.iter().filter(|t| t.src_kind == "qmc2").collect();
+            assert!(!qmc2.is_empty(), "musicex tracks indexed");
+            for m in qmc2 {
+                assert!(m.format == "flac" || m.format == "ogg", "format={} path={}", m.format, m.path);
+                assert!(m.duration_ms > 30_000, "duration={} path={}", m.duration_ms, m.path);
+                assert!(m.play_path.ends_with(&format!(".{}", m.format)), "play_path={}", m.play_path);
+                assert!(Path::new(&m.play_path).is_file());
+            }
+        }
+        if kgg_ok {
+            let kgg = tracks
+                .iter()
+                .find(|t| t.path.to_ascii_lowercase().ends_with(".kgg"))
+                .expect("kgg track indexed");
+            assert_eq!(kgg.src_kind, "kgg");
+            assert_eq!(kgg.format, "flac");
+        }
 
         // Playing resolves to the decoded cache; clearing the cache rebuilds it lazily.
         let p = db.playables_for_ids(&[ncm.id]).unwrap();
