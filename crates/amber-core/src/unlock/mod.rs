@@ -11,6 +11,7 @@
 //!   `musicex` / `STag` containers, missing Kugou database entries) return a readable reason
 //!   instead of producing a broken audio file.
 
+pub mod artwork;
 pub mod crypto;
 pub mod kgm;
 pub mod kugou_db;
@@ -18,6 +19,7 @@ pub mod kwm;
 pub mod ncm;
 pub mod qmc;
 pub mod qqmusic;
+pub mod tags;
 pub mod tool;
 
 use std::fs::{self, File};
@@ -215,7 +217,7 @@ pub fn cache_key(src: &Path, kind: Kind) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let seed = format!("{}|{}|{}|{}|v3", src.to_string_lossy().to_lowercase(), size, mtime, kind.code());
+    let seed = format!("{}|{}|{}|{}|v4", src.to_string_lossy().to_lowercase(), size, mtime, kind.code());
     format!("{:016x}", fnv1a64(seed.as_bytes()))
 }
 
@@ -274,7 +276,12 @@ fn decrypt_stream(
     Ok(ext.unwrap())
 }
 
-fn decrypt_new(src: &Path, tmp: &Path, opts: &UnlockOptions, data_dir: &Path) -> Result<(String, Kind, UnlockedMeta), String> {
+fn decrypt_new(
+    src: &Path,
+    tmp: &Path,
+    opts: &UnlockOptions,
+    data_dir: &Path,
+) -> Result<(String, Kind, UnlockedMeta, artwork::EnrichHints), String> {
     let hint = detect_kind(src).ok_or_else(|| "不是受支持的加密音频格式".to_string())?;
     let ext = ext_of(src);
     match hint {
@@ -282,24 +289,45 @@ fn decrypt_new(src: &Path, tmp: &Path, opts: &UnlockOptions, data_dir: &Path) ->
             let header = ncm::parse_header(src)?;
             let mut cipher = ncm::NcmCipher::new(&header.key_data)?;
             let format = decrypt_stream(src, header.audio_offset, None, &mut cipher, tmp, "NCM")?;
-            Ok((format, Kind::Ncm, header.meta))
+            let hints = artwork::EnrichHints {
+                title: header.meta.title.clone(),
+                artist: header.meta.artist.clone(),
+                album: header.meta.album.clone(),
+                cover: header.meta.cover.clone(),
+                ..Default::default()
+            };
+            Ok((format, Kind::Ncm, header.meta, hints))
         }
         Kind::Kgm | Kind::Vpr | Kind::Kgg => {
             let plan = kgm::open(src, opts)?;
             let mut cipher = plan.cipher;
             let format = decrypt_stream(src, plan.audio_offset, None, cipher.as_mut(), tmp, plan.kind.label())?;
-            Ok((format, plan.kind, UnlockedMeta::default()))
+            let hints = match plan.tags {
+                Some(tags) => artwork::EnrichHints {
+                    title: tags.title.clone(),
+                    artist: tags.artist.clone(),
+                    album: tags.album.clone(),
+                    kugou: Some(tags),
+                    ..Default::default()
+                },
+                None => artwork::EnrichHints::default(),
+            };
+            Ok((format, plan.kind, UnlockedMeta::default(), hints))
         }
         Kind::Kwm => {
             let mut cipher = kwm::open(src)?;
             let format = decrypt_stream(src, kwm::AUDIO_OFFSET, None, &mut cipher, tmp, "KWM")?;
-            Ok((format, Kind::Kwm, UnlockedMeta::default()))
+            Ok((format, Kind::Kwm, UnlockedMeta::default(), artwork::EnrichHints::default()))
         }
         Kind::Qmc1 | Kind::Qmc2 => {
             let plan = qmc::plan(src, &ext, opts.ekey.as_deref(), Some(data_dir))?;
             let mut cipher = plan.cipher;
             let format = decrypt_stream(src, plan.audio_offset, Some(plan.audio_len), &mut cipher, tmp, "QMC")?;
-            Ok((format, plan.kind, UnlockedMeta::default()))
+            let hints = artwork::EnrichHints {
+                qq_mid: plan.musicex.as_ref().map(|m| m.media_mid.clone()).filter(|m| !m.is_empty()),
+                ..Default::default()
+            };
+            Ok((format, plan.kind, UnlockedMeta::default(), hints))
         }
     }
 }
@@ -339,16 +367,28 @@ pub fn ensure_cached(data_dir: &Path, src: &Path, opts: &UnlockOptions) -> Resul
         return Ok(UnlockedAudio { path, ext, kind: effective_kind(src, hint), meta });
     }
 
-    let tmp = decoded_dir.join(format!(".{key}.{}.{}.part", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = decoded_dir.join(format!(".{key}.{}.{}.part", std::process::id(), seq));
     match decrypt_new(src, &tmp, opts, data_dir) {
-        Ok((ext, kind, meta)) => {
+        Ok((ext, kind, meta, hints)) => {
+            // Tag writers (lofty) detect the format from the file extension, so give the
+            // temporary file its real extension before enriching it.
+            let staged = decoded_dir.join(format!(".{key}.{}.{}.{ext}", std::process::id(), seq));
+            if let Err(e) = fs::rename(&tmp, &staged) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("保存解码缓存失败：{e}"));
+            }
+            // Best-effort: add cover art / extra tags to the plaintext before caching it.
+            if let Err(e) = artwork::enrich(&staged, &ext, kind, &hints) {
+                let _ = e;
+            }
             let dst = decoded_dir.join(format!("{key}.{ext}"));
-            if let Err(e) = fs::rename(&tmp, &dst) {
+            if let Err(e) = fs::rename(&staged, &dst) {
                 // Another worker may have finished the same file first; reuse its result.
                 if dst.is_file() {
-                    let _ = fs::remove_file(&tmp);
+                    let _ = fs::remove_file(&staged);
                 } else {
-                    let _ = fs::remove_file(&tmp);
+                    let _ = fs::remove_file(&staged);
                     return Err(format!("保存解码缓存失败：{e}"));
                 }
             }

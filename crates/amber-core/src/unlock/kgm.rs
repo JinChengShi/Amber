@@ -25,6 +25,8 @@ pub struct KgmPlan {
     pub cipher: Box<dyn StreamCipher>,
     pub audio_offset: u64,
     pub kind: Kind,
+    /// Library metadata for KGG files, used to restore KuGou's extra FLAC tags after decoding.
+    pub tags: Option<kugou_db::KugouTrackMeta>,
 }
 
 pub fn has_magic(path: &Path) -> bool {
@@ -90,7 +92,7 @@ pub fn open(path: &Path, opts: &UnlockOptions) -> Result<KgmPlan, String> {
             let mut key = [0u8; 16];
             key.copy_from_slice(&head[0x2c..0x3c]);
             let kind = if is_vpr { Kind::Vpr } else { Kind::Kgm };
-            Ok(KgmPlan { cipher: Box::new(KgmV3Cipher::new(&key)), audio_offset, kind })
+            Ok(KgmPlan { cipher: Box::new(KgmV3Cipher::new(&key)), audio_offset, kind, tags: None })
         }
         5 => {
             // v5 (KGG): 8 reserved bytes after the crypto key, then u32 hash length + ASCII hash.
@@ -115,14 +117,14 @@ pub fn open(path: &Path, opts: &UnlockOptions) -> Result<KgmPlan, String> {
                 .ok_or_else(|| {
                     "未找到酷狗密钥数据库（%APPDATA%\\KuGou8\\KGMusicV3.db），无法解码 KGG；请确认本机酷狗已下载或缓存过该歌曲".to_string()
                 })?;
-            let ekey = kugou_db::lookup_ekey(&db_path, &hash)?.ok_or_else(|| {
+            let entry = kugou_db::lookup_kgg(&db_path, &hash)?.ok_or_else(|| {
                 format!("酷狗密钥数据库中找不到该歌曲的密钥（audio_hash={hash}）；请用本机酷狗下载或播放一次后再试")
             })?;
-            let cipher = qmc::cipher_from_ekey(&ekey)?;
+            let cipher = qmc::cipher_from_ekey(&entry.ekey)?;
             if audio_offset < 0x40 || audio_offset >= file_len {
                 return Err("KGG 音频偏移无效".into());
             }
-            Ok(KgmPlan { cipher: Box::new(cipher), audio_offset, kind: Kind::Kgg })
+            Ok(KgmPlan { cipher: Box::new(cipher), audio_offset, kind: Kind::Kgg, tags: Some(entry.meta) })
         }
         other => Err(format!("不支持的酷狗加密版本 v{other}（当前支持 v3 与 KGG v5）")),
     }

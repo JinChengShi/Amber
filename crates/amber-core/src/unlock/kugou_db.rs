@@ -133,24 +133,215 @@ pub fn decrypt_database(buf: &mut [u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_key_mapping(buf: &[u8]) -> Result<HashMap<String, String>, String> {
+/// Library metadata for a KGG track, collected from the local Kugou database.
+///
+/// KGG audio decrypts to a FLAC stream that only carries TITLE / ALBUM / ARTIST; the extra
+/// KuGou tags (`EXTEND`, `KGHASH`, `TRACK`, `QUALITY`) are only present in the client's own
+/// database, so we read them here to write the same tags into the decoded file.
+#[derive(Debug, Clone, Default)]
+pub struct KugouTrackMeta {
+    pub mix_song_id: Option<i64>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_id: Option<i64>,
+    pub artist_id: Option<i64>,
+    pub track: Option<i64>,
+    pub file_hash: Option<String>,
+    pub quality: Option<String>,
+    /// Hash/id of the encrypted resource (KGG `EncryptionKeyId`); used for `EXTEND.ehash`.
+    pub encrypted_hash: Option<String>,
+    /// Album cover URL template (`http://imge.kugou.com/stdmusic/{size}/...jpg`).
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KugouKggEntry {
+    pub ekey: String,
+    pub meta: KugouTrackMeta,
+}
+
+fn clean_opt(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim_matches(char::from(0)).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn merge_meta(dst: &mut KugouTrackMeta, src: &KugouTrackMeta, prefer_hash: bool) {
+    if dst.title.is_none() {
+        dst.title = src.title.clone();
+    }
+    if dst.artist.is_none() {
+        dst.artist = src.artist.clone();
+    }
+    if dst.album.is_none() {
+        dst.album = src.album.clone();
+    }
+    if dst.album_id.is_none() {
+        dst.album_id = src.album_id;
+    }
+    if dst.artist_id.is_none() {
+        dst.artist_id = src.artist_id;
+    }
+    if dst.track.filter(|n| *n > 0).is_none() {
+        dst.track = src.track.filter(|n| *n > 0);
+    }
+    if prefer_hash && src.file_hash.is_some() {
+        dst.file_hash = src.file_hash.clone();
+    } else if dst.file_hash.is_none() {
+        dst.file_hash = src.file_hash.clone();
+    }
+    if dst.quality.is_none() {
+        dst.quality = src.quality.clone();
+    }
+    if dst.cover_url.is_none() {
+        dst.cover_url = src.cover_url.clone();
+    }
+}
+
+fn read_local_library(conn: &Connection, table: &str) -> HashMap<i64, KugouTrackMeta> {
+    let mut out: HashMap<i64, KugouTrackMeta> = HashMap::new();
+    let sql = format!(
+        "SELECT MixSongID, SongName, Singer, SingerID, AlbumID, TrackOrder, MusicFileAlbum, \
+                MusicFileHash, OriginHash, QualityName FROM \"{table}\" WHERE MixSongID IS NOT NULL"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else { return out };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<i64>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+            r.get::<_, Option<i64>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+            r.get::<_, Option<String>>(9)?,
+        ))
+    }) else {
+        return out;
+    };
+    for (id, title, artist, artist_id, album_id, track, album, file_hash, origin_hash, quality) in rows.flatten() {
+        let Some(id) = id else { continue };
+        out.insert(
+            id,
+            KugouTrackMeta {
+                mix_song_id: Some(id),
+                title: clean_opt(title),
+                artist: clean_opt(artist),
+                album: clean_opt(album),
+                album_id,
+                artist_id,
+                track: track.filter(|n| *n > 0),
+                file_hash: clean_opt(file_hash).or_else(|| clean_opt(origin_hash)),
+                quality: clean_opt(quality),
+                encrypted_hash: None,
+                cover_url: None,
+            },
+        );
+    }
+    out
+}
+
+fn extract_kgg_entries(buf: &[u8]) -> Result<HashMap<String, KugouKggEntry>, String> {
     let mut conn = Connection::open_in_memory().map_err(|e| format!("无法创建内存数据库：{e}"))?;
     conn.deserialize_read_exact("main", &mut &buf[..], buf.len(), true)
         .map_err(|e| format!("无法加载酷狗数据库：{e}"))?;
-    let mut stmt = conn
-        .prepare("SELECT EncryptionKeyId, EncryptionKey FROM ShareFileItems WHERE EncryptionKey IS NOT NULL AND EncryptionKey != ''")
-        .map_err(|e| format!("无法查询酷狗密钥表：{e}"))?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| format!("无法读取酷狗密钥表：{e}"))?;
-    let mut map = HashMap::new();
-    for row in rows.flatten() {
-        map.insert(row.0, row.1);
+
+    // 1) Encrypted entries in ShareFileItems: EncryptionKeyId (= KGG audio_hash) -> eKey + row data.
+    let mut entries: HashMap<String, KugouKggEntry> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT EncryptionKeyId, EncryptionKey, MixSongId, Quality, OriginalHash \
+                 FROM ShareFileItems WHERE EncryptionKey IS NOT NULL AND EncryptionKey != ''",
+            )
+            .map_err(|e| format!("无法查询酷狗密钥表：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(|e| format!("无法读取酷狗密钥表：{e}"))?;
+        for (key_id, ekey, mix_id, quality, original_hash) in rows.flatten() {
+            let (Some(key_id), Some(ekey)) = (clean_opt(key_id), clean_opt(ekey)) else { continue };
+            let key = key_id.to_ascii_lowercase();
+            let meta = KugouTrackMeta {
+                mix_song_id: mix_id,
+                file_hash: clean_opt(original_hash),
+                quality: clean_opt(quality),
+                encrypted_hash: Some(key.clone()),
+                cover_url: None,
+                ..Default::default()
+            };
+            entries.insert(key, KugouKggEntry { ekey, meta });
+        }
     }
-    Ok(map)
+
+    // 2) Local music library rows (full metadata incl. TrackOrder, AlbumID, SingerID, file hash).
+    let mut local = read_local_library(&conn, "LocalFile");
+    // Play queue rows can carry TrackOrder for songs that are no longer in LocalFile.
+    for (id, meta) in read_local_library(&conn, "PlayQueueAssistItem_0") {
+        let entry = local.entry(id).or_default();
+        merge_meta(entry, &meta, false);
+    }
+
+    // 3) Online metadata cache as a fallback for songs that are not in the local library.
+    let mut online: HashMap<i64, KugouTrackMeta> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT MixSongID, SongName, AuthorName, AlbumName, AlbumID, Hash, AlbumCover \
+         FROM CompletionSongInfos WHERE MixSongID IS NOT NULL",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, Option<i64>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        }) {
+            for (id, title, artist, album, album_id, hash, cover) in rows.flatten() {
+                let Some(id) = id else { continue };
+                online.insert(
+                    id,
+                    KugouTrackMeta {
+                        mix_song_id: Some(id),
+                        title: clean_opt(title),
+                        artist: clean_opt(artist),
+                        album: clean_opt(album),
+                        album_id,
+                        artist_id: None,
+                        track: None,
+                        file_hash: clean_opt(hash),
+                        quality: None,
+                        encrypted_hash: None,
+                        cover_url: clean_opt(cover),
+                    },
+                );
+            }
+        }
+    }
+
+    for entry in entries.values_mut() {
+        let Some(id) = entry.meta.mix_song_id else { continue };
+        if let Some(l) = local.get(&id) {
+            merge_meta(&mut entry.meta, l, true);
+        }
+        if let Some(o) = online.get(&id) {
+            merge_meta(&mut entry.meta, o, false);
+        }
+    }
+    Ok(entries)
 }
 
-type CacheMap = HashMap<PathBuf, (u64, HashMap<String, String>)>;
+type CacheMap = HashMap<PathBuf, (u64, HashMap<String, KugouKggEntry>)>;
 
 static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
 
@@ -163,7 +354,7 @@ fn mtime_ms(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn load_mapping(path: &Path) -> Result<HashMap<String, String>, String> {
+fn load_entries(path: &Path) -> Result<HashMap<String, KugouKggEntry>, String> {
     let mtime = mtime_ms(path);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock().map_err(|_| "酷狗密钥缓存锁异常".to_string())?;
@@ -174,18 +365,23 @@ fn load_mapping(path: &Path) -> Result<HashMap<String, String>, String> {
     }
     let mut buf = std::fs::read(path).map_err(|e| format!("无法读取酷狗数据库 {}：{e}", path.display()))?;
     decrypt_database(&mut buf)?;
-    let map = extract_key_mapping(&buf)?;
+    let map = extract_kgg_entries(&buf)?;
     guard.insert(path.to_path_buf(), (mtime, map.clone()));
     Ok(map)
 }
 
-/// Looks up the eKey for a KGG `audio_hash` in the given Kugou database.
-pub fn lookup_ekey(db_path: &Path, audio_hash: &str) -> Result<Option<String>, String> {
+/// Looks up a KGG entry (eKey + library metadata) by its `audio_hash`.
+pub fn lookup_kgg(db_path: &Path, audio_hash: &str) -> Result<Option<KugouKggEntry>, String> {
     if !db_path.is_file() {
         return Err(format!("未找到酷狗密钥数据库：{}", db_path.display()));
     }
-    let map = load_mapping(db_path)?;
-    Ok(map.get(audio_hash).cloned().filter(|s| !s.is_empty()))
+    let map = load_entries(db_path)?;
+    Ok(map.get(&audio_hash.to_ascii_lowercase()).cloned())
+}
+
+/// Looks up the eKey for a KGG `audio_hash` in the given Kugou database.
+pub fn lookup_ekey(db_path: &Path, audio_hash: &str) -> Result<Option<String>, String> {
+    Ok(lookup_kgg(db_path, audio_hash)?.map(|e| e.ekey).filter(|s| !s.is_empty()))
 }
 
 #[cfg(test)]

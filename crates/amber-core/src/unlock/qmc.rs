@@ -384,6 +384,8 @@ pub struct QmcPlan {
     pub audio_offset: u64,
     pub audio_len: u64,
     pub kind: Kind,
+    /// Footer metadata when the container is a QQ Music `musicex` file (used for cover lookup).
+    pub musicex: Option<MusicExMeta>,
 }
 
 fn read_tail(path: &Path, size: u64, n: u64) -> Result<Vec<u8>, String> {
@@ -502,6 +504,7 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Optio
                                 audio_offset: 0x18 + key_len,
                                 audio_len: size - 0x18 - key_len,
                                 kind: Kind::Qmc2,
+                                musicex: None,
                             });
                         }
                     }
@@ -517,7 +520,13 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Optio
     if let Some(ek) = ekey_override.map(str::trim).filter(|s| !s.is_empty()) {
         let mut cipher = cipher_from_ekey(ek).map_err(|e| format!("提供的手动 eKey 无法解析：{e}"))?;
         if validates(path, &mut cipher).is_some() {
-            return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: musicex_audio_len, kind: Kind::Qmc2 });
+            return Ok(QmcPlan {
+                cipher,
+                audio_offset: 0,
+                audio_len: musicex_audio_len,
+                kind: Kind::Qmc2,
+                musicex: musicex.clone(),
+            });
         }
         return Err("提供的手动 eKey 无法解密此文件（密钥不匹配）".into());
     }
@@ -536,7 +545,13 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Optio
         let ekey = split_ekey(&meta).ok_or_else(|| "QTag 尾包中没有 eKey".to_string())?;
         let mut cipher = cipher_from_ekey(&ekey).map_err(|e| format!("QTag eKey 解析失败：{e}"))?;
         validate_audio_or_err(path, &mut cipher, "QTag")?;
-        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size - 8 - meta_len, kind: Kind::Qmc2 });
+        return Ok(QmcPlan {
+            cipher,
+            audio_offset: 0,
+            audio_len: size - 8 - meta_len,
+            kind: Kind::Qmc2,
+            musicex: None,
+        });
     }
 
     if &tail4 == b"STag" {
@@ -559,7 +574,13 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Optio
         if validates(path, &mut cipher).is_none() {
             return Err("自动获取的 QQ 音乐 eKey 无法解密此文件（密钥不匹配，或文件内容已变化）".into());
         }
-        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: musicex_audio_len, kind: Kind::Qmc2 });
+        return Ok(QmcPlan {
+            cipher,
+            audio_offset: 0,
+            audio_len: musicex_audio_len,
+            kind: Kind::Qmc2,
+            musicex: Some(meta),
+        });
     }
 
     // V1 / legacy raw-key footer: u32le keyLen followed by key bytes at EOF.
@@ -571,7 +592,13 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Optio
         if let Ok(text) = std::str::from_utf8(key_trimmed) {
             if let Ok(mut cipher) = cipher_from_ekey(text.trim()) {
                 if validates(path, &mut cipher).is_some() {
-                    return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size - 4 - raw_key_len, kind: Kind::Qmc2 });
+                    return Ok(QmcPlan {
+                        cipher,
+                        audio_offset: 0,
+                        audio_len: size - 4 - raw_key_len,
+                        kind: Kind::Qmc2,
+                        musicex: None,
+                    });
                 }
             }
         }
@@ -584,7 +611,7 @@ pub fn plan(path: &Path, ext: &str, ekey_override: Option<&str>, data_dir: Optio
     // QMC v1 static keystream.
     let mut cipher = QmcCipher::Static;
     if validates(path, &mut cipher).is_some() {
-        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size, kind: Kind::Qmc1 });
+        return Ok(QmcPlan { cipher, audio_offset: 0, audio_len: size, kind: Kind::Qmc1, musicex: None });
     }
     Err("QMC 解密失败：无法识别加密版本或密钥不匹配".into())
 }

@@ -1111,7 +1111,7 @@ function unlockRowHTML(f) {
     <div class="ul-size">${fmtBytes(f.size)}</div>
     <div class="ul-state">${chips.join('')}</div>
     <div class="ul-act">
-      <button class="btn soft sm" data-action="unlock-export-one" data-path="${esc(f.path)}"${busy ? ' disabled' : ''} title="${f.isEncrypted ? '解锁并导出这个文件' : '导出这个普通音频的副本或转成 MP3'}">${icon('export', 14)} 导出</button>
+      <button class="btn soft sm" data-action="unlock-export-one" data-path="${esc(f.path)}"${busy ? ' disabled' : ''} title="${f.isEncrypted ? '解锁并导出这个文件' : '导出这个普通音频的副本或转成 MP3 / FLAC / WAV'}">${icon('export', 14)} 导出</button>
       <button class="btn ghost sm" data-action="unlock-import-one" data-path="${esc(f.path)}"${busy ? ' disabled' : ''} title="解码并加入曲库">${icon('import', 14)} 导入</button>
     </div>
   </div>`;
@@ -1199,7 +1199,7 @@ async function viewUnlock() {
   return `<div class="cards">
     <div class="card">
       <h3>${icon('lock', 18)} 加密音乐解锁与导出</h3>
-      <p class="card-desc">把本地下载的加密音频在本机解锁成可播放的明文文件，或转成 MP3。支持网易云 NCM，酷狗 KGM / KGMA / VPR / KGG，酷我 KWM，QQ 音乐 QMC（qmc* / qflac / mflac / mgg 等）。<b>解密只在本机进行，源文件只读、不会被修改或上传</b>；明文缓存在应用数据目录里，可随时清空。</p>
+      <p class="card-desc">把本地下载的加密音频在本机解锁成可播放的明文文件，或转成 MP3 / FLAC / WAV。支持网易云 NCM，酷狗 KGM / KGMA / VPR / KGG，酷我 KWM，QQ 音乐 QMC（qmc* / qflac / mflac / mgg 等）。<b>解密只在本机进行，源文件只读、不会被修改或上传</b>；明文缓存在应用数据目录里，可随时清空。</p>
       <div class="stat-grid">
         <div class="stat-card">
           <div class="num">${cache.files || 0}</div>
@@ -1253,12 +1253,14 @@ async function viewUnlock() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">输出格式</div>
-          <div class="sr-desc">原样保留：输出解码后的明文，保留原始格式（FLAC / MP3 / OGG 等）。转为 MP3：用内置 ffmpeg 输出 320 kbps MP3（本身已是 MP3 的直接复制）。</div>
+          <div class="sr-desc">原样保留：输出解码后的明文，保留原始格式（FLAC / MP3 / OGG 等）。转为 MP3：用内置 ffmpeg 输出 320 kbps MP3。转为 FLAC：无损转码为 FLAC（带封面与标签）。转为 WAV：无损输出未压缩 PCM（16/24 bit，不含封面）。本身已是目标格式时直接复制。</div>
         </div>
         <div class="sr-side">
           <div class="ul-seg" role="group" aria-label="输出格式">
             <button class="ul-seg-btn${u.format === 'original' ? ' active' : ''}" data-action="unlock-format" data-format="original"${busy ? ' disabled' : ''}>原样保留</button>
             <button class="ul-seg-btn${u.format === 'mp3' ? ' active' : ''}" data-action="unlock-format" data-format="mp3"${busy ? ' disabled' : ''}>转为 MP3</button>
+            <button class="ul-seg-btn${u.format === 'flac' ? ' active' : ''}" data-action="unlock-format" data-format="flac"${busy ? ' disabled' : ''}>转为 FLAC</button>
+            <button class="ul-seg-btn${u.format === 'wav' ? ' active' : ''}" data-action="unlock-format" data-format="wav"${busy ? ' disabled' : ''}>转为 WAV</button>
           </div>
         </div>
       </div>
@@ -1450,7 +1452,7 @@ function viewSettings() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">加密音乐解锁 / 导出页</div>
-          <div class="sr-desc">需要把加密音频另存为可播放的明文文件、转成 MP3 或批量导入曲库时，可以到独立的解锁页操作：添加文件或文件夹，选择原样保留或转为 MP3，导出到指定目录（不会覆盖已有文件）。</div>
+          <div class="sr-desc">需要把加密音频另存为可播放的明文文件、转成 MP3 / FLAC / WAV 或批量导入曲库时，可以到独立的解锁页操作：添加文件或文件夹，选择原样保留或转为 MP3 / FLAC / WAV，导出到指定目录（不会覆盖已有文件）。</div>
         </div>
         <div class="sr-side"><button class="btn soft sm" data-action="nav" data-nav="unlock">${icon('lock', 15)} 打开解锁页</button></div>
       </div>
@@ -4202,7 +4204,7 @@ async function runUnlockExport(paths) {
   const u = S.unlock;
   if (!paths || !paths.length || u.busy) return;
   const ekey = (u.ekey || '').trim();
-  const format = u.format === 'mp3' ? 'mp3' : 'original';
+  const format = ['mp3', 'flac', 'wav'].includes(u.format) ? u.format : 'original';
   const destDir = (u.destDir || '').trim();
   u.results = {};
   u.busy = { kind: 'export', done: 0, total: paths.length, current: paths[0] };
@@ -5100,7 +5102,7 @@ async function handleAction(action, el, e) {
         break;
       }
       case 'unlock-format': {
-        S.unlock.format = d.format === 'mp3' ? 'mp3' : 'original';
+        S.unlock.format = ['mp3', 'flac', 'wav'].includes(d.format) ? d.format : 'original';
         await renderKeepScroll();
         break;
       }

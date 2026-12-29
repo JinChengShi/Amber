@@ -160,7 +160,7 @@ pub fn inspect_files(paths: &[String], data_dir: &Path) -> Vec<UnlockCandidate> 
 pub struct UnlockExportRequest {
     pub path: String,
     pub dest_dir: String,
-    /// "original" (plaintext in its real container) or "mp3".
+    /// "original" (plaintext in its real container), "mp3", "flac" or "wav".
     pub format: String,
     /// Optional manual QQ Music eKey for `musicex` / `STag` containers.
     pub ekey: Option<String>,
@@ -227,7 +227,20 @@ fn copy_atomic(src: &Path, dest: &Path) -> Result<u64, String> {
     Ok(len)
 }
 
-fn run_ffmpeg(ffmpeg: &str, src: &Path, tmp: &Path, with_cover: bool) -> Result<(), String> {
+fn wav_codec(src: &Path) -> &'static str {
+    use lofty::prelude::*;
+    let depth = lofty::read_from_path(src)
+        .ok()
+        .and_then(|t| t.properties().bit_depth())
+        .unwrap_or(16);
+    if depth > 16 {
+        "pcm_s24le"
+    } else {
+        "pcm_s16le"
+    }
+}
+
+fn run_ffmpeg(ffmpeg: &str, src: &Path, tmp: &Path, target: &str, with_cover: bool) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i"])
         .arg(src)
@@ -236,8 +249,22 @@ fn run_ffmpeg(ffmpeg: &str, src: &Path, tmp: &Path, with_cover: bool) -> Result<
     if with_cover {
         cmd.args(["-map", "0:v?", "-c:v", "copy"]);
     }
-    cmd.args(["-map_metadata", "0", "-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3", "-f", "mp3"])
-        .arg(tmp)
+    // Copy container-level metadata and merge stream-level tags (e.g. Ogg Vorbis comments)
+    // into the output's global tags so titles survive OGG -> FLAC / MP3 conversions.
+    cmd.args(["-map_metadata", "0", "-map_metadata", "0:s:0"]);
+    match target {
+        "mp3" => {
+            cmd.args(["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3", "-f", "mp3"]);
+        }
+        "flac" => {
+            cmd.args(["-c:a", "flac", "-compression_level", "8", "-f", "flac"]);
+        }
+        "wav" => {
+            cmd.args(["-c:a", wav_codec(src), "-f", "wav"]);
+        }
+        other => return Err(format!("不支持的输出格式：{other}")),
+    }
+    cmd.arg(tmp)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -255,7 +282,7 @@ fn run_ffmpeg(ffmpeg: &str, src: &Path, tmp: &Path, with_cover: bool) -> Result<
     Err(line)
 }
 
-fn transcode_mp3(src: &Path, dest: &Path) -> Result<u64, String> {
+fn transcode(src: &Path, dest: &Path, target: &str) -> Result<u64, String> {
     let info = crate::audio_export::ffmpeg_probe(None);
     let ffmpeg = info.path.filter(|_| info.found).ok_or_else(|| "未找到可用的 ffmpeg 转码引擎".to_string())?;
     let parent = dest.parent().ok_or_else(|| "输出路径无效".to_string())?;
@@ -265,15 +292,25 @@ fn transcode_mp3(src: &Path, dest: &Path) -> Result<u64, String> {
         std::process::id()
     ));
     let _ = fs::remove_file(&tmp);
-    let mut res = run_ffmpeg(&ffmpeg, src, &tmp, true);
-    if res.is_err() {
-        // Some containers carry cover art formats mp3 cannot hold; retry audio-only.
+    let mut res = if target == "wav" {
+        // The WAV muxer cannot carry a video/cover stream.
+        run_ffmpeg(&ffmpeg, src, &tmp, target, false)
+    } else {
+        let first = run_ffmpeg(&ffmpeg, src, &tmp, target, true);
+        if first.is_err() {
+            // Some containers carry cover art formats the target cannot hold; retry audio-only.
+            let _ = fs::remove_file(&tmp);
+            run_ffmpeg(&ffmpeg, src, &tmp, target, false)
+        } else {
+            first
+        }
+    };
+    if let Err(e) = &res {
         let _ = fs::remove_file(&tmp);
-        res = run_ffmpeg(&ffmpeg, src, &tmp, false);
+        res = Err(format!("转码为 {} 失败：{e}", target.to_ascii_uppercase()));
     }
     if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("转码为 MP3 失败：{e}"));
+        return Err(e);
     }
     let len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
     if len < 512 {
@@ -321,12 +358,18 @@ pub fn export_one(data_dir: &Path, req: &UnlockExportRequest) -> UnlockExportRes
     };
 
     let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
-    let want_mp3 = req.format.eq_ignore_ascii_case("mp3");
-    let out_ext = if want_mp3 { "mp3".to_string() } else { plain_ext.clone() };
+    let fmt = req.format.trim().to_ascii_lowercase();
+    let target = match fmt.as_str() {
+        "mp3" => "mp3",
+        "flac" => "flac",
+        "wav" => "wav",
+        _ => "original",
+    };
+    let out_ext = if target == "original" { plain_ext.clone() } else { target.to_string() };
     let dest = unique_dest(&dest_dir, stem, &out_ext);
 
-    let res = if want_mp3 && plain_ext != "mp3" {
-        transcode_mp3(&plain_path, &dest)
+    let res = if target != "original" && plain_ext != target {
+        transcode(&plain_path, &dest, target)
     } else {
         copy_atomic(&plain_path, &dest)
     };

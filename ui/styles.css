@@ -4472,6 +4472,7 @@ body.reduce-motion .eq i {
 }
 .ul-seg {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: 2px;
   border-radius: 9px;
   background: rgba(16, 12, 10, 0.5);
