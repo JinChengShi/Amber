@@ -100,12 +100,83 @@ pub fn handle_second_instance(app: &tauri::AppHandle, argv: &[String]) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                force_foreground(hwnd.0);
+            }
+        }
         let _ = win.set_focus();
     }
     let files = audio_files_from_args(argv.iter().cloned());
     if !files.is_empty() {
         let paths: Vec<String> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
         let _ = app.emit("app:open-files", paths);
+    }
+}
+
+/// Brings an existing window to the front. Explorer launched the second instance with foreground
+/// rights, but by the time the first instance receives the hand-off Windows has usually locked
+/// foreground changes, so `SetForegroundWindow` alone silently fails and the user sees the new
+/// process exit with no window appearing. Temporarily joining the foreground thread's input queue
+/// and toggling topmost works around that lock.
+#[cfg(target_os = "windows")]
+unsafe fn force_foreground(hwnd: *mut std::ffi::c_void) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+        fn GetCurrentThreadId() -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
+        fn BringWindowToTop(hwnd: *mut std::ffi::c_void) -> i32;
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+        fn SetWindowPos(
+            hwnd: *mut std::ffi::c_void,
+            after: *mut std::ffi::c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn SwitchToThisWindow(hwnd: *mut std::ffi::c_void, alt_tab: i32);
+    }
+
+    const SW_RESTORE: i32 = 9;
+    const SW_SHOW: i32 = 5;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    let topmost = -1isize as *mut std::ffi::c_void; // HWND_TOPMOST
+    let not_topmost = -2isize as *mut std::ffi::c_void; // HWND_NOTOPMOST
+
+    if IsIconic(hwnd) != 0 {
+        ShowWindow(hwnd, SW_RESTORE);
+    } else {
+        ShowWindow(hwnd, SW_SHOW);
+    }
+
+    let fg = GetForegroundWindow();
+    let fg_thread = if fg.is_null() {
+        0
+    } else {
+        GetWindowThreadProcessId(fg, std::ptr::null_mut())
+    };
+    let cur_thread = GetCurrentThreadId();
+    let attached = fg_thread != 0
+        && fg_thread != cur_thread
+        && AttachThreadInput(cur_thread, fg_thread, 1) != 0;
+
+    SetWindowPos(hwnd, topmost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd, not_topmost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    SwitchToThisWindow(hwnd, 1);
+
+    if attached {
+        AttachThreadInput(cur_thread, fg_thread, 0);
     }
 }
 

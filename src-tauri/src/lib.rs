@@ -1121,15 +1121,52 @@ async fn app_info() -> HashMap<String, String> {
     m
 }
 
+/// Appends a line to `%APPDATA%\app.amber.player\startup.log`. The debug build owns a console
+/// that vanishes when Explorer starts it, so without this trace a "flashes and exits" launch
+/// leaves no evidence of how far startup got.
+pub fn startup_log(msg: &str) {
+    use std::io::Write;
+
+    let Some(dir) = std::env::var_os("APPDATA").map(|v| PathBuf::from(v).join("app.amber.player")) else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("startup.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(file, "[{ts}] pid={} {msg}", std::process::id());
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    startup_log("run() begin");
+    let builder = tauri::Builder::default();
+    startup_log("builder created");
+    let builder = builder
         // Must be the first plugin: a second launch (e.g. opening another audio file while Amber
         // is running) hands its command line to the running window instead of starting a copy.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            startup_log(&format!("second-instance callback argv={argv:?}"));
             shell_integration::handle_second_instance(app, &argv);
-        }))
+        }));
+    startup_log("single-instance plugin added");
+    let result = builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            startup_log("setup begin");
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -1146,6 +1183,7 @@ pub fn run() {
                     eprintln!("[amber] {e}");
                 }
             }
+            startup_log("setup: opening core");
             let launch_files: Vec<String> = shell_integration::audio_files_from_args(std::env::args().skip(1))
                 .into_iter()
                 .map(|p| p.to_string_lossy().to_string())
@@ -1163,7 +1201,11 @@ pub fn run() {
                     let _ = handle.emit("player:state", ());
                 }
             });
-            let amber = Amber::open(&data_dir, events)?;
+            let amber = Amber::open(&data_dir, events).map_err(|e| {
+                startup_log(&format!("setup: Amber::open failed: {e}"));
+                e
+            })?;
+            startup_log("setup: core opened");
             app.manage(AppState {
                 amber: Arc::new(amber),
                 scanning: Arc::new(AtomicBool::new(false)),
@@ -1176,6 +1218,7 @@ pub fn run() {
                     eprintln!("[amber] taskbar icon: {e}");
                 }
             }
+            startup_log("setup ok");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1264,6 +1307,10 @@ pub fn run() {
             doctor_summary,
             app_info
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Amber");
+        .run(tauri::generate_context!());
+    match &result {
+        Ok(()) => startup_log("event loop exited normally"),
+        Err(e) => startup_log(&format!("tauri run error: {e}")),
+    }
+    result.expect("error while running Amber");
 }
