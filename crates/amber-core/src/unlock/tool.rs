@@ -312,6 +312,11 @@ fn transcode(src: &Path, dest: &Path, target: &str) -> Result<u64, String> {
     if let Err(e) = res {
         return Err(e);
     }
+    if target == "flac" {
+        // ffmpeg copies attached covers as picture type 0 (Other); normalize to Front Cover
+        // and mirror legacy TRACK/DISC comments to TRACKNUMBER/DISCNUMBER.
+        let _ = crate::unlock::tags::normalize(&tmp, "flac");
+    }
     let len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
     if len < 512 {
         let _ = fs::remove_file(&tmp);

@@ -5102,8 +5102,18 @@ async function handleAction(action, el, e) {
         break;
       }
       case 'unlock-format': {
-        S.unlock.format = ['mp3', 'flac', 'wav'].includes(d.format) ? d.format : 'original';
-        await renderKeepScroll();
+        const fmt = ['mp3', 'flac', 'wav'].includes(d.format) ? d.format : 'original';
+        if (S.unlock.format === fmt) break;
+        S.unlock.format = fmt;
+        const seg = document.querySelector('#view .ul-seg');
+        if (!seg) {
+          await renderKeepScroll();
+          break;
+        }
+        // Toggle the active button in place: a full view re-render makes the whole page flash.
+        for (const b of seg.querySelectorAll('.ul-seg-btn')) {
+          b.classList.toggle('active', b.dataset.format === fmt);
+        }
         break;
       }
       case 'unlock-export-selected': {

@@ -255,6 +255,33 @@ fn parse_vorbis_comments(data: &[u8]) -> Option<VorbisComments> {
     Some(VorbisComments { vendor, comments })
 }
 
+pub fn read_flac_comments(path: &Path) -> Vec<(String, String)> {
+    let Ok(flac) = read_flac(path) else { return Vec::new() };
+    let Some(vc) = flac
+        .blocks
+        .iter()
+        .find(|(ty, _)| *ty == 4)
+        .and_then(|(_, data)| parse_vorbis_comments(data))
+    else {
+        return Vec::new();
+    };
+    vc.comments
+        .iter()
+        .filter_map(|c| c.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .collect()
+}
+
+/// Fixes non-standard metadata in files written by ffmpeg or recover from older versions.
+/// For FLAC this normalizes the first picture to Front Cover and adds `TRACKNUMBER` /
+/// `DISCNUMBER` aliases for legacy `TRACK` / `DISC` comments.
+pub fn normalize(path: &Path, ext: &str) -> Result<bool, String> {
+    if ext.eq_ignore_ascii_case("flac") {
+        embed_flac(path, &TagWrite::default())
+    } else {
+        Ok(false)
+    }
+}
+
 fn serialize_vorbis_comments(vc: &VorbisComments) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&(vc.vendor.len() as u32).to_le_bytes());
@@ -269,6 +296,39 @@ fn serialize_vorbis_comments(vc: &VorbisComments) -> Vec<u8> {
 
 fn comment_key(entry: &str) -> &str {
     entry.split_once('=').map(|(k, _)| k).unwrap_or(entry)
+}
+
+fn comment_value(entry: &str) -> &str {
+    entry.split_once('=').map(|(_, v)| v).unwrap_or("")
+}
+
+/// Adds a standard (`TRACKNUMBER` / `DISCNUMBER`) alias for KuGou's legacy `TRACK` / `DISC`
+/// comment so Windows Explorer and other players show the track number.
+fn mirror_numeric_comment(vc: &mut VorbisComments, legacy: &str, standard: &str) {
+    let standard_ok = vc.comments.iter().any(|c| {
+        normalized_key(comment_key(c)) == standard && !comment_value(c).trim().is_empty()
+    });
+    if standard_ok {
+        return;
+    }
+    let value = vc.comments.iter().find_map(|c| {
+        if normalized_key(comment_key(c)) != legacy {
+            return None;
+        }
+        let raw = comment_value(c).trim();
+        let head = raw.split('/').next()?.trim();
+        let n: u32 = head.parse().ok()?;
+        if n > 0 {
+            Some(n.to_string())
+        } else {
+            None
+        }
+    });
+    if let Some(v) = value {
+        vc.comments
+            .retain(|c| normalized_key(comment_key(c)) != standard || !comment_value(c).trim().is_empty());
+        vc.comments.push(format!("{standard}={v}"));
+    }
 }
 
 fn flac_picture_block(cover: &[u8]) -> Option<Vec<u8>> {
@@ -307,8 +367,9 @@ fn embed_flac(path: &Path, write: &TagWrite) -> Result<bool, String> {
     let mut desired = write.fill.clone();
     desired.extend(write.raw.iter().cloned());
     let has_desired = desired.iter().any(|(_, v)| !v.trim().is_empty());
-    if has_desired {
-        let mut vc = match comment_idx.and_then(|i| parse_vorbis_comments(&flac.blocks[i].1)) {
+    let existing_vc = comment_idx.and_then(|i| parse_vorbis_comments(&flac.blocks[i].1));
+    if has_desired || existing_vc.is_some() {
+        let mut vc = match existing_vc {
             Some(vc) => vc,
             None => VorbisComments { vendor: b"Amber".to_vec(), comments: Vec::new() },
         };
@@ -336,10 +397,17 @@ fn embed_flac(path: &Path, write: &TagWrite) -> Result<bool, String> {
                     vc.comments.push(entry);
                 }
             } else {
+                if let Some(old) = existing.as_deref() {
+                    if comment_value(old).trim() == value.trim() {
+                        continue;
+                    }
+                }
                 vc.comments.retain(|c| normalized_key(comment_key(c)) != key);
                 vc.comments.push(entry);
             }
         }
+        mirror_numeric_comment(&mut vc, "TRACK", "TRACKNUMBER");
+        mirror_numeric_comment(&mut vc, "DISC", "DISCNUMBER");
         if vc.comments != before || comment_idx.is_none() {
             let data = serialize_vorbis_comments(&vc);
             match comment_idx {
@@ -356,6 +424,19 @@ fn embed_flac(path: &Path, write: &TagWrite) -> Result<bool, String> {
         if let Some(cover) = write.cover.as_deref().filter(|c| !c.is_empty()) {
             if let Some(block) = flac_picture_block(cover) {
                 flac.blocks.push((6, block));
+                changed = true;
+            }
+        }
+    }
+
+    // Windows / portable players expect the first picture to be "Front Cover" (type 3);
+    // ffmpeg copies MP3/OGG covers as "Other" (type 0), so normalize it here.
+    let mut first_picture = true;
+    for (ty, data) in flac.blocks.iter_mut() {
+        if *ty == 6 && data.len() >= 4 && first_picture {
+            first_picture = false;
+            if u32::from_be_bytes([data[0], data[1], data[2], data[3]]) != 3 {
+                data[0..4].copy_from_slice(&3u32.to_be_bytes());
                 changed = true;
             }
         }
@@ -453,6 +534,11 @@ mod tests {
         for k in ["TITLE", "EXTEND", "KGHASH", "TRACK", "QUALITY"] {
             assert_eq!(keys.iter().filter(|x| x.as_str() == k).count(), 1, "key {k}: {keys:?}");
         }
+        // KuGou's legacy TRACK comment is mirrored to the standard TRACKNUMBER field.
+        let tracknumber = comments.comments.iter().find(|c| comment_key(c) == "TRACKNUMBER");
+        assert_eq!(tracknumber.map(|c| comment_value(c)), Some("3"));
+        let picture = parsed.blocks.iter().find(|(t, _)| *t == 6).unwrap();
+        assert_eq!(u32::from_be_bytes(picture.1[0..4].try_into().unwrap()), 3);
         assert_eq!(parsed.blocks.iter().filter(|(t, _)| *t == 6).count(), 1);
         // Audio payload is preserved after the metadata blocks.
         let mut f = File::open(&p).unwrap();

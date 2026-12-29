@@ -147,11 +147,14 @@ def ico_bmp_entry(raw, size):
     entries are only reliable at 256x256, which made the taskbar fall back to the default icon.
     """
     header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0)
+    # `render` returns PNG-scanline rows: one filter byte (0) followed by RGBA pixels.
+    stride = size * 4 + 1
     pixels = bytearray()
     for y in range(size - 1, -1, -1):
-        off = y * size * 4
+        row = y * stride + 1
         for x in range(size):
-            r, g, b, a = raw[off + x * 4 : off + x * 4 + 4]
+            i = row + x * 4
+            r, g, b, a = raw[i : i + 4]
             pixels += bytes((b, g, r, a))
     mask_stride = ((size + 31) // 32) * 4
     mask = bytes(mask_stride * size)

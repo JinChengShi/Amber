@@ -39,6 +39,8 @@ struct ExistingTags {
     title: Option<String>,
     artist: Option<String>,
     album: Option<String>,
+    track: Option<String>,
+    disc: Option<String>,
     has_picture: bool,
 }
 
@@ -46,16 +48,83 @@ fn clean_opt(v: Option<&str>) -> Option<String> {
     v.map(|s| s.trim().trim_matches(char::from(0)).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn read_existing(path: &Path) -> ExistingTags {
+/// Parses a positive track/disc number (`3`, `03`, `3/12`) and drops zeros.
+fn parse_positive(v: Option<&str>) -> Option<String> {
+    let raw = v?.trim();
+    let head = raw.split('/').next()?.trim();
+    let n: u32 = head.parse().ok()?;
+    if n > 0 {
+        Some(n.to_string())
+    } else {
+        None
+    }
+}
+
+fn read_existing(path: &Path, ext: &str) -> ExistingTags {
     use lofty::file::TaggedFileExt;
     use lofty::prelude::Accessor;
+    use lofty::tag::ItemKey;
     let mut out = ExistingTags::default();
-    let Ok(tagged) = lofty::read_from_path(path) else { return out };
-    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-        out.title = clean_opt(tag.title().as_deref());
-        out.artist = clean_opt(tag.artist().as_deref());
-        out.album = clean_opt(tag.album().as_deref());
-        out.has_picture = tag.pictures().iter().any(|p| !p.data().is_empty());
+    if let Ok(tagged) = lofty::read_from_path(path) {
+        if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+            out.title = clean_opt(tag.title().as_deref());
+            out.artist = clean_opt(tag.artist().as_deref());
+            out.album = clean_opt(tag.album().as_deref());
+            out.track = parse_positive(tag.get_string(ItemKey::TrackNumber));
+            out.disc = parse_positive(tag.get_string(ItemKey::DiscNumber));
+            out.has_picture = tag.pictures().iter().any(|p| !p.data().is_empty());
+        }
+    }
+    if ext.eq_ignore_ascii_case("flac") {
+        let comments = tags::read_flac_comments(path);
+        let get = |names: &[&str]| -> Option<String> {
+            comments.iter().find_map(|(k, v)| {
+                let ku = k.trim().to_ascii_uppercase();
+                if names.iter().any(|n| *n == ku) && !v.trim().is_empty() {
+                    Some(v.trim().to_string())
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(v) = get(&["TITLE"]) {
+            out.title = Some(v);
+        }
+        if let Some(v) = get(&["ARTIST"]) {
+            out.artist = Some(v);
+        }
+        if let Some(v) = get(&["ALBUM"]) {
+            out.album = Some(v);
+        }
+        let track = get(&["TRACKNUMBER"]).or_else(|| get(&["TRACK"]));
+        out.track = parse_positive(track.as_deref());
+        let disc = get(&["DISCNUMBER"]).or_else(|| get(&["DISC"]));
+        out.disc = parse_positive(disc.as_deref());
+        if !out.has_picture {
+            // Some minimal FLAC readers do not populate pictures from the comment mapping.
+            use std::io::{Read, Seek, SeekFrom};
+            if let Ok(mut f) = std::fs::File::open(path) {
+                let mut magic = [0u8; 4];
+                if f.read_exact(&mut magic).is_ok() && &magic == b"fLaC" {
+                    loop {
+                        let mut hdr = [0u8; 4];
+                        if f.read_exact(&mut hdr).is_err() {
+                            break;
+                        }
+                        let last = hdr[0] & 0x80 != 0;
+                        let ty = hdr[0] & 0x7f;
+                        let len = u32::from_be_bytes([0, hdr[1], hdr[2], hdr[3]]) as u64;
+                        if ty == 6 && len >= 4 {
+                            out.has_picture = true;
+                            break;
+                        }
+                        if last || f.seek(SeekFrom::Current(len as i64)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
     out
 }
@@ -145,7 +214,23 @@ fn qq_cover_from_album(album_mid: &str) -> Option<Vec<u8>> {
     download_image(&url, QQ_REFERER)
 }
 
-fn qq_cover_by_mid(song_mid: &str) -> Option<Vec<u8>> {
+#[derive(Debug, Clone, Default)]
+struct QqMatch {
+    album_mid: String,
+    track: Option<String>,
+    disc: Option<String>,
+}
+
+fn qq_num(v: Option<&Value>) -> Option<String> {
+    let n = v.and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok())))?;
+    if n > 0 {
+        Some(n.to_string())
+    } else {
+        None
+    }
+}
+
+fn qq_meta_by_mid(song_mid: &str) -> Option<QqMatch> {
     let mid = song_mid.trim();
     if mid.is_empty() || !mid.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
@@ -154,18 +239,26 @@ fn qq_cover_by_mid(song_mid: &str) -> Option<Vec<u8>> {
         "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid={mid}&format=json&platform=yqq.json"
     );
     let v = get_json(&url, QQ_REFERER)?;
-    let album_mid = v.get("data")?.as_array()?.first()?.get("album")?.get("mid")?.as_str()?;
-    qq_cover_from_album(album_mid)
+    let s = v.get("data")?.as_array()?.first()?;
+    let album_mid = s.get("album")?.get("mid")?.as_str()?.trim().to_string();
+    if album_mid.is_empty() {
+        return None;
+    }
+    Some(QqMatch {
+        album_mid,
+        track: qq_num(s.get("index_album")),
+        disc: qq_num(s.get("index_cd")),
+    })
 }
 
-fn pick_qq_album_mid(list: &[Value], title: &str, artist: Option<&str>, album: Option<&str>) -> Option<String> {
+fn pick_qq_match(list: &[Value], title: &str, artist: Option<&str>, album: Option<&str>) -> Option<QqMatch> {
     let want_title = norm(title);
     if want_title.is_empty() {
         return None;
     }
     let want_artist = artist.map(norm).filter(|s| !s.is_empty());
     let want_album = album.map(norm).filter(|s| !s.is_empty());
-    let mut best: Option<(i32, String)> = None;
+    let mut best: Option<(i32, QqMatch)> = None;
     for item in list {
         let ititle = norm(item.get("title").and_then(|v| v.as_str()).unwrap_or(""));
         if ititle.is_empty() {
@@ -222,13 +315,20 @@ fn pick_qq_album_mid(list: &[Value], title: &str, artist: Option<&str>, album: O
             .unwrap_or(false);
         let score = title_score * 100 + artist_score * 40 + if album_match { 20 } else { 0 };
         if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-            best = Some((score, album_mid.to_string()));
+            best = Some((
+                score,
+                QqMatch {
+                    album_mid: album_mid.to_string(),
+                    track: qq_num(item.get("index_album")),
+                    disc: qq_num(item.get("index_cd")),
+                },
+            ));
         }
     }
-    best.map(|(_, mid)| mid)
+    best.map(|(_, m)| m)
 }
 
-fn qq_search_cover(title: &str, artist: &str, album: Option<&str>) -> Option<Vec<u8>> {
+fn qq_search_match(title: &str, artist: &str, album: Option<&str>) -> Option<QqMatch> {
     let q = format!("{} {}", title.trim(), artist.trim());
     let url = format!(
         "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w={}&format=json&p=1&n=8&cr=1&new_json=1",
@@ -236,8 +336,7 @@ fn qq_search_cover(title: &str, artist: &str, album: Option<&str>) -> Option<Vec
     );
     let v = get_json(&url, QQ_REFERER)?;
     let list = v.get("data")?.get("song")?.get("list")?.as_array()?;
-    let album_mid = pick_qq_album_mid(list, title, Some(artist), album)?;
-    qq_cover_from_album(&album_mid)
+    pick_qq_match(list, title, Some(artist), album)
 }
 
 // ---------------------------------------------------------------------------- KuGou covers
@@ -361,12 +460,23 @@ pub fn enrich(path: &Path, ext: &str, _kind: Kind, hints: &EnrichHints) -> Resul
     if !matches!(ext_l.as_str(), "flac" | "mp3" | "ogg" | "oga" | "opus" | "m4a" | "m4b") {
         return Ok(false);
     }
-    let existing = read_existing(path);
+    let existing = read_existing(path, &ext_l);
     let title = existing.title.clone().or_else(|| clean_opt(hints.title.as_deref()));
     let artist = existing.artist.clone().or_else(|| clean_opt(hints.artist.as_deref()));
     let album = existing.album.clone().or_else(|| clean_opt(hints.album.as_deref()));
 
+    let mut track = existing.track.clone();
+    let mut disc = existing.disc.clone();
+    if track.is_none() {
+        if let Some(k) = hints.kugou.as_ref() {
+            track = k.track.filter(|n| *n > 0).map(|n| n.to_string());
+        }
+    }
+
     let mut cover: Option<Vec<u8>> = None;
+    let mut qq_match: Option<QqMatch> = None;
+    let mut qq_searched = false;
+
     if !existing.has_picture {
         if let Some(c) = hints.cover.as_deref().filter(|c| c.len() >= 256 && tags::sniff_image(c).is_some()) {
             cover = Some(c.to_vec());
@@ -378,13 +488,41 @@ pub fn enrich(path: &Path, ext: &str, _kind: Kind, hints: &EnrichHints) -> Resul
         }
         if cover.is_none() {
             if let Some(mid) = hints.qq_mid.as_deref() {
-                cover = qq_cover_by_mid(mid);
+                qq_match = qq_meta_by_mid(mid);
+                if let Some(m) = qq_match.as_ref() {
+                    cover = qq_cover_from_album(&m.album_mid);
+                }
             }
         }
-        if cover.is_none() {
+        if cover.is_none() && qq_match.is_none() {
             if let (Some(t), Some(a)) = (title.as_deref(), artist.as_deref()) {
-                cover = qq_search_cover(t, a, album.as_deref());
+                qq_match = qq_search_match(t, a, album.as_deref());
+                qq_searched = true;
+                if let Some(m) = qq_match.as_ref() {
+                    cover = qq_cover_from_album(&m.album_mid);
+                }
             }
+        }
+    }
+
+    // Track / disc numbers: KuGou keeps them in the library database or legacy comments;
+    // QQ Music exposes `index_album` / `index_cd` for songs and search results.
+    if track.is_none() && qq_match.is_none() {
+        if let Some(mid) = hints.qq_mid.as_deref() {
+            qq_match = qq_meta_by_mid(mid);
+        }
+    }
+    if track.is_none() && qq_match.is_none() && !qq_searched {
+        if let (Some(t), Some(a)) = (title.as_deref(), artist.as_deref()) {
+            qq_match = qq_search_match(t, a, album.as_deref());
+        }
+    }
+    if let Some(m) = qq_match.as_ref() {
+        if track.is_none() {
+            track = m.track.clone();
+        }
+        if disc.is_none() {
+            disc = m.disc.clone();
         }
     }
 
@@ -404,6 +542,12 @@ pub fn enrich(path: &Path, ext: &str, _kind: Kind, hints: &EnrichHints) -> Resul
             fill.push(("ALBUM".to_string(), v.to_string()));
         }
     }
+    if let Some(v) = track.as_deref() {
+        fill.push(("TRACKNUMBER".to_string(), v.to_string()));
+    }
+    if let Some(v) = disc.as_deref() {
+        fill.push(("DISCNUMBER".to_string(), v.to_string()));
+    }
 
     let raw = if let Some(meta) = hints.kugou.as_ref() {
         build_kugou_raw(meta)
@@ -411,7 +555,7 @@ pub fn enrich(path: &Path, ext: &str, _kind: Kind, hints: &EnrichHints) -> Resul
         Vec::new()
     };
 
-    if fill.is_empty() && raw.is_empty() && cover.is_none() {
+    if fill.is_empty() && raw.is_empty() && cover.is_none() && ext_l != "flac" {
         return Ok(false);
     }
     tags::embed(path, &ext_l, &TagWrite { fill, raw, cover })
@@ -425,17 +569,21 @@ mod tests {
     fn picks_matching_qq_search_result() {
         let list: Vec<Value> = serde_json::from_str(
             r#"[
-              {"title":"花妖","singer":[{"name":"林·枫"}],"album":{"name":"芳华","mid":"AAA"}},
-              {"title":"花妖","singer":[{"name":"刀郎"}],"album":{"name":"山歌寥哉","mid":"BBB"}},
-              {"title":"花妖（伴奏）","singer":[{"name":"刀郎"}],"album":{"name":"山歌寥哉","mid":"CCC"}}
+              {"title":"花妖","singer":[{"name":"林·枫"}],"album":{"name":"芳华","mid":"AAA"},"index_album":1,"index_cd":0},
+              {"title":"花妖","singer":[{"name":"刀郎"}],"album":{"name":"山歌寥哉","mid":"BBB"},"index_album":3,"index_cd":1},
+              {"title":"花妖（伴奏）","singer":[{"name":"刀郎"}],"album":{"name":"山歌寥哉","mid":"CCC"},"index_album":5,"index_cd":0}
             ]"#,
         )
         .unwrap();
-        assert_eq!(pick_qq_album_mid(&list, "花妖", Some("刀郎"), Some("山歌寥哉")).as_deref(), Some("BBB"));
+        let m = pick_qq_match(&list, "花妖", Some("刀郎"), Some("山歌寥哉")).unwrap();
+        assert_eq!(m.album_mid, "BBB");
+        assert_eq!(m.track.as_deref(), Some("3"));
+        assert_eq!(m.disc.as_deref(), Some("1"));
         // Another artist with the same title must not be picked.
-        assert_eq!(pick_qq_album_mid(&list[..1], "花妖", Some("刀郎"), None), None);
+        assert!(pick_qq_match(&list[..1], "花妖", Some("刀郎"), None).is_none());
         // "Live" suffix still matches by containment.
-        assert_eq!(pick_qq_album_mid(&list, "花妖 (Live)", Some("刀郎"), None).as_deref(), Some("BBB"));
+        let live = pick_qq_match(&list, "花妖 (Live)", Some("刀郎"), None).unwrap();
+        assert_eq!(live.album_mid, "BBB");
     }
 
     #[test]
