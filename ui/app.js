@@ -148,6 +148,11 @@ const $ = (id) => document.getElementById(id);
 async function init() {
   bindGlobalEvents();
   await refreshLibraryData();
+  // Restore the last unlock export choices so a restart keeps the applied output directory/format.
+  S.unlock.destDir = (S.settings.unlock_dest_dir || '').trim();
+  S.unlock.format = ['original', 'mp3', 'flac', 'wav'].includes(S.settings.unlock_format)
+    ? S.settings.unlock_format
+    : 'original';
   await initAssetBase();
   const [info, snap] = await Promise.all([api.info().catch(() => ({})), api.playerState().catch(() => null)]);
   S.info = info || {};
@@ -2717,6 +2722,14 @@ function loadExportCfg() {
   return cfg;
 }
 
+async function saveExportLast(cfg) {
+  const toSave = JSON.parse(JSON.stringify(cfg));
+  delete toSave.allowOverwrite;
+  const raw = JSON.stringify(toSave);
+  await api.setSetting('export_last', raw);
+  S.settings.export_last = raw;
+}
+
 async function openAudioExportWizard(opts = {}) {
   let { playlistId = null, trackIds = null, name = '', tracks: preloaded = null, pendingCount = 0 } = opts;
   let tracks = [];
@@ -3324,7 +3337,12 @@ async function openAudioExportWizard(opts = {}) {
         if (!dir) return;
         $('target').value = dir;
         readForm();
+        saveExportLast(cfg).catch(() => {});
         runPreview();
+      });
+      $('target').addEventListener('change', () => {
+        readForm();
+        saveExportLast(cfg).catch(() => {});
       });
 
       $('preset-save').addEventListener('click', async () => {
@@ -3567,12 +3585,9 @@ async function openAudioExportWizard(opts = {}) {
         }
         const req = buildReq(true);
         // Persist settings for next time (without the overwrite confirmation).
-        const toSave = JSON.parse(JSON.stringify(cfg));
-        delete toSave.allowOverwrite;
         running = true;
         try {
-          await api.setSetting('export_last', JSON.stringify(toSave));
-          S.settings.export_last = JSON.stringify(toSave);
+          await saveExportLast(cfg);
         } catch {}
         showStep(3);
         $('report-view').hidden = true;
@@ -3741,6 +3756,12 @@ async function openExportModal(opts = {}) {
       className: 'modal-lg',
       onMount(modal, close) {
         const baseInput = modal.querySelector('[data-role="base"]');
+        baseInput.value = (S.settings.playlist_base_dir || '').trim();
+        const saveBase = () => {
+          const val = baseInput.value.trim();
+          S.settings.playlist_base_dir = val;
+          api.setSetting('playlist_base_dir', val).catch(() => {});
+        };
         const absWrap = modal.querySelector('[data-role="abs-wrap"]');
         const absCheck = modal.querySelector('[data-role="abs"]');
         const hint = modal.querySelector('[data-role="base-hint"]');
@@ -3763,8 +3784,12 @@ async function openExportModal(opts = {}) {
         modal.querySelectorAll('input[name="expFmt"]').forEach((r) => r.addEventListener('change', syncFormat));
         modal.querySelector('[data-role="pick-base"]').addEventListener('click', async () => {
           const dir = await api.pickFolder('选择音频根目录（相对路径基准）', 'baseDir');
-          if (dir) baseInput.value = dir;
+          if (dir) {
+            baseInput.value = dir;
+            saveBase();
+          }
         });
+        baseInput.addEventListener('change', saveBase);
         const buildReq = (targetPath) => ({
           playlistId,
           trackIds,
@@ -5088,12 +5113,24 @@ async function handleAction(action, el, e) {
         const folder = await api.pickFolder('选择导出目录', 'unlockExportDir');
         if (folder) {
           S.unlock.destDir = folder;
+          try {
+            await api.setSetting('unlock_dest_dir', folder);
+            S.settings.unlock_dest_dir = folder;
+          } catch (e) {
+            toast(e.message, 'err');
+          }
           await renderKeepScroll();
         }
         break;
       }
       case 'unlock-clear-dest': {
         S.unlock.destDir = '';
+        try {
+          await api.setSetting('unlock_dest_dir', '');
+          S.settings.unlock_dest_dir = '';
+        } catch (e) {
+          toast(e.message, 'err');
+        }
         await renderKeepScroll();
         break;
       }
@@ -5105,6 +5142,12 @@ async function handleAction(action, el, e) {
         const fmt = ['mp3', 'flac', 'wav'].includes(d.format) ? d.format : 'original';
         if (S.unlock.format === fmt) break;
         S.unlock.format = fmt;
+        try {
+          await api.setSetting('unlock_format', fmt);
+          S.settings.unlock_format = fmt;
+        } catch (e) {
+          toast(e.message, 'err');
+        }
         const seg = document.querySelector('#view .ul-seg');
         if (!seg) {
           await renderKeepScroll();
