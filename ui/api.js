@@ -113,6 +113,7 @@ export const api = {
   playlistDetail: (id) => call('playlist_detail', { id }),
   addToPlaylist: (playlistId, trackIds) => call('add_to_playlist', { playlistId, trackIds }),
   removeFromPlaylist: (playlistId, trackId) => call('remove_from_playlist', { playlistId, trackId }),
+  removeTracksFromPlaylist: (playlistId, trackIds) => call('remove_tracks_from_playlist', { playlistId, trackIds }),
   reorderPlaylist: (playlistId, orderedTrackIds) => call('reorder_playlist', { playlistId, orderedTrackIds }),
 
   // playlist export / import

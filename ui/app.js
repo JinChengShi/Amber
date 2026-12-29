@@ -3574,9 +3574,10 @@ function openTrackContextMenu({ trackId, ctxKey = null, index = 0, playlistId = 
           });
           break;
         case 'remove-pl': {
-          for (const id of ids) await api.removeFromPlaylist(playlistId, id);
+          // 批量删除走单次事务命令：逐首 IPC + 逐次提交在几千首时会慢到几十秒。
+          const removed = await api.removeTracksFromPlaylist(playlistId, ids);
           await refreshLibraryLight();
-          toast(multi ? `已从歌单移除 ${ids.length} 首（文件与收藏不受影响）` : '已从歌单移除（文件与收藏不受影响）', 'info', 2000);
+          toast(multi ? `已从歌单移除 ${removed || ids.length} 首（文件与收藏不受影响）` : '已从歌单移除（文件与收藏不受影响）', 'info', 2000);
           render();
           break;
         }

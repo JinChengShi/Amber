@@ -257,6 +257,9 @@ impl Db {
                 added_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_playlist_items ON playlist_items(playlist_id, position);
+            -- 歌单内按曲目去重 / 批量移除 / 级联删除都按 (playlist_id, track_id) 查询；
+            -- 缺这个索引时几千首的增删会退化成 O(n²) 全表扫描。
+            CREATE INDEX IF NOT EXISTS idx_playlist_items_track ON playlist_items(playlist_id, track_id);
             CREATE TABLE IF NOT EXISTS playlist_pending (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
@@ -1370,6 +1373,32 @@ impl Db {
             params![playlist_id, now_ms()],
         )?;
         Ok(n)
+    }
+
+    /// Removes many tracks from a playlist in a single transaction (one fsync, no per-track IPC).
+    /// Returns how many rows were actually removed.
+    pub fn remove_tracks_from_playlist(&self, playlist_id: i64, track_ids: &[i64]) -> Result<usize> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "DELETE FROM playlist_items WHERE playlist_id = ?1 AND track_id = ?2",
+            )?;
+            for tid in track_ids {
+                removed += stmt.execute(params![playlist_id, tid])?;
+            }
+        }
+        if removed > 0 {
+            tx.execute(
+                "UPDATE playlists SET updated_at = ?2 WHERE id = ?1",
+                params![playlist_id, now_ms()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn reorder_playlist(&self, playlist_id: i64, ordered_track_ids: &[i64]) -> Result<()> {

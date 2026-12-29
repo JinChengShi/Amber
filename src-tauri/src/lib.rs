@@ -402,6 +402,12 @@ async fn remove_from_playlist(state: State<'_, AppState>, playlist_id: i64, trac
 }
 
 #[tauri::command]
+async fn remove_tracks_from_playlist(state: State<'_, AppState>, playlist_id: i64, track_ids: Vec<i64>) -> CmdResult<usize> {
+    let db = state.amber.db.lock().unwrap();
+    db.remove_tracks_from_playlist(playlist_id, &track_ids).map_err(e2s)
+}
+
+#[tauri::command]
 async fn reorder_playlist(state: State<'_, AppState>, playlist_id: i64, ordered_track_ids: Vec<i64>) -> CmdResult<()> {
     let db = state.amber.db.lock().unwrap();
     db.reorder_playlist(playlist_id, &ordered_track_ids).map_err(e2s)
@@ -1732,6 +1738,7 @@ pub fn run() {
             playlist_detail,
             add_to_playlist,
             remove_from_playlist,
+            remove_tracks_from_playlist,
             reorder_playlist,
             export_playlist,
             preview_playlist_import,

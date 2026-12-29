@@ -480,6 +480,10 @@ mod tests {
         db.remove_from_playlist(pid, a).unwrap();
         let detail = db.playlist_detail(pid).unwrap().unwrap();
         assert_eq!(detail.tracks.len(), 2);
+        // 批量移除：一次事务移除多首，不存在 / 不在歌单里的 id 不计入返回数量。
+        assert_eq!(db.remove_tracks_from_playlist(pid, &[b, c, 999_999]).unwrap(), 2);
+        assert_eq!(db.remove_tracks_from_playlist(pid, &[b]).unwrap(), 0);
+        assert_eq!(db.playlist_detail(pid).unwrap().unwrap().tracks.len(), 0);
 
         assert!(db.toggle_favorite(a).unwrap());
         assert_eq!(db.list_liked().unwrap().len(), 1);
