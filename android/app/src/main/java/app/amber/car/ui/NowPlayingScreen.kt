@@ -109,6 +109,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     val path = player.currentPath
     val currentTrack = player.queue.getOrNull(player.currentIndex)
         ?: if (hasTrack) Track(path.orEmpty(), player.title, player.artist, player.album, player.durationMs) else null
+    val likedPaths = remember(library.liked) { library.liked.tracks.mapTo(HashSet()) { it.path } }
+    val liked = currentTrack?.path?.let { it in likedPaths } == true
 
     val cover by produceState<ImageBitmap?>(initialValue = null, path) {
         value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
@@ -213,6 +215,14 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         vm.cyclePlayMode()
         notice = next
     }
+    val onToggleLike = {
+        val track = currentTrack
+        if (track != null) {
+            val next = !liked
+            vm.toggleLike(track)
+            notice = if (next) "已添加到「我喜欢」" else "已取消喜欢"
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
         // Kugou-style backdrop: colours sampled from the cover itself (vivid hue near the top,
@@ -257,6 +267,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onOpenEffects = { showEffects = true },
                     effectsOn = SoundEffects.find(effectId)?.id != "off",
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
+                    liked = liked,
+                    onToggleLike = onToggleLike,
                     onRetry = { retry++ },
                     vm = vm,
                 )
@@ -277,6 +289,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onOpenEffects = { showEffects = true },
                     effectsOn = SoundEffects.find(effectId)?.id != "off",
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
+                    liked = liked,
+                    onToggleLike = onToggleLike,
                     onRetry = { retry++ },
                     vm = vm,
                 )
@@ -375,6 +389,8 @@ private fun WidePlayer(
     onOpenEffects: () -> Unit,
     effectsOn: Boolean,
     onAddToPlaylist: () -> Unit,
+    liked: Boolean,
+    onToggleLike: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
 ) {
@@ -385,6 +401,8 @@ private fun WidePlayer(
         PlayerTopBar(
             hasTrack = hasTrack,
             queueSize = player.queue.size,
+            liked = liked,
+            onToggleLike = onToggleLike,
             onBack = onBack,
             onOpenQueue = onOpenQueue,
         )
@@ -460,6 +478,8 @@ private fun CompactPlayer(
     onOpenEffects: () -> Unit,
     effectsOn: Boolean,
     onAddToPlaylist: () -> Unit,
+    liked: Boolean,
+    onToggleLike: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
 ) {
@@ -469,6 +489,8 @@ private fun CompactPlayer(
         PlayerTopBar(
             hasTrack = hasTrack,
             queueSize = player.queue.size,
+            liked = liked,
+            onToggleLike = onToggleLike,
             onBack = onBack,
             onOpenQueue = onOpenQueue,
         )
@@ -520,6 +542,8 @@ private fun CompactPlayer(
 private fun PlayerTopBar(
     hasTrack: Boolean,
     queueSize: Int,
+    liked: Boolean,
+    onToggleLike: () -> Unit,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
@@ -533,6 +557,8 @@ private fun PlayerTopBar(
             fontWeight = FontWeight.Medium,
         )
         Spacer(Modifier.weight(1f))
+        LikeIconButton(liked = liked, enabled = hasTrack, size = 44.dp, onClick = onToggleLike)
+        Spacer(Modifier.width(10.dp))
         var focused by remember { mutableStateOf(false) }
         Surface(
             onClick = onOpenQueue,
@@ -897,6 +923,48 @@ private fun EffectsIconButton(active: Boolean, size: Dp, onClick: () -> Unit) {
                 contentDescription = if (active) "音效：已开启，点击更换" else "音效：原声，点击设置",
                 tint = if (active) Amber else TextMain.copy(alpha = 0.82f),
                 modifier = Modifier.size(size * 0.46f),
+            )
+        }
+    }
+}
+
+/** Icon-only "like" button shown in the now-playing top bar; lights up when the track is liked. */
+@Composable
+private fun LikeIconButton(liked: Boolean, enabled: Boolean, size: Dp, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = when {
+            focused -> FocusBg
+            liked -> Amber.copy(alpha = 0.24f)
+            else -> Color.Black.copy(alpha = 0.25f)
+        },
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            when {
+                focused -> if (liked) TextMain else Amber
+                liked -> Amber.copy(alpha = 0.75f)
+                else -> Color.White.copy(alpha = 0.14f)
+            },
+        ),
+        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = if (liked) AppIcons.HeartFilled else AppIcons.Heart,
+                contentDescription = when {
+                    !enabled -> "喜欢"
+                    liked -> "取消喜欢"
+                    else -> "喜欢"
+                },
+                tint = when {
+                    !enabled -> TextDim.copy(alpha = 0.45f)
+                    liked -> Amber
+                    else -> TextMain.copy(alpha = 0.86f)
+                },
+                modifier = Modifier.size(size * 0.50f),
             )
         }
     }

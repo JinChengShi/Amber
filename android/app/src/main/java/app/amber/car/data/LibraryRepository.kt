@@ -157,8 +157,37 @@ class LibraryRepository(context: Context) {
         publish()
     }
 
+    /** Toggles the liked state of [path] and returns the new state (true = liked). */
     @Synchronized
-    fun playlist(id: String): Playlist? = _state.value.playlists.firstOrNull { it.id == id }
+    fun toggleLike(path: String): Boolean {
+        val liked = store.likedPaths().contains(path)
+        store.setLiked(path, !liked)
+        publish()
+        return !liked
+    }
+
+    /** Moves [path] to the top of 最近播放. */
+    @Synchronized
+    fun recordRecent(path: String) {
+        store.recordRecent(path, System.currentTimeMillis())
+        publish()
+    }
+
+    @Synchronized
+    fun clearRecent() {
+        store.clearRecent()
+        publish()
+    }
+
+    @Synchronized
+    fun playlist(id: String): Playlist? {
+        val s = _state.value
+        return when (id) {
+            Playlist.ID_LIKED -> s.liked
+            Playlist.ID_RECENT -> s.recent
+            else -> s.playlists.firstOrNull { it.id == id }
+        }
+    }
 
     private fun importedDir(): File = File(appContext.filesDir, "imported_playlists").apply { mkdirs() }
 
@@ -206,6 +235,20 @@ class LibraryRepository(context: Context) {
                 },
                 tracks = allTracks,
             ),
+        )
+        val liked = Playlist(
+            id = Playlist.ID_LIKED,
+            name = "我喜欢",
+            kind = PlaylistKind.LIKED,
+            subtitle = "收藏的歌曲",
+            tracks = store.likedPaths().mapNotNull { index.findExact(it) },
+        )
+        val recent = Playlist(
+            id = Playlist.ID_RECENT,
+            name = "最近播放",
+            kind = PlaylistKind.RECENT,
+            subtitle = "最近听过",
+            tracks = store.recentPaths(MAX_RECENT).mapNotNull { index.findExact(it) },
         )
         for (sp in store.listPlaylists()) {
             val stored = store.tracks(sp.id)
@@ -271,10 +314,13 @@ class LibraryRepository(context: Context) {
             safFound = safFound,
             manualFolders = manualFolders,
             manualDirs = manualDirs,
+            liked = liked,
+            recent = recent,
         )
     }
 
     private companion object {
         const val MAX_M3U_BYTES = 4 * 1024 * 1024
+        const val MAX_RECENT = 200
     }
 }

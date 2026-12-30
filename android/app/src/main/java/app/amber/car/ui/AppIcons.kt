@@ -311,4 +311,77 @@ object AppIcons {
             lineTo(18.5f, 9f)
         }
     }
+
+    // ---------------------------------------------------------------- home / social
+
+    /** 喜欢（未收藏）: heart outline. */
+    val Heart: ImageVector by lazy {
+        strokeIcon("Heart", width = 1.9f) {
+            moveTo(12f, 20.35f)
+            lineTo(10.55f, 19.03f)
+            curveTo(5.4f, 14.36f, 2f, 11.28f, 2f, 7.5f)
+            curveTo(2f, 4.42f, 4.42f, 2f, 7.5f, 2f)
+            curveTo(9.24f, 2f, 10.91f, 2.81f, 12f, 4.09f)
+            curveTo(13.09f, 2.81f, 14.76f, 2f, 16.5f, 2f)
+            curveTo(19.58f, 2f, 22f, 4.42f, 22f, 7.5f)
+            curveTo(22f, 11.28f, 18.6f, 14.36f, 13.45f, 19.04f)
+            close()
+        }
+    }
+
+    /** 已喜欢: solid heart. */
+    val HeartFilled: ImageVector by lazy {
+        fillIcon("HeartFilled") {
+            moveTo(12f, 21.35f)
+            lineTo(10.55f, 20.03f)
+            curveTo(5.4f, 15.36f, 2f, 12.28f, 2f, 8.5f)
+            curveTo(2f, 5.42f, 4.42f, 3f, 7.5f, 3f)
+            curveTo(9.24f, 3f, 10.91f, 3.81f, 12f, 5.09f)
+            curveTo(13.09f, 3.81f, 14.76f, 3f, 16.5f, 3f)
+            curveTo(19.58f, 3f, 22f, 5.42f, 22f, 8.5f)
+            curveTo(22f, 12.28f, 18.6f, 15.36f, 13.45f, 20.04f)
+            close()
+        }
+    }
+
+    /** 最近播放: clock face. */
+    val Clock: ImageVector by lazy {
+        strokeIcon("Clock", width = 1.9f) {
+            moveTo(12f, 3f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 21f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 3f)
+            moveTo(12f, 7f)
+            verticalLineTo(12f)
+            lineTo(15.2f, 13.9f)
+        }
+    }
+
+    /** 设置: cog wheel (outer ring, eight teeth, centre hole). */
+    val Settings: ImageVector by lazy {
+        strokeIcon("Settings", width = 1.8f) {
+            moveTo(12f, 5.8f)
+            arcTo(6.2f, 6.2f, 0f, false, true, 12f, 18.2f)
+            arcTo(6.2f, 6.2f, 0f, false, true, 12f, 5.8f)
+            moveTo(12f, 2.2f); verticalLineTo(4.6f)
+            moveTo(12f, 19.4f); verticalLineTo(21.8f)
+            moveTo(2.2f, 12f); horizontalLineTo(4.6f)
+            moveTo(19.4f, 12f); horizontalLineTo(21.8f)
+            moveTo(5.1f, 5.1f); lineTo(6.8f, 6.8f)
+            moveTo(17.2f, 17.2f); lineTo(18.9f, 18.9f)
+            moveTo(18.9f, 5.1f); lineTo(17.2f, 6.8f)
+            moveTo(6.8f, 17.2f); lineTo(5.1f, 18.9f)
+            moveTo(12f, 9.6f)
+            arcTo(2.4f, 2.4f, 0f, false, true, 12f, 14.4f)
+            arcTo(2.4f, 2.4f, 0f, false, true, 12f, 9.6f)
+        }
+    }
+
+    /** 导出歌单: arrow rising out of a tray. */
+    val Export: ImageVector by lazy {
+        strokeIcon("Export", width = 2f) {
+            moveTo(12f, 15f); verticalLineTo(3.5f)
+            moveTo(7.5f, 8f); lineTo(12f, 3.5f); lineTo(16.5f, 8f)
+            moveTo(4.5f, 15.5f); verticalLineTo(20f); horizontalLineTo(19.5f); verticalLineTo(15.5f)
+        }
+    }
 }

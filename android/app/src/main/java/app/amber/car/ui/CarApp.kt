@@ -7,21 +7,18 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -139,10 +136,9 @@ private fun LibraryContent(vm: PlayerViewModel) {
         vm.messages.collect { snackbar.showSnackbar(it) }
     }
 
-    var selectedId by rememberSaveable { mutableStateOf(Playlist.ID_ALL) }
-    var restoredSelection by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf(PAGE_HOME) }
+    var detailPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var narrowDetail by rememberSaveable { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
@@ -168,7 +164,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
     var skinId by remember { mutableStateOf(prefs.getString(KEY_SKIN, "amber") ?: "amber") }
     var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
-    val openSettings = { showSettings = true }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -248,21 +243,11 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
 
     val playlists = lib.playlists
-    val selected = playlists.firstOrNull { it.id == selectedId } ?: playlists.firstOrNull()
+    val allPlaylist = playlists.firstOrNull { it.id == Playlist.ID_ALL }
+    val hubPlaylists = playlists.filter { it.id != Playlist.ID_ALL }
+    val detailPlaylist = detailPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
+    val likedPaths = remember(lib.liked) { lib.liked.tracks.mapTo(HashSet()) { it.path } }
 
-    // After a cold start, land on the playlist that owns the restored queue so the driver sees
-    // (and can resume) the same list they left off on.
-    LaunchedEffect(lib.scannedAt, player.queuePlaylistId, playlists) {
-        if (!restoredSelection && lib.scannedAt != 0L) {
-            val queueId = player.queuePlaylistId
-            if (selectedId == Playlist.ID_ALL && queueId != null && playlists.any { it.id == queueId }) {
-                selectedId = queueId
-            }
-            restoredSelection = true
-        }
-    }
-
-    // Remote / phone back key: close the picker first, then settings, then the narrow detail page.
     if (showLicense) {
         BackHandler {
             showLicense = false
@@ -335,11 +320,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
-    BackHandler(enabled = showPickerId != null) { showPickerId = null }
-    BackHandler(enabled = showPickerId == null && showSettings) { showSettings = false }
-    BackHandler(enabled = showPickerId == null && !showSettings && narrowDetail) { narrowDetail = false }
-
     if (showSettings) {
+        BackHandler { showSettings = false }
         SettingsScreen(
             skinId = skinId,
             effectId = effectId,
@@ -362,6 +344,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
         playlists.firstOrNull { it.id == id && it.kind == PlaylistKind.USER }
     }
     if (pickerPlaylist != null) {
+        BackHandler { showPickerId = null }
         TrackPickerScreen(
             playlist = pickerPlaylist,
             allTracks = lib.allTracks,
@@ -373,6 +356,11 @@ private fun LibraryContent(vm: PlayerViewModel) {
         )
         return
     }
+
+    // Hardware / remote back: close a playlist detail back to the 歌单 list, otherwise any
+    // second-level page returns to the home card grid.
+    BackHandler(enabled = detailPlaylist != null) { detailPlaylistId = null }
+    BackHandler(enabled = detailPlaylist == null && page != PAGE_HOME) { page = PAGE_HOME }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -387,93 +375,120 @@ private fun LibraryContent(vm: PlayerViewModel) {
                     trackColor = Surface2,
                 )
             }
-            if (selected == null) {
+            if (allPlaylist == null) {
                 ScanScreen(lib.scanMessage)
             } else {
-                androidx.compose.foundation.layout.BoxWithConstraints(
-                    Modifier.weight(1f).fillMaxWidth(),
-                ) {
-                    val wide = maxWidth >= 680.dp
-                    val detail: @Composable (Boolean, Modifier) -> Unit = { showBack, modifier ->
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (detailPlaylist != null) {
                         DetailPane(
-                            playlist = selected,
+                            playlist = detailPlaylist,
                             player = player,
-                            showBack = showBack,
-                            onBack = { narrowDetail = false },
-                            onPlayAll = { vm.playPlaylist(selected, 0) },
-                            onShuffle = { vm.shufflePlay(selected) },
-                            onPlayIndex = { index -> vm.playPlaylist(selected, index) },
+                            showBack = true,
+                            onBack = { detailPlaylistId = null },
+                            onPlayAll = { vm.playPlaylist(detailPlaylist, 0) },
+                            onShuffle = { vm.shufflePlay(detailPlaylist) },
+                            onPlayIndex = { index -> vm.playPlaylist(detailPlaylist, index) },
                             onRescan = { vm.scanLibrary() },
-                            onEditTracks = if (selected.kind == PlaylistKind.USER) {
-                                { showPickerId = selected.id }
+                            onEditTracks = if (detailPlaylist.kind == PlaylistKind.USER) {
+                                { showPickerId = detailPlaylist.id }
                             } else null,
-                            onRename = if (selected.kind == PlaylistKind.USER) {
-                                { renameId = selected.id }
+                            onRename = if (detailPlaylist.kind == PlaylistKind.USER) {
+                                { renameId = detailPlaylist.id }
                             } else null,
-                            onDelete = if (selected.kind == PlaylistKind.USER || selected.imported) {
-                                { deleteId = selected.id }
+                            onDelete = if (detailPlaylist.kind == PlaylistKind.USER || detailPlaylist.imported) {
+                                { deleteId = detailPlaylist.id }
                             } else null,
-                            onExport = { onExport(selected) },
+                            onExport = { onExport(detailPlaylist) },
                             proUnlocked = license.pro,
                             restricted = lib.restricted,
                             manualFolders = lib.manualFolders,
                             scannedRoots = lib.scannedRoots,
                             onPickUsbFolder = onPickUsbFolder,
                             onOpenStorage = openStorage,
-                            modifier = modifier,
+                            likedPaths = likedPaths,
+                            onToggleLike = { vm.toggleLike(it) },
+                            modifier = Modifier.fillMaxSize(),
                         )
-                    }
-                    if (wide) {
-                        Row(Modifier.fillMaxSize()) {
-                            Sidebar(
-                                playlists = playlists,
-                                selectedId = selected.id,
+                    } else {
+                        when (page) {
+                            PAGE_LIKED -> DetailPane(
+                                playlist = lib.liked,
                                 player = player,
-                                loading = lib.loading,
-                                onSelect = { selectedId = it },
-                                onCreate = { showCreate = true },
+                                showBack = true,
+                                onBack = { page = PAGE_HOME },
+                                onPlayAll = { vm.playPlaylist(lib.liked, 0) },
+                                onShuffle = { vm.shufflePlay(lib.liked) },
+                                onPlayIndex = { index -> vm.playPlaylist(lib.liked, index) },
                                 onRescan = { vm.scanLibrary() },
-                                onOpenSettings = openSettings,
-                                onImport = onImport,
-                                proUnlocked = license.pro,
+                                likedPaths = likedPaths,
+                                onToggleLike = { vm.toggleLike(it) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            PAGE_RECENT -> DetailPane(
+                                playlist = lib.recent,
+                                player = player,
+                                showBack = true,
+                                onBack = { page = PAGE_HOME },
+                                onPlayAll = { vm.playPlaylist(lib.recent, 0) },
+                                onShuffle = { vm.shufflePlay(lib.recent) },
+                                onPlayIndex = { index -> vm.playPlaylist(lib.recent, index) },
+                                onRescan = { vm.scanLibrary() },
+                                likedPaths = likedPaths,
+                                onToggleLike = { vm.toggleLike(it) },
+                                onClearRecent = { vm.clearRecent() },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            PAGE_LOCAL -> DetailPane(
+                                playlist = allPlaylist,
+                                player = player,
+                                showBack = true,
+                                onBack = { page = PAGE_HOME },
+                                onPlayAll = { vm.playPlaylist(allPlaylist, 0) },
+                                onShuffle = { vm.shufflePlay(allPlaylist) },
+                                onPlayIndex = { index -> vm.playPlaylist(allPlaylist, index) },
+                                onRescan = { vm.scanLibrary() },
+                                restricted = lib.restricted,
+                                manualFolders = lib.manualFolders,
+                                scannedRoots = lib.scannedRoots,
+                                onPickUsbFolder = onPickUsbFolder,
                                 onOpenStorage = openStorage,
+                                likedPaths = likedPaths,
+                                onToggleLike = { vm.toggleLike(it) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            PAGE_PLAYLISTS -> PlaylistHubScreen(
+                                playlists = hubPlaylists,
+                                player = player,
+                                proUnlocked = license.pro,
+                                onBack = { page = PAGE_HOME },
+                                onCreate = { showCreate = true },
+                                onImport = onImport,
+                                onOpen = { detailPlaylistId = it },
+                                onExport = onExport,
+                            )
+                            PAGE_SETTINGS -> SettingsHubScreen(
+                                skinId = skinId,
+                                effectId = effectId,
+                                onOpenSoundSkin = { showSettings = true },
+                                onBack = { page = PAGE_HOME },
+                            )
+                            else -> HomeScreen(
+                                lib = lib,
+                                player = player,
+                                licenseShort = license.shortLabel,
+                                onOpenLiked = { page = PAGE_LIKED },
+                                onOpenRecent = { page = PAGE_RECENT },
+                                onOpenPlaylists = { page = PAGE_PLAYLISTS },
+                                onOpenLocal = { page = PAGE_LOCAL },
+                                onOpenSettings = { page = PAGE_SETTINGS },
                                 onOpenLicense = {
                                     licenseNotice = null
                                     license = licenseStore.status()
                                     showLicense = true
                                 },
-                                licenseLabel = "授权激活 · ${license.shortLabel}",
-                                modifier = Modifier.width(340.dp).fillMaxHeight(),
+                                modifier = Modifier.fillMaxSize(),
                             )
-                            VerticalDivider(color = Hairline)
-                            detail(false, Modifier.weight(1f).fillMaxHeight())
                         }
-                    } else if (!narrowDetail) {
-                        Sidebar(
-                            playlists = playlists,
-                            selectedId = selected.id,
-                            player = player,
-                            loading = lib.loading,
-                            onSelect = {
-                                selectedId = it
-                                narrowDetail = true
-                            },
-                            onCreate = { showCreate = true },
-                            onRescan = { vm.scanLibrary() },
-                            onOpenSettings = openSettings,
-                            onImport = onImport,
-                            proUnlocked = license.pro,
-                            onOpenStorage = openStorage,
-                            onOpenLicense = {
-                                licenseNotice = null
-                                license = licenseStore.status()
-                                showLicense = true
-                            },
-                            licenseLabel = "授权激活 · ${license.shortLabel}",
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        detail(true, Modifier.fillMaxSize())
                     }
                 }
                 PlayerBar(player, vm, onExpand = { showNowPlaying = true })
@@ -487,7 +502,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onCreate = { name ->
                 showCreate = false
                 vm.createPlaylist(name) { id ->
-                    selectedId = id
+                    page = PAGE_PLAYLISTS
+                    detailPlaylistId = id
                     showPickerId = id
                 }
             },
@@ -517,9 +533,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onDismiss = { deleteId = null },
             onDelete = {
                 vm.deletePlaylist(deleteTarget.id)
-                if (selectedId == deleteTarget.id) {
-                    selectedId = Playlist.ID_ALL
-                    narrowDetail = false
+                if (detailPlaylistId == deleteTarget.id) {
+                    detailPlaylistId = null
                 }
                 deleteId = null
             },
@@ -527,6 +542,12 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
 }
 
+private const val PAGE_HOME = "home"
+private const val PAGE_LIKED = "liked"
+private const val PAGE_RECENT = "recent"
+private const val PAGE_PLAYLISTS = "playlists"
+private const val PAGE_LOCAL = "local"
+private const val PAGE_SETTINGS = "settings"
 private const val KEY_SKIN = "skin"
 
 private fun safeFileName(raw: String): String =

@@ -16,7 +16,7 @@ data class Track(
     val displayArtist: String get() = artist.ifBlank { "未知艺人" }
 }
 
-enum class PlaylistKind { ALL, USER, M3U }
+enum class PlaylistKind { ALL, USER, M3U, LIKED, RECENT }
 
 /** A playlist as presented in the UI. `tracks` only contains files that are currently present. */
 data class Playlist(
@@ -33,6 +33,8 @@ data class Playlist(
 
     companion object {
         const val ID_ALL = "all"
+        const val ID_LIKED = "liked"
+        const val ID_RECENT = "recent"
         const val M3U_PREFIX = "m3u:"
         fun userId(id: Long): String = "user:$id"
         fun m3uId(path: String): String = "$M3U_PREFIX$path"
@@ -69,6 +71,10 @@ data class LibraryState(
     val manualFolders: Boolean = false,
     /** Raw directory paths picked in the in-app folder browser (projectors without SAF). */
     val manualDirs: List<String> = emptyList(),
+    /** 我喜欢：liked tracks, most recently liked first. */
+    val liked: Playlist = Playlist(Playlist.ID_LIKED, "我喜欢", PlaylistKind.LIKED, "收藏的歌曲"),
+    /** 最近播放：recently played tracks, newest first. */
+    val recent: Playlist = Playlist(Playlist.ID_RECENT, "最近播放", PlaylistKind.RECENT, "最近听过"),
 )
 
 /** Stored user playlist row, before resolving its tracks against the live library. */

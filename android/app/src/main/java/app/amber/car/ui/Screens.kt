@@ -232,409 +232,6 @@ fun ScanScreen(message: String) {
     }
 }
 
-/** Vivid Kugou-style gradient cards used on the home page. */
-private val HomeCardPalette: List<Pair<Color, Color>> = listOf(
-    Color(0xFFF2545B) to Color(0xFFFF8A5B), // 珊瑚红
-    Color(0xFF3F8CFF) to Color(0xFF38C6F4), // 晴空蓝
-    Color(0xFF8B5CF6) to Color(0xFFC471F5), // 葡萄紫
-    Color(0xFF5B6CFF) to Color(0xFF8E9BFF), // 靛蓝
-    Color(0xFF1FB86B) to Color(0xFF7BE495), // 青草绿
-    Color(0xFFFF9F43) to Color(0xFFFFD166), // 暖阳橙
-    Color(0xFF12B5A5) to Color(0xFF5EEAD4), // 薄荷青
-)
-
-private data class HomeAction(
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector,
-    val tint: Color,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit,
-)
-
-/**
- * Home page (left column on wide screens, full page on phones / portrait): a Kugou-style
- * "我的" card layout — a grid of coloured music cards (全部歌曲 / 新建歌单 / 每个歌单) followed by
- * a grid of "更多操作" cards (重新扫描 / 导入歌单 / 音效·皮肤 / 存储与扫描 / 授权激活).
- */
-@Composable
-fun Sidebar(
-    playlists: List<Playlist>,
-    selectedId: String?,
-    player: PlayerUiState,
-    loading: Boolean,
-    onSelect: (String) -> Unit,
-    onCreate: () -> Unit,
-    onRescan: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onImport: (() -> Unit)? = null,
-    proUnlocked: Boolean = false,
-    onOpenStorage: (() -> Unit)? = null,
-    onOpenLicense: (() -> Unit)? = null,
-    licenseLabel: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    val tv = LocalTvMode.current
-    val initialFocus = remember { FocusRequester() }
-    var initialFocusDone by rememberSaveable { mutableStateOf(false) }
-    val selectedExists = selectedId != null && playlists.any { it.id == selectedId }
-    // On TV / projectors, land D-pad focus on the selected card as soon as the library exists.
-    LaunchedEffect(tv, playlists.size, selectedId) {
-        if (tv && !initialFocusDone && selectedExists) {
-            delay(200)
-            runCatching { initialFocus.requestFocus() }
-            initialFocusDone = true
-        }
-    }
-    val allPlaylist = playlists.firstOrNull { it.id == Playlist.ID_ALL }
-    val playlistRows = playlists.filter { it.id != Playlist.ID_ALL }.chunked(2)
-    val actions = buildList {
-        add(
-            HomeAction(
-                title = "重新扫描",
-                subtitle = if (loading) "正在扫描…" else "扫描本机与 U 盘",
-                icon = AppIcons.Refresh,
-                tint = Amber,
-                enabled = !loading,
-                onClick = onRescan,
-            ),
-        )
-        if (onImport != null) {
-            add(
-                HomeAction(
-                    title = "导入歌单",
-                    subtitle = if (proUnlocked) "从 .m3u8 导入" else "专业版功能",
-                    icon = AppIcons.Import,
-                    tint = Color(0xFF3F8CFF),
-                    onClick = onImport,
-                ),
-            )
-        }
-        add(
-            HomeAction(
-                title = "音效 · 皮肤",
-                subtitle = "15 种音效 · 6 套皮肤",
-                icon = AppIcons.Tune,
-                tint = Color(0xFF8B5CF6),
-                onClick = onOpenSettings,
-            ),
-        )
-        if (onOpenStorage != null) {
-            add(
-                HomeAction(
-                    title = "存储与扫描",
-                    subtitle = "U 盘 · 权限 · 诊断",
-                    icon = AppIcons.Storage,
-                    tint = Color(0xFF1FB86B),
-                    onClick = onOpenStorage,
-                ),
-            )
-        }
-        if (onOpenLicense != null) {
-            add(
-                HomeAction(
-                    title = "授权激活",
-                    subtitle = licenseLabel?.substringAfter(" · ", "本地激活") ?: "本地激活",
-                    icon = AppIcons.Key,
-                    tint = Color(0xFFFF9F43),
-                    onClick = onOpenLicense,
-                ),
-            )
-        }
-    }
-    val actionRows = actions.chunked(2)
-
-    LazyColumn(
-        modifier = modifier.background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(bottom = 16.dp),
-    ) {
-        item(key = "header") {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(
-                    painterResource(R.mipmap.ic_launcher),
-                    contentDescription = null,
-                    modifier = Modifier.size(42.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("琥珀 Amber", style = MaterialTheme.typography.titleLarge, color = TextMain)
-                    Text("车机 · 电视 · 投影", color = Amber, fontSize = 12.sp, letterSpacing = 1.sp)
-                }
-            }
-        }
-        item(key = "music_head") {
-            HomeSectionHeader(
-                title = "我的音乐",
-                trailing = "共 ${allPlaylist?.tracks?.size ?: 0} 首",
-            )
-        }
-        item(key = "music_fixed") {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                HomeMusicCard(
-                    title = "全部歌曲",
-                    subtitle = "${allPlaylist?.tracks?.size ?: 0} 首",
-                    icon = AppIcons.MusicNote,
-                    colors = listOf(Color(0xFFF2545B), Color(0xFFFF8A5B)),
-                    textColor = Color.White,
-                    selected = selectedId == Playlist.ID_ALL,
-                    playing = player.queuePlaylistId == Playlist.ID_ALL && player.isPlaying,
-                    onClick = { onSelect(Playlist.ID_ALL) },
-                    focusRequester = if (selectedId == Playlist.ID_ALL) initialFocus else null,
-                    modifier = Modifier.weight(1f),
-                )
-                HomeMusicCard(
-                    title = "新建歌单",
-                    subtitle = "创建自己的歌单",
-                    icon = AppIcons.Plus,
-                    colors = listOf(Amber, AmberBright),
-                    textColor = OnAccent,
-                    selected = false,
-                    playing = false,
-                    onClick = onCreate,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        itemsIndexed(
-            playlistRows,
-            key = { _, row -> row.joinToString("|") { it.id } },
-        ) { rowIndex, row ->
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                row.forEachIndexed { column, p ->
-                    val (c1, c2) = HomeCardPalette[(rowIndex * 2 + column + 1) % HomeCardPalette.size]
-                    HomeMusicCard(
-                        title = p.name,
-                        subtitle = "${p.tracks.size} 首 · " + when (p.kind) {
-                            PlaylistKind.USER -> "自建歌单"
-                            PlaylistKind.M3U -> "U 盘歌单"
-                            else -> "歌单"
-                        },
-                        icon = if (p.kind == PlaylistKind.M3U) AppIcons.Folder else AppIcons.Playlist,
-                        colors = listOf(c1, c2),
-                        textColor = Color.White,
-                        selected = p.id == selectedId,
-                        playing = p.id == player.queuePlaylistId && player.isPlaying,
-                        onClick = { onSelect(p.id) },
-                        focusRequester = if (p.id == selectedId) initialFocus else null,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-        item(key = "actions_head") {
-            HomeSectionHeader(title = "更多操作")
-        }
-        itemsIndexed(
-            actionRows,
-            key = { _, row -> row.joinToString("|") { it.title } },
-        ) { _, row ->
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                row.forEach { a ->
-                    HomeActionCard(
-                        title = a.title,
-                        subtitle = a.subtitle,
-                        icon = a.icon,
-                        tint = a.tint,
-                        enabled = a.enabled,
-                        onClick = a.onClick,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-        if (loading) {
-            item(key = "loading") {
-                Row(
-                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(color = Amber, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("正在扫描存储…", color = TextDim, fontSize = 13.sp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeSectionHeader(title: String, trailing: String? = null) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.weight(1f))
-        if (trailing != null) {
-            Text(trailing, color = TextDim, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun HomeMusicCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    colors: List<Color>,
-    textColor: Color,
-    selected: Boolean,
-    playing: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    focusRequester: FocusRequester? = null,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(18.dp)
-    Box(
-        modifier = modifier
-            .height(106.dp)
-            .clip(shape)
-            .background(Brush.linearGradient(colors))
-            .border(
-                width = when {
-                    focused -> 3.dp
-                    selected -> 2.dp
-                    else -> 1.dp
-                },
-                color = when {
-                    focused -> TextMain
-                    selected -> Color.White.copy(alpha = 0.92f)
-                    else -> Color.White.copy(alpha = 0.10f)
-                },
-                shape = shape,
-            )
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick),
-    ) {
-        // Decorative translucent blobs (like the Kugou card corner motif).
-        Box(
-            Modifier.align(Alignment.BottomEnd).offset(x = 26.dp, y = 30.dp).size(92.dp)
-                .clip(CircleShape).background(Color.White.copy(alpha = 0.14f)),
-        )
-        Box(
-            Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-28).dp).size(60.dp)
-                .clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
-        )
-        Column(Modifier.fillMaxSize().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(28.dp).clip(RoundedCornerShape(9.dp))
-                        .background(Color.White.copy(alpha = 0.22f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                if (selected || playing) {
-                    Box(
-                        Modifier.size(22.dp).clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.26f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (playing) AppIcons.Play else AppIcons.Check,
-                            contentDescription = if (playing) "正在播放" else "当前选中",
-                            tint = textColor,
-                            modifier = Modifier.size(12.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                title,
-                color = textColor,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                subtitle,
-                color = textColor.copy(alpha = 0.84f),
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeActionCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    tint: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        modifier = modifier
-            .height(106.dp)
-            .clip(shape)
-            .background(if (focused) FocusBg else Surface1)
-            .border(
-                width = if (focused) 2.dp else 1.dp,
-                color = if (focused) Amber else Hairline,
-                shape = shape,
-            )
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(12.dp),
-    ) {
-        Box(
-            Modifier.size(32.dp).clip(CircleShape)
-                .background(tint.copy(alpha = if (enabled) 0.18f else 0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = if (enabled) tint else TextDim.copy(alpha = 0.45f),
-                modifier = Modifier.size(17.dp),
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Text(
-            title,
-            color = if (enabled) TextMain else TextDim,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            subtitle,
-            color = TextDim,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailPane(
@@ -656,13 +253,27 @@ fun DetailPane(
     scannedRoots: List<String> = emptyList(),
     onPickUsbFolder: (() -> Unit)? = null,
     onOpenStorage: (() -> Unit)? = null,
+    likedPaths: Set<String> = emptySet(),
+    onToggleLike: ((Track) -> Unit)? = null,
+    onClearRecent: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val tv = LocalTvMode.current
+    val backFocus = remember { FocusRequester() }
+    LaunchedEffect(playlist.id, playlist.kind, showBack, tv) {
+        if (tv && showBack) {
+            delay(180)
+            runCatching { backFocus.requestFocus() }
+        }
+    }
     Column(modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 24.dp, top = 16.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showBack) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRing(CircleShape)) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(48.dp).focusRequester(backFocus).focusRing(CircleShape),
+                    ) {
                         Text("←", color = TextMain, fontSize = 26.sp)
                     }
                     Spacer(Modifier.width(4.dp))
@@ -718,7 +329,14 @@ fun DetailPane(
                         SoftButton("重新扫描", onClick = onRescan)
                         if (onDelete != null) SoftButton("删除", onClick = onDelete, danger = true)
                     }
-                    else -> SoftButton("重新扫描", onClick = onRescan)
+                    PlaylistKind.ALL -> {
+                        SoftButton("重新扫描", onClick = onRescan)
+                        if (onOpenStorage != null) SoftButton("存储与扫描", onClick = onOpenStorage)
+                    }
+                    PlaylistKind.LIKED -> Unit
+                    PlaylistKind.RECENT -> if (onClearRecent != null && playlist.tracks.isNotEmpty()) {
+                        SoftButton("清空记录", onClick = onClearRecent, danger = true)
+                    }
                 }
             }
         }
@@ -736,6 +354,8 @@ fun DetailPane(
                     when {
                         playlist.kind == PlaylistKind.USER -> "这个歌单还没有歌曲"
                         playlist.kind == PlaylistKind.M3U -> "这个 U 盘歌单里没有可播放的歌曲"
+                        playlist.kind == PlaylistKind.LIKED -> "还没有喜欢的歌曲"
+                        playlist.kind == PlaylistKind.RECENT -> "还没有播放记录"
                         else -> "还没有发现歌曲"
                     },
                     style = MaterialTheme.typography.titleMedium,
@@ -745,6 +365,8 @@ fun DetailPane(
                 Text(
                     when {
                         playlist.kind == PlaylistKind.USER -> "点「选择歌曲」把喜欢的歌加进来。"
+                        playlist.kind == PlaylistKind.LIKED -> "在歌曲列表或播放页点一下爱心，就能把喜欢的歌收藏到这里。"
+                        playlist.kind == PlaylistKind.RECENT -> "播放任意歌曲后，会按最近听过的时间记录在这里。"
                         playlist.missingCount > 0 -> "歌单里有 ${playlist.missingCount} 首歌曲的文件在存储中找不到，可能已被移动或 U 盘未插入。"
                         restricted -> "把歌曲拷入本机或 U 盘的 Music 等文件夹后点「重新扫描」；如果还是找不到 U 盘，点「选择 U 盘文件夹」授权 U 盘目录，或到「存储与扫描」查看诊断。"
                         else -> "把音乐文件和 playlist.m3u8 歌单放到 U 盘或本机，然后点「重新扫描」；U 盘没被识别时可点「选择 U 盘文件夹」手动授权 U 盘目录。"
@@ -762,7 +384,7 @@ fun DetailPane(
                             if (manualFolders) {
                                 "已手动选择文件夹，当前只显示所选文件夹里的歌曲；可在「存储与扫描」继续选择或清除已选文件夹。"
                             } else if (restricted) {
-                                "当前是受限模式，未能列出存储目录；可点「扫描诊断」查看权限与挂载情况。"
+                                "当前是受限模式，未能列出存储目录；可点「存储与扫描」查看权限与挂载情况。"
                             } else {
                                 "未找到可读取的存储位置，请在系统设置中授予「全部文件访问权限」后重新扫描。"
                             }
@@ -790,9 +412,10 @@ fun DetailPane(
                         }
                         if (onOpenStorage != null) {
                             Spacer(Modifier.height(8.dp))
-                            SoftButton("扫描诊断", onClick = onOpenStorage)
+                            SoftButton("存储与扫描", onClick = onOpenStorage)
                         }
                     }
+                    PlaylistKind.LIKED, PlaylistKind.RECENT -> Unit
                     else -> SoftButton("重新扫描", onClick = onRescan)
                 }
             }
@@ -818,6 +441,8 @@ fun DetailPane(
                         index = index,
                         track = track,
                         current = index == currentIndex,
+                        liked = track.path in likedPaths,
+                        onToggleLike = onToggleLike?.let { toggle -> { toggle(track) } },
                         onClick = { onPlayIndex(index) },
                     )
                 }
@@ -866,7 +491,14 @@ private fun SoftButton(
 }
 
 @Composable
-private fun TrackRow(index: Int, track: Track, current: Boolean, onClick: () -> Unit) {
+private fun TrackRow(
+    index: Int,
+    track: Track,
+    current: Boolean,
+    onClick: () -> Unit,
+    liked: Boolean = false,
+    onToggleLike: (() -> Unit)? = null,
+) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     Column(Modifier.fillMaxWidth().background(if (focused) FocusBg else Color.Transparent)) {
@@ -904,12 +536,22 @@ private fun TrackRow(index: Int, track: Track, current: Boolean, onClick: () -> 
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
             Text(
                 if (track.durationMs > 0) formatTime(track.durationMs) else "",
                 color = TextDim,
                 fontSize = 13.sp,
             )
+            if (onToggleLike != null) {
+                IconButton(onClick = onToggleLike, modifier = Modifier.size(44.dp).focusRing(CircleShape)) {
+                    Icon(
+                        imageVector = if (liked) AppIcons.HeartFilled else AppIcons.Heart,
+                        contentDescription = if (liked) "取消喜欢" else "喜欢",
+                        tint = if (liked) Amber else TextDim,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
         HorizontalDivider(
             Modifier.padding(start = 64.dp, end = 24.dp),
@@ -926,6 +568,8 @@ private fun playlistMeta(p: Playlist): String {
                 PlaylistKind.ALL -> "本机与 U 盘"
                 PlaylistKind.USER -> "自建歌单"
                 PlaylistKind.M3U -> "U 盘歌单"
+                PlaylistKind.LIKED -> "我喜欢"
+                PlaylistKind.RECENT -> "最近播放"
             }
         },
     )

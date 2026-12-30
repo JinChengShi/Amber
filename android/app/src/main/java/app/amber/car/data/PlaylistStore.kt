@@ -4,7 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-/** Local SQLite storage for playlists created on the head unit (playlists are stored by path). */
+/** Local SQLite storage for playlists, liked tracks and recently played tracks (stored by path). */
 class PlaylistStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "amber_car.db", null, DATABASE_VERSION) {
 
@@ -31,6 +31,26 @@ class PlaylistStore(context: Context) :
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX idx_playlist_tracks ON playlist_tracks(playlist_id, position)")
+        createAuxTables(db)
+    }
+
+    private fun createAuxTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS liked_tracks (
+                path TEXT PRIMARY KEY NOT NULL,
+                liked_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS recent_tracks (
+                path TEXT PRIMARY KEY NOT NULL,
+                played_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -38,7 +58,9 @@ class PlaylistStore(context: Context) :
         db.setForeignKeyConstraintsEnabled(true)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createAuxTables(db)
+    }
 
     @Synchronized
     fun listPlaylists(): List<StoredPlaylist> {
@@ -106,7 +128,70 @@ class PlaylistStore(context: Context) :
         }
     }
 
+    @Synchronized
+    fun likedPaths(): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.rawQuery(
+            "SELECT path FROM liked_tracks ORDER BY liked_at DESC, path ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setLiked(path: String, liked: Boolean) {
+        if (liked) {
+            val values = android.content.ContentValues().apply {
+                put("path", path)
+                put("liked_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(
+                "liked_tracks",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+        } else {
+            writableDatabase.delete("liked_tracks", "path = ?", arrayOf(path))
+        }
+    }
+
+    @Synchronized
+    fun recentPaths(limit: Int): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.rawQuery(
+            "SELECT path FROM recent_tracks ORDER BY played_at DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun recordRecent(path: String, at: Long) {
+        val db = writableDatabase
+        val values = android.content.ContentValues().apply {
+            put("path", path)
+            put("played_at", at)
+        }
+        db.insertWithOnConflict("recent_tracks", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        db.execSQL(
+            "DELETE FROM recent_tracks WHERE path NOT IN " +
+                "(SELECT path FROM recent_tracks ORDER BY played_at DESC LIMIT ?)",
+            arrayOf(MAX_RECENT.toString()),
+        )
+    }
+
+    @Synchronized
+    fun clearRecent() {
+        writableDatabase.delete("recent_tracks", null, null)
+    }
+
     private companion object {
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
+        const val MAX_RECENT = 200
     }
 }

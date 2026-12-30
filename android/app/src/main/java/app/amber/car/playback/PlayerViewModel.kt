@@ -91,6 +91,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var queue: List<Track> = emptyList()
     private var queuePlaylistId: String? = _player.value.queuePlaylistId
     private var scanJob: Job? = null
+    private var lastRecentPath: String? = null
     private var restoreChecked = false
     private var lastSavedPositionMs = -1L
     private var errorStreak = 0
@@ -155,7 +156,22 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 persistSessionThrottled(position = c.currentPosition)
+                maybeRecordRecent(c)
             }
+        }
+    }
+
+    /** Records the current track into 最近播放 once per transition, when playback actually starts. */
+    private fun maybeRecordRecent(c: MediaController) {
+        val path = c.currentMediaItem?.mediaId
+        if (!c.playWhenReady || path.isNullOrBlank()) {
+            if (path.isNullOrBlank() || c.playbackState == Player.STATE_ENDED) lastRecentPath = null
+            return
+        }
+        if (path == lastRecentPath) return
+        lastRecentPath = path
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.recordRecent(path) }
         }
     }
 
@@ -303,6 +319,22 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.setPlaylistTracks(numeric, updated) }
             _messages.tryEmit("已添加到歌单「${playlist.name}」")
+        }
+    }
+
+    /** Toggles the track in 我喜欢. */
+    fun toggleLike(track: Track) {
+        if (track.path.isBlank()) return
+        viewModelScope.launch {
+            val liked = withContext(Dispatchers.IO) { repo.toggleLike(track.path) }
+            _messages.tryEmit(if (liked) "已添加到「我喜欢」" else "已取消喜欢")
+        }
+    }
+
+    fun clearRecent() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.clearRecent() }
+            _messages.tryEmit("已清空最近播放")
         }
     }
 
