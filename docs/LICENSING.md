@@ -155,15 +155,23 @@ scripts\cargo.bat run -p amber-keygen -- batch --count 50 --days 365 --out D:\ta
 
 - **激活状态存在哪？** 应用数据库 `amber.db` 的 `settings` 表：`license_key`（激活码原文）、
   `license_trial_start`（首次启动试用时间）、`license_last_seen`（单调递增的最近使用时间）。
-  不写注册表、不写系统目录、不联网。
+  另外，试用起始时间与最近使用时间会以 HMAC 签名的文本形式冗余保存在应用数据目录之外：
+  Windows 为 `%APPDATA%\Amber\.trial-anchor`、`%LOCALAPPDATA%\Amber\.trial-anchor`、`%USERPROFILE%\.amber-trial-anchor`
+  和注册表 `HKCU\Software\Amber` 的 `TrialAnchor` 值；macOS 为 `~/Library/Application Support/Amber/.trial-anchor`、
+  `~/Library/Caches/Amber/.trial-anchor`、`~/.amber-trial-anchor`。不联网、不上传任何内容。
+- **删除数据库 / 数据目录能重置试用吗？** 不能。每次状态检查会取数据库与所有锚点的**最早**试用起始时间和**最大**
+  最近使用时间，并把缺失或被改动的锚点（以及数据库里的值）重新写回；手改锚点文本会因 HMAC 校验失败被忽略，
+  把起始时间改成未来则会被钳制为当前时间（不会延长试用）。要重置只能把所有锚点（含注册表）全部清掉，或换系统
+  账户 / 虚拟机——离线校验的边界就在这里，别把它当安全边界。
 - **机器码怎么来的？** `amber-core::license::machine_code` 对原始硬件 / 系统标识（Windows 为
   `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`，macOS 为 `IOPlatformUUID`，取不到时回退计算机名）
   加盐做 SHA-256，只取前 5 字节，显示为 `XXXXX-XXXXX`，无法反推原始标识。
 - **重装系统 / 换硬件会怎样？** 重装 Windows 后 `MachineGuid` 通常会变化，绑定设备的激活码会提示
   「绑定的是另一台设备」；把新机器码发给店主重新签发即可。不绑定设备的激活码不受影响。
 - **把系统时钟往回调能续试用 / 复活过期码吗？** 不能。`license_last_seen` 只增不减，有效期与试用期都按
-  `max(当前时间, 最近使用时间)` 判定；但删除整个应用数据目录（或手工改数据库）可以重置试用——离线校验无法
-  完全阻止，介意的话请把试用视为「体验期」而非安全边界。
+  `max(当前时间, 最近使用时间)` 判定；删除数据库或数据目录也不会重置试用（试用起始时间另有多处 HMAC 签名锚点，
+  见上一条）。只有清空全部锚点或换系统账户才能重新试用，离线校验无法完全阻止，介意的话请把试用视为「体验期」
+  而非安全边界。
 - **能防破解吗？** Ed25519 签名保证激活码**无法伪造**；但客户端校验总可以被逆向 patch，这是所有纯离线授权的
   通病。不要承诺「无法破解」。
 - **旧的已保存激活码失效了怎么显示？** 「设置 → 授权激活」会显示具体原因（已过期 / 绑定了另一台设备 /

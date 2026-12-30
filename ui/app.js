@@ -2752,7 +2752,7 @@ function aboutTabHTML() {
       <div class="kv">
         <div class="k">应用</div><div class="v">${esc(S.info.name || '琥珀 Amber')} v${esc(S.info.version || '0.1.0')}</div>
         <div class="k">核心引擎</div><div class="v">${esc(S.info.engine || 'Rust · rodio/symphonia · SQLite')}</div>
-        <div class="k">授权方式</div><div class="v">离线激活码（Ed25519 签名校验）；激活码、机器码与试用记录仅保存在本机数据库，不会上传</div>
+        <div class="k">授权方式</div><div class="v">离线激活码（Ed25519 签名校验）；激活码保存在本机数据库，试用起始时间另在本机多处冗余记录（不联网、不上传）</div>
         <div class="k">数据位置</div><div class="v">系统应用数据目录（可在系统设置中查看与备份）</div>
         <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）· ring（ISC）· tauri-plugin-global-shortcut（MIT / Apache-2.0）</div>
         <div class="k">歌词在线来源</div><div class="v">LRCLIB（公开接口）；QQ 音乐、酷狗、网易云音乐（非官方可移除适配层）</div>

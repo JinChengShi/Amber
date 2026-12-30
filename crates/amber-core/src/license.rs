@@ -19,6 +19,7 @@ use chrono::{FixedOffset, TimeZone};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 
 use crate::db::{now_ms, Db};
 
@@ -50,6 +51,185 @@ const TRIAL_SETTING: &str = "license_trial_start";
 const SEEN_SETTING: &str = "license_last_seen";
 
 const DAY_MS: i64 = 86_400_000;
+
+// ---------------------------------------------------------------------------- trial anchor
+//
+// The trial used to be tracked only in the app database (`license_trial_start`), so deleting
+// `amber.db` restarted the 7-day trial. The same clock is now mirrored to a few places outside
+// the data directory (files under APPDATA / LOCALAPPDATA / the home directory and, on Windows,
+// `HKCU\Software\Amber`), signed with an HMAC so casual text edits are rejected. The earliest
+// valid start wins and every copy is healed on each status check; deleting the database alone
+// no longer resets anything. This is still an honest-customer gate: the source is public, so a
+// determined user who clears every location (or patches the binary) can still bypass it.
+
+const ANCHOR_MAGIC: &str = "AMBER-TRIAL-1";
+/// Not a cryptographic secret (the app is open source); it only stops casual edits of the text.
+const ANCHOR_KEY: &[u8] = b"amber-trial-anchor-v1:5a1f0c93d7b24e68b0c4";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Anchor {
+    trial_start: i64,
+    last_seen: i64,
+}
+
+fn anchor_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn anchor_mac(trial_start: i64, last_seen: i64) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, ANCHOR_KEY);
+    let tag = ring::hmac::sign(&key, format!("amber-trial-v1|{trial_start}|{last_seen}").as_bytes());
+    anchor_hex(&tag.as_ref()[..16])
+}
+
+fn encode_anchor(a: Anchor) -> String {
+    format!("{ANCHOR_MAGIC}|{}|{}|{}", a.trial_start, a.last_seen, anchor_mac(a.trial_start, a.last_seen))
+}
+
+fn decode_anchor(text: &str) -> Option<Anchor> {
+    let mut parts = text.trim().split('|');
+    if parts.next()? != ANCHOR_MAGIC {
+        return None;
+    }
+    let trial_start: i64 = parts.next()?.parse().ok()?;
+    let last_seen: i64 = parts.next()?.parse().ok()?;
+    let mac = parts.next()?;
+    if parts.next().is_some() || trial_start <= 0 || last_seen <= 0 {
+        return None;
+    }
+    let expect = anchor_mac(trial_start, last_seen);
+    if mac.len() != expect.len() {
+        return None;
+    }
+    let mut diff = 0u8;
+    for (a, b) in mac.bytes().zip(expect.bytes()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return None;
+    }
+    Some(Anchor { trial_start, last_seen })
+}
+
+#[cfg(windows)]
+mod reg_anchor {
+    const SUBKEY: &str = r"Software\Amber";
+    const VALUE: &str = "TrialAnchor";
+
+    pub fn read() -> Option<String> {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        use winreg::RegKey;
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(SUBKEY, KEY_READ).ok()?.get_value(VALUE).ok()
+    }
+
+    pub fn write(text: &str) {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        if let Ok((key, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(SUBKEY) {
+            let _ = key.set_value(VALUE, &text);
+        }
+    }
+}
+
+/// Where the trial anchor is mirrored. Empty (`disabled`) in unit tests that only exercise
+/// the database logic.
+struct AnchorStore {
+    files: Vec<PathBuf>,
+    registry: bool,
+}
+
+impl AnchorStore {
+    #[cfg(test)]
+    fn disabled() -> Self {
+        Self { files: Vec::new(), registry: false }
+    }
+
+    /// Real locations, deliberately outside the app data directory so that deleting
+    /// `amber.db` (or the whole `app.amber.player` folder) does not reset the trial.
+    fn system(db: &Db) -> Self {
+        let mut files: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(dir) = std::env::var_os("APPDATA") {
+                files.push(PathBuf::from(dir).join("Amber").join(".trial-anchor"));
+            }
+            if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+                files.push(PathBuf::from(dir).join("Amber").join(".trial-anchor"));
+            }
+            if let Some(dir) = std::env::var_os("USERPROFILE") {
+                files.push(PathBuf::from(dir).join(".amber-trial-anchor"));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                let home = PathBuf::from(home);
+                files.push(home.join("Library/Application Support/Amber/.trial-anchor"));
+                files.push(home.join("Library/Caches/Amber/.trial-anchor"));
+                files.push(home.join(".amber-trial-anchor"));
+            }
+        }
+        if files.is_empty() {
+            if let Some(parent) = db.data_dir.parent() {
+                files.push(parent.join("Amber").join(".trial-anchor"));
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                files.push(PathBuf::from(home).join(".amber-trial-anchor"));
+            }
+        }
+        Self { files, registry: cfg!(windows) }
+    }
+
+    fn read_all(&self) -> Vec<Anchor> {
+        let mut out = Vec::new();
+        for path in &self.files {
+            if let Some(a) = std::fs::read_to_string(path).ok().as_deref().and_then(decode_anchor) {
+                out.push(a);
+            }
+        }
+        if self.registry {
+            #[cfg(windows)]
+            if let Some(a) = reg_anchor::read().as_deref().and_then(decode_anchor) {
+                out.push(a);
+            }
+        }
+        out
+    }
+
+    /// Writes every copy that is missing, unreadable or different from `target`.
+    fn ensure(&self, target: Anchor) {
+        let text = encode_anchor(target);
+        for path in &self.files {
+            let current = std::fs::read_to_string(path).ok().as_deref().and_then(decode_anchor);
+            if current == Some(target) {
+                continue;
+            }
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, &text);
+        }
+        if self.registry {
+            #[cfg(windows)]
+            {
+                let current = reg_anchor::read().as_deref().and_then(decode_anchor);
+                if current != Some(target) {
+                    reg_anchor::write(&text);
+                }
+            }
+        }
+    }
+}
+
+/// Writes the trial anchor immediately (used by tests and by tooling that wants to seed state
+/// before the first status call).
+#[allow(dead_code)]
+fn seed_anchor_file(path: &Path, a: Anchor) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, encode_anchor(a));
+}
 
 /// Decoded contents of a signed license key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,28 +579,54 @@ fn read_setting(db: &Db, key: &str) -> Option<String> {
 
 /// Computes the license state for this installation and persists the trial start / monotonic
 /// "last seen" clock (so winding the system clock back neither extends the trial nor revives an
-/// expired key). `now_ms` is unix milliseconds.
+/// expired key, and deleting the database does not restart the trial). `now_ms` is unix
+/// milliseconds.
 pub fn status(db: &Db, machine_code: &str, now_ms: i64) -> LicenseStatus {
-    status_with(&LICENSE_PUBKEY, db, machine_code, now_ms)
+    status_full(&LICENSE_PUBKEY, db, machine_code, now_ms, &AnchorStore::system(db))
 }
 
+#[cfg(test)]
 fn status_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, now_ms: i64) -> LicenseStatus {
+    status_full(pubkey, db, machine_code, now_ms, &AnchorStore::disabled())
+}
+
+fn status_full(
+    pubkey: &[u8; 32],
+    db: &Db,
+    machine_code: &str,
+    now_ms: i64,
+    anchors: &AnchorStore,
+) -> LicenseStatus {
     let mc = normalize_machine_code(machine_code).unwrap_or_else(|| machine_code.trim().to_ascii_uppercase());
 
-    // Monotonic high-water mark of the wall clock. A clock rollback keeps the old value.
-    let last_seen = read_setting(db, SEEN_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    // Monotonic high-water mark of the wall clock, taken from the database *and* every anchor
+    // copy: deleting the database must not let the clock (and with it the trial) go back.
+    let db_seen = read_setting(db, SEEN_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let db_trial = read_setting(db, TRIAL_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let stored = anchors.read_all();
+    let mut last_seen = db_seen;
+    for a in &stored {
+        last_seen = last_seen.max(a.last_seen);
+    }
     let effective_now = now_ms.max(last_seen);
-    if effective_now != last_seen {
+    if effective_now != db_seen {
         let _ = db.set_setting(SEEN_SETTING, &effective_now.to_string());
     }
 
-    // Trial starts on the first launch of a licensed build and cannot be restarted by clearing
-    // the key (only clearing the app database would do that).
-    let mut trial_start = read_setting(db, TRIAL_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if trial_start <= 0 {
+    // Trial starts on the first launch of a licensed build; the earliest recorded start wins
+    // (database + anchors). A future-dated value — clock tampering or a crafted copy — is
+    // clamped to now instead of extending the trial.
+    let mut trial_start = db_trial;
+    for a in &stored {
+        trial_start = if trial_start <= 0 { a.trial_start } else { trial_start.min(a.trial_start) };
+    }
+    if trial_start <= 0 || trial_start > effective_now {
         trial_start = effective_now;
+    }
+    if trial_start != db_trial {
         let _ = db.set_setting(TRIAL_SETTING, &trial_start.to_string());
     }
+    anchors.ensure(Anchor { trial_start, last_seen: effective_now });
     let trial_ends_at = trial_start + TRIAL_DAYS * DAY_MS;
     let trial_active = effective_now < trial_ends_at;
     let trial_days_left = if trial_active {
@@ -468,31 +674,54 @@ fn status_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, now_ms: i64) -> L
 
 /// Verifies and stores a key. Returns the refreshed status or a user-facing error message.
 pub fn activate(db: &Db, key: &str, machine_code: &str, now_ms: i64) -> Result<LicenseStatus, String> {
-    activate_with(&LICENSE_PUBKEY, db, key, machine_code, now_ms)
+    activate_full(&LICENSE_PUBKEY, db, key, machine_code, now_ms, &AnchorStore::system(db))
 }
 
+#[cfg(test)]
 fn activate_with(pubkey: &[u8; 32], db: &Db, key: &str, machine_code: &str, now_ms: i64) -> Result<LicenseStatus, String> {
+    activate_full(pubkey, db, key, machine_code, now_ms, &AnchorStore::disabled())
+}
+
+fn activate_full(
+    pubkey: &[u8; 32],
+    db: &Db,
+    key: &str,
+    machine_code: &str,
+    now_ms: i64,
+    anchors: &AnchorStore,
+) -> Result<LicenseStatus, String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("请输入激活码".into());
     }
     // Ensure the monotonic clock mark is up to date before validating the expiry.
-    let _ = status_with(pubkey, db, machine_code, now_ms);
+    let _ = status_full(pubkey, db, machine_code, now_ms, anchors);
     let effective_now = read_setting(db, SEEN_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(now_ms);
     let mc = normalize_machine_code(machine_code).unwrap_or_default();
     verify_key_with(pubkey, key, &mc, effective_now / 1000)?;
     db.set_setting(KEY_SETTING, key).map_err(|e| format!("无法保存激活码：{e}"))?;
-    Ok(status_with(pubkey, db, machine_code, now_ms))
+    Ok(status_full(pubkey, db, machine_code, now_ms, anchors))
 }
 
 /// Removes the stored key from this computer (used before moving to a new PC).
 pub fn remove(db: &Db, machine_code: &str, now_ms: i64) -> LicenseStatus {
-    remove_with(&LICENSE_PUBKEY, db, machine_code, now_ms)
+    remove_full(&LICENSE_PUBKEY, db, machine_code, now_ms, &AnchorStore::system(db))
 }
 
+#[cfg(test)]
 fn remove_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, now_ms: i64) -> LicenseStatus {
+    remove_full(pubkey, db, machine_code, now_ms, &AnchorStore::disabled())
+}
+
+fn remove_full(
+    pubkey: &[u8; 32],
+    db: &Db,
+    machine_code: &str,
+    now_ms: i64,
+    anchors: &AnchorStore,
+) -> LicenseStatus {
     let _ = db.set_setting(KEY_SETTING, "");
-    status_with(pubkey, db, machine_code, now_ms)
+    status_full(pubkey, db, machine_code, now_ms, anchors)
 }
 
 /// Whether a Pro feature may be used right now.
@@ -502,7 +731,7 @@ pub fn feature_unlocked(st: &LicenseStatus, _feature: Feature) -> bool {
 
 /// Gate for Tauri commands: `Ok(())` while Pro is active (activated or in trial).
 pub fn require(db: &Db, machine_code: &str, feature: Feature) -> Result<(), String> {
-    require_with(&LICENSE_PUBKEY, db, machine_code, feature)
+    require_inner(&LICENSE_PUBKEY, db, machine_code, feature, &AnchorStore::system(db))
 }
 
 /// Whether `feature` is usable on this machine right now (activated or inside the trial).
@@ -512,8 +741,19 @@ pub fn feature_allowed(db: &Db, machine_code: &str, feature: Feature) -> bool {
     feature_unlocked(&st, feature)
 }
 
+#[cfg(test)]
 fn require_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, feature: Feature) -> Result<(), String> {
-    let st = status_with(pubkey, db, machine_code, now_ms());
+    require_inner(pubkey, db, machine_code, feature, &AnchorStore::disabled())
+}
+
+fn require_inner(
+    pubkey: &[u8; 32],
+    db: &Db,
+    machine_code: &str,
+    feature: Feature,
+    anchors: &AnchorStore,
+) -> Result<(), String> {
+    let st = status_full(pubkey, db, machine_code, now_ms(), anchors);
     if feature_unlocked(&st, feature) {
         return Ok(());
     }
@@ -842,5 +1082,178 @@ mod tests {
         sig.copy_from_slice(sig_vec.as_ref());
         let key = encode_key(&bytes, &sig);
         assert!(verify_key_with(&pk, &key, "", payload.issued_at).is_ok());
+    }
+
+    fn test_anchors(dir: &std::path::Path) -> AnchorStore {
+        AnchorStore {
+            files: vec![
+                dir.join("loc-a/.trial-anchor"),
+                dir.join("loc-b/.trial-anchor"),
+                dir.join("loc-c/.trial-anchor"),
+            ],
+            registry: false,
+        }
+    }
+
+    #[test]
+    fn trial_anchor_survives_database_deletion() {
+        let dir = temp_dir("anchor");
+        let db_dir = dir.join("data");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let anchors = test_anchors(&dir);
+        let pk = test_pubkey();
+        let mc = machine_code("anchor-fingerprint");
+        let t0: i64 = 1_790_000_000_000;
+        let day = 86_400_000i64;
+
+        // First launch starts the trial and mirrors it to every anchor copy.
+        let db = Db::open(&db_dir).unwrap();
+        let st = status_full(&pk, &db, &mc, t0, &anchors);
+        assert_eq!(st.state, "trial");
+        assert_eq!(st.trial_days_left, TRIAL_DAYS);
+        for path in &anchors.files {
+            assert!(path.exists(), "missing anchor {}", path.display());
+        }
+
+        // Deleting the whole database folder no longer restarts the trial.
+        drop(db);
+        std::fs::remove_dir_all(&db_dir).unwrap();
+        let db = Db::open(&db_dir).unwrap();
+        let st = status_full(&pk, &db, &mc, t0 + 3 * day, &anchors);
+        assert_eq!(st.state, "trial");
+        assert_eq!(st.trial_days_left, 4);
+        assert_eq!(read_setting(&db, TRIAL_SETTING), Some(t0.to_string()));
+
+        // After 7 days a freshly created database is still expired.
+        drop(db);
+        std::fs::remove_dir_all(&db_dir).unwrap();
+        let db = Db::open(&db_dir).unwrap();
+        let st = status_full(&pk, &db, &mc, t0 + TRIAL_DAYS * day, &anchors);
+        assert_eq!(st.state, "expired");
+        assert!(!st.pro);
+
+        // Winding the clock back with a fresh database does not revive it either.
+        drop(db);
+        std::fs::remove_dir_all(&db_dir).unwrap();
+        let db = Db::open(&db_dir).unwrap();
+        let st = status_full(&pk, &db, &mc, t0 + day, &anchors);
+        assert_eq!(st.state, "expired");
+        let err = require_inner(&pk, &db, &mc, Feature::UnlockExport, &anchors).unwrap_err();
+        assert!(err.contains("加密音乐解锁与导出"), "{err}");
+        assert!(err.contains("试用已结束"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trial_anchor_heals_missing_or_tampered_copies() {
+        let dir = temp_dir("anchor-heal");
+        let db_dir = dir.join("data");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let anchors = test_anchors(&dir);
+        let pk = test_pubkey();
+        let mc = machine_code("anchor-fingerprint-2");
+        let t0: i64 = 1_790_000_000_000;
+        let day = 86_400_000i64;
+
+        let db = Db::open(&db_dir).unwrap();
+        let _ = status_full(&pk, &db, &mc, t0, &anchors);
+
+        // One copy deleted, another edited by hand: only the signed copy remains trustworthy.
+        std::fs::remove_file(&anchors.files[0]).unwrap();
+        std::fs::write(&anchors.files[1], format!("{ANCHOR_MAGIC}|{}|{}|deadbeef", t0 + 9 * day, t0)).unwrap();
+        let before = std::fs::read_to_string(&anchors.files[2]).unwrap();
+        assert_eq!(decode_anchor(&before), Some(Anchor { trial_start: t0, last_seen: t0 }));
+
+        // Fresh database + the surviving copy -> trial continues, and all copies are rewritten.
+        drop(db);
+        std::fs::remove_dir_all(&db_dir).unwrap();
+        let db = Db::open(&db_dir).unwrap();
+        let now = t0 + 2 * day;
+        let st = status_full(&pk, &db, &mc, now, &anchors);
+        assert_eq!(st.state, "trial");
+        assert_eq!(st.trial_days_left, 5);
+        let expected = Anchor { trial_start: t0, last_seen: now };
+        for path in &anchors.files {
+            let text = std::fs::read_to_string(path).unwrap();
+            assert_eq!(decode_anchor(&text), Some(expected), "not healed: {}", path.display());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_trial_anchor_lives_outside_the_data_dir() {
+        let dir = temp_dir("anchor-system");
+        let db = Db::open(&dir).unwrap();
+        let store = AnchorStore::system(&db);
+        assert!(!store.files.is_empty(), "system store must have file locations");
+        for path in &store.files {
+            assert!(!path.starts_with(&db.data_dir), "anchor inside data dir: {}", path.display());
+            assert!(path.parent().is_some());
+        }
+        assert_eq!(store.registry, cfg!(windows));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Manual check against the real machine (`cargo test -p amber-core -- --ignored`): writes the
+    /// anchor to the actual %APPDATA% / %LOCALAPPDATA% / registry locations, verifies the
+    /// registry copy can be read back, then removes everything it created.
+    #[test]
+    #[ignore]
+    fn system_anchor_writes_real_locations() {
+        let dir = temp_dir("anchor-real");
+        let db = Db::open(&dir).unwrap();
+        let store = AnchorStore::system(&db);
+        let pk = test_pubkey();
+        let mc = machine_code("real-anchor-check");
+        let now = now_ms();
+        let st = status_full(&pk, &db, &mc, now, &store);
+        assert_eq!(st.state, "trial");
+        for path in &store.files {
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(decode_anchor(&text), Some(Anchor { trial_start: now, last_seen: now }));
+        }
+        #[cfg(windows)]
+        {
+            let reg = reg_anchor::read().expect("registry anchor missing");
+            assert_eq!(decode_anchor(&reg), Some(Anchor { trial_start: now, last_seen: now }));
+            use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+            use winreg::RegKey;
+            if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Amber", KEY_SET_VALUE) {
+                let _ = key.delete_value("TrialAnchor");
+            }
+        }
+        for path in &store.files {
+            let _ = std::fs::remove_file(path);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_dated_trial_anchor_is_clamped() {
+        let dir = temp_dir("anchor-future");
+        let db_dir = dir.join("data");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        let anchors = test_anchors(&dir);
+        let pk = test_pubkey();
+        let mc = machine_code("anchor-fingerprint-3");
+        let t0: i64 = 1_790_000_000_000;
+        let day = 86_400_000i64;
+
+        // Even a correctly signed copy claiming the trial starts years from now cannot
+        // stretch the trial: it is clamped to the current clock.
+        seed_anchor_file(&anchors.files[0], Anchor { trial_start: t0 + 3650 * day, last_seen: t0 });
+        let db = Db::open(&db_dir).unwrap();
+        let st = status_full(&pk, &db, &mc, t0, &anchors);
+        assert_eq!(st.state, "trial");
+        assert_eq!(st.trial_days_left, TRIAL_DAYS);
+        assert_eq!(st.trial_ends_at, t0 + TRIAL_DAYS * day);
+        assert_eq!(read_setting(&db, TRIAL_SETTING), Some(t0.to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
