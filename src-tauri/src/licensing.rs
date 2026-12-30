@@ -76,7 +76,7 @@ pub fn machine_code() -> String {
     license::machine_code(&fingerprint())
 }
 
-/// Current activation state of this installation (activated / unactivated).
+/// Current activation / trial state of this installation.
 #[tauri::command]
 pub async fn license_status(state: State<'_, AppState>) -> CmdResult<LicenseStatus> {
     let db = state.amber.db.lock().unwrap();
@@ -90,7 +90,7 @@ pub async fn license_activate(state: State<'_, AppState>, key: String) -> CmdRes
     license::activate(&db, &key, &machine_code(), now_ms())
 }
 
-/// Forgets the key stored on this computer; the app locks until a key is entered again.
+/// Forgets the key stored on this computer; the trial is not reset.
 #[tauri::command]
 pub async fn license_remove(state: State<'_, AppState>) -> CmdResult<LicenseStatus> {
     let db = state.amber.db.lock().unwrap();
