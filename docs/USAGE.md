@@ -39,7 +39,7 @@
 | 包 | 说明 |
 | --- | --- |
 | `Amber_0.1.0_x64-setup.exe` | NSIS 安装版（推荐），按提示安装，缺失 WebView2 会自动补齐 |
-| `Amber_0.1.0_x64_en-US.msi` | MSI 安装包，适合批量部署 |
+| `Amber_0.1.0_x64_zh-CN.msi` | MSI 安装包，适合批量部署 |
 | `Amber_0.1.0_x64_portable.exe` | 便携版，单个 exe，免安装 |
 
 安装后从开始菜单或桌面快捷方式启动「琥珀 Amber」。

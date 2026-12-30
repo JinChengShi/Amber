@@ -90,6 +90,11 @@
         "description": "琥珀 Amber 音频文件",
         "role": "Viewer"
       }
-    ]
+    ],
+    "windows": {
+      "wix": {
+        "language": "zh-CN"
+      }
+    }
   }
 }

@@ -104,10 +104,10 @@ jobs:
       - name: 安装 Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
 
-      - name: 构建通用二进制与 dmg
-        run: tauri build --target universal-apple-darwin
+      - name: 构建通用二进制（.app）
+        run: tauri build --target universal-apple-darwin --bundles app
 
-      - name: ad-hoc 重签名并重新打包 dmg
+      - name: ad-hoc 重签名并打包 dmg
         run: |
           set -euo pipefail
           VER=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
@@ -126,15 +126,19 @@ jobs:
           echo "--- 验签"
           codesign --verify --deep --strict --verbose=2 "$APP"
 
-          echo "--- 重新打包 dmg（带 Applications 快捷方式）"
+          echo "--- 打包 dmg（带 Applications 快捷方式）"
           STAGE=$(mktemp -d)
           cp -R "$APP" "$STAGE/"
           ln -s /Applications "$STAGE/Applications"
           mkdir -p "$BASE/dmg"
           OUT="$BASE/dmg/Amber_${VER}_universal.dmg"
           rm -f "$OUT"
-          hdiutil create -volname "Amber" -srcfolder "$STAGE" -ov -format UDZO "$OUT"
-          ls -lh "$OUT"
+          if hdiutil create -volname "Amber" -srcfolder "$STAGE" -ov -format UDZO "$OUT"; then
+            ls -lh "$OUT"
+          else
+            echo "hdiutil 打包失败，将由上传步骤回退为 zip"
+            rm -f "$OUT"
+          fi
 
       - name: 上传到 Release
         env:
