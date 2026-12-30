@@ -334,6 +334,38 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Batch variant of [addTrackToPlaylist]: appends every track not already in the playlist
+     * (duplicates inside [tracks] are collapsed too) and reports how many were added / skipped.
+     */
+    fun addTracksToPlaylist(playlistId: String, tracks: List<Track>) {
+        val playlist = repo.playlist(playlistId) ?: return
+        if (playlist.kind != PlaylistKind.USER) return
+        val numeric = playlistId.removePrefix("user:").toLongOrNull() ?: return
+        val seen = playlist.tracks.mapTo(HashSet()) { it.path }
+        val fresh = tracks.filter { it.path.isNotBlank() && seen.add(it.path) }
+        if (fresh.isEmpty()) {
+            val single = tracks.size <= 1
+            _messages.tryEmit(
+                if (single) "「${playlist.name}」里已经有这首歌了"
+                else "所选歌曲都已在「${playlist.name}」里了",
+            )
+            return
+        }
+        val updated = playlist.tracks + fresh
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.setPlaylistTracks(numeric, updated) }
+            val skipped = tracks.size - fresh.size
+            _messages.tryEmit(
+                when {
+                    tracks.size == 1 -> "已添加到歌单「${playlist.name}」"
+                    skipped > 0 -> "已添加 ${fresh.size} 首到歌单「${playlist.name}」（跳过 $skipped 首已存在）"
+                    else -> "已添加 ${fresh.size} 首到歌单「${playlist.name}」"
+                },
+            )
+        }
+    }
+
+    /**
      * Toggles the track in 我喜欢. [notify] is false when the caller already shows its own
      * in-page feedback (the now-playing screen), so no duplicate toast is queued for later.
      */

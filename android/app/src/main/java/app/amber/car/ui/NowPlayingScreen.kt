@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -236,12 +237,12 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     }
 
     var showQueue by remember { mutableStateOf(false) }
-    var addTarget by remember { mutableStateOf<Track?>(null) }
-    var createFor by remember { mutableStateOf<Track?>(null) }
+    var addTargets by remember { mutableStateOf<List<Track>?>(null) }
+    var createFor by remember { mutableStateOf<List<Track>?>(null) }
 
     BackHandler(enabled = createFor != null) { createFor = null }
-    BackHandler(enabled = createFor == null && addTarget != null) { addTarget = null }
-    BackHandler(enabled = createFor == null && addTarget == null && showQueue) { showQueue = false }
+    BackHandler(enabled = createFor == null && addTargets != null) { addTargets = null }
+    BackHandler(enabled = createFor == null && addTargets == null && showQueue) { showQueue = false }
     BackHandler(enabled = showEffects) { showEffects = false }
 
     // Kugou-style full-screen lyrics mode: only lyrics + spinning cover, all controls hidden.
@@ -252,13 +253,13 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     // Idle auto full-screen: any remote key / touch restarts the countdown; when the page sits
     // untouched for [AUTO_IMMERSIVE_MS] it enters the Kugou-style full-screen lyrics mode.
     var idleTick by remember { mutableStateOf(0) }
-    LaunchedEffect(idleTick, immersive, hasTrack, showQueue, addTarget, createFor, showEffects) {
+    LaunchedEffect(idleTick, immersive, hasTrack, showQueue, addTargets, createFor, showEffects) {
         if (immersive || !hasTrack) return@LaunchedEffect
-        if (showQueue || addTarget != null || createFor != null || showEffects) return@LaunchedEffect
+        if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
         delay(AUTO_IMMERSIVE_MS)
         immersive = true
     }
-    BackHandler(enabled = immersive && createFor == null && addTarget == null && showQueue == false && !showEffects) {
+    BackHandler(enabled = immersive && createFor == null && addTargets == null && showQueue == false && !showEffects) {
         immersive = false
     }
 
@@ -288,8 +289,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     }
     // If the focused control disappears (e.g. 「重新搜索歌词」 while lyrics finish loading), pull
     // focus back to a stable control so the remote keeps driving the page and the idle timer works.
-    LaunchedEffect(immersive, controlsFocused, immersiveFocused, lyrics, hasTrack, showQueue, addTarget, createFor, showEffects) {
-        if (showQueue || addTarget != null || createFor != null || showEffects) return@LaunchedEffect
+    LaunchedEffect(immersive, controlsFocused, immersiveFocused, lyrics, hasTrack, showQueue, addTargets, createFor, showEffects) {
+        if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
         delay(180)
         if (immersive) {
             if (!immersiveFocused) runCatching { immersiveFocus.requestFocus() }
@@ -406,7 +407,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onCycleMode = onCycleMode,
                     onOpenEffects = { showEffects = true },
                     effectsOn = SoundEffects.find(effectId)?.id != "off",
-                    onAddToPlaylist = { currentTrack?.let { addTarget = it } },
+                    onAddToPlaylist = { currentTrack?.let { addTargets = listOf(it) } },
                     liked = liked,
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
@@ -430,7 +431,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onCycleMode = onCycleMode,
                     onOpenEffects = { showEffects = true },
                     effectsOn = SoundEffects.find(effectId)?.id != "off",
-                    onAddToPlaylist = { currentTrack?.let { addTarget = it } },
+                    onAddToPlaylist = { currentTrack?.let { addTargets = listOf(it) } },
                     liked = liked,
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
@@ -449,25 +450,31 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     vm.playQueueIndex(index)
                     showQueue = false
                 },
-                onAdd = { addTarget = it },
+                onAdd = { addTargets = listOf(it) },
             )
         }
 
-        addTarget?.let { target ->
+        addTargets?.let { targets ->
             AddToPlaylistDialog(
-                track = target,
+                tracks = targets,
                 playlists = userPlaylists,
-                onDismiss = { addTarget = null },
+                onDismiss = { addTargets = null },
                 onPick = { playlist ->
-                    val exists = playlist.tracks.any { it.path == target.path }
-                    notice = if (exists) "「${playlist.name}」里已经有这首歌了"
-                    else "已添加到歌单「${playlist.name}」"
-                    vm.addTrackToPlaylist(playlist.id, target)
-                    addTarget = null
+                    val single = targets.singleOrNull()
+                    if (single != null) {
+                        val exists = playlist.tracks.any { it.path == single.path }
+                        notice = if (exists) "「${playlist.name}」里已经有这首歌了"
+                        else "已添加到歌单「${playlist.name}」"
+                        vm.addTrackToPlaylist(playlist.id, single)
+                    } else {
+                        // Batch add reports its own result through vm.messages (shown as notice).
+                        vm.addTracksToPlaylist(playlist.id, targets)
+                    }
+                    addTargets = null
                 },
                 onCreateNew = {
-                    addTarget = null
-                    createFor = target
+                    addTargets = null
+                    createFor = targets
                 },
             )
         }
@@ -489,14 +496,19 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         }
     }
 
-    createFor?.let { target ->
+    createFor?.let { targets ->
         CreatePlaylistDialog(
             onDismiss = { createFor = null },
             onCreate = { name ->
                 createFor = null
+                val single = targets.singleOrNull()
                 vm.createPlaylist(name) { id ->
-                    vm.addTrackToPlaylist(id, target)
-                    notice = "已添加到新歌单「${name.trim()}」"
+                    if (single != null) {
+                        vm.addTrackToPlaylist(id, single)
+                        notice = "已添加到新歌单「${name.trim()}」"
+                    } else {
+                        vm.addTracksToPlaylist(id, targets)
+                    }
                 }
             },
         )
@@ -632,59 +644,68 @@ private fun CompactPlayer(
     onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
 ) {
-    Column(
+    Box(
         Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp).clipToBounds(),
     ) {
-        PlayerTopBar(
-            hasTrack = hasTrack,
-            queueSize = player.queue.size,
-            liked = liked,
-            onToggleLike = onToggleLike,
-            onEnterImmersive = onEnterImmersive,
-            onBack = onBack,
-            onOpenQueue = onOpenQueue,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                TrackHeader(
-                    player = player,
-                    hasTrack = hasTrack,
-                    lyrics = lyrics,
-                    titleSize = 24,
-                    onSwitchLyrics = onSwitchLyrics,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            VinylDisc(cover = cover, size = 124.dp, playing = hasTrack && player.isPlaying)
+        // Portrait / narrow layout: the album disc spins at the bottom as a translucent backdrop
+        // behind the lyrics instead of sitting above them (the header takes the full width).
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val backdropSize = maxWidth
+            VinylDisc(
+                cover = cover,
+                size = backdropSize,
+                playing = hasTrack && player.isPlaying,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .offset(y = backdropSize * 0.46f)
+                    .graphicsLayer { alpha = 0.34f },
+            )
         }
-        Spacer(Modifier.height(8.dp))
-        LyricsPanel(
-            lyrics = lyrics,
-            lines = lines,
-            synced = synced,
-            currentLine = currentLine,
-            hasTrack = hasTrack,
-            listState = listState,
-            onRetry = onRetry,
-            activeSize = 19,
-            idleSize = 15,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-        Spacer(Modifier.height(4.dp))
-        ProgressRow(player = player, vm = vm)
-        Spacer(Modifier.height(4.dp))
-        ControlsRow(
-            player = player,
-            vm = vm,
-            playFocus = playFocus,
-            onCycleMode = onCycleMode,
-            onOpenEffects = onOpenEffects,
-            effectsOn = effectsOn,
-            onAddToPlaylist = onAddToPlaylist,
-            hasTrack = hasTrack,
-            compact = true,
-        )
+        Column(Modifier.fillMaxSize()) {
+            PlayerTopBar(
+                hasTrack = hasTrack,
+                queueSize = player.queue.size,
+                liked = liked,
+                onToggleLike = onToggleLike,
+                onEnterImmersive = onEnterImmersive,
+                onBack = onBack,
+                onOpenQueue = onOpenQueue,
+            )
+            Spacer(Modifier.height(8.dp))
+            TrackHeader(
+                player = player,
+                hasTrack = hasTrack,
+                lyrics = lyrics,
+                titleSize = 24,
+                onSwitchLyrics = onSwitchLyrics,
+            )
+            Spacer(Modifier.height(8.dp))
+            LyricsPanel(
+                lyrics = lyrics,
+                lines = lines,
+                synced = synced,
+                currentLine = currentLine,
+                hasTrack = hasTrack,
+                listState = listState,
+                onRetry = onRetry,
+                activeSize = 19,
+                idleSize = 15,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            Spacer(Modifier.height(4.dp))
+            ProgressRow(player = player, vm = vm)
+            Spacer(Modifier.height(4.dp))
+            ControlsRow(
+                player = player,
+                vm = vm,
+                playFocus = playFocus,
+                onCycleMode = onCycleMode,
+                onOpenEffects = onOpenEffects,
+                effectsOn = effectsOn,
+                onAddToPlaylist = onAddToPlaylist,
+                hasTrack = hasTrack,
+                compact = true,
+            )
+        }
     }
 }
 
@@ -848,7 +869,12 @@ private fun TagChip(text: String) {
 }
 
 @Composable
-private fun VinylDisc(cover: ImageBitmap?, size: Dp, playing: Boolean) {
+private fun VinylDisc(
+    cover: ImageBitmap?,
+    size: Dp,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+) {
     // Frame-driven spin: the player position is only polled a few times per second, which made the
     // disc advance in visible steps; withFrameNanos gives a smooth vsync-paced rotation while
     // playing and freezes at the current angle when paused.
@@ -863,7 +889,7 @@ private fun VinylDisc(cover: ImageBitmap?, size: Dp, playing: Boolean) {
             angle = (angle + dtMs * (360f / 42000f)) % 360f
         }
     }
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
         // The whole record — grooves, cover label and spindle hole — spins together, like Kugou.
         Box(
             Modifier.fillMaxSize().graphicsLayer { rotationZ = angle },
@@ -1011,12 +1037,19 @@ private fun ImmersivePlayer(
                 }
             }
         } else {
-            Column(
-                Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                VinylDisc(cover = cover, size = 190.dp, playing = playing)
-                Spacer(Modifier.height(18.dp))
+            // Portrait full-screen lyrics: the disc spins at the bottom as a backdrop.
+            Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val backdropSize = maxWidth
+                    VinylDisc(
+                        cover = cover,
+                        size = backdropSize,
+                        playing = playing,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .offset(y = backdropSize * 0.48f)
+                            .graphicsLayer { alpha = 0.42f },
+                    )
+                }
                 LyricsPanel(
                     lyrics = lyrics,
                     lines = lines,
@@ -1027,7 +1060,7 @@ private fun ImmersivePlayer(
                     onRetry = onRetry,
                     activeSize = 22,
                     idleSize = 17,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }
@@ -1605,8 +1638,8 @@ private fun QueueRow(
 // ------------------------------------------------------------------ add to playlist sheet
 
 @Composable
-private fun AddToPlaylistDialog(
-    track: Track,
+internal fun AddToPlaylistDialog(
+    tracks: List<Track>,
     playlists: List<Playlist>,
     onDismiss: () -> Unit,
     onPick: (Playlist) -> Unit,
@@ -1639,7 +1672,8 @@ private fun AddToPlaylistDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "把「${track.displayTitle}」添加到…",
+                                if (tracks.size == 1) "把「${tracks.first().displayTitle}」添加到…"
+                                else "把这 ${tracks.size} 首歌曲添加到…",
                                 color = TextMain.copy(alpha = 0.55f),
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -1665,7 +1699,7 @@ private fun AddToPlaylistDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "还没有自建歌单\n点下方按钮新建一个并添加这首歌",
+                                "还没有自建歌单\n点下方按钮新建一个并添加" + if (tracks.size > 1) "这些歌曲" else "这首歌",
                                 color = TextMain.copy(alpha = 0.55f),
                                 fontSize = 13.sp,
                                 lineHeight = 20.sp,

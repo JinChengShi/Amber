@@ -255,6 +255,8 @@ fun DetailPane(
     onOpenStorage: (() -> Unit)? = null,
     likedPaths: Set<String> = emptySet(),
     onToggleLike: ((Track) -> Unit)? = null,
+    onAddToPlaylist: ((Track) -> Unit)? = null,
+    onBatchAddToPlaylist: ((List<Track>) -> Unit)? = null,
     onClearRecent: (() -> Unit)? = null,
     onOpenDirectories: (() -> Unit)? = null,
     tabBar: (@Composable () -> Unit)? = null,
@@ -274,6 +276,20 @@ fun DetailPane(
         } else {
             playlist.tracks.withIndex().filter { (_, track) -> LibraryGroups.trackMatches(track, trimmedQuery) }
         }
+    }
+    // Multi-select lives in the list page itself: 「全选」 selects everything currently shown so
+    // the songs can be batch-added to a user playlist (rows then toggle instead of playing).
+    var selecting by remember(playlist.id) { mutableStateOf(false) }
+    var selectedPaths by remember(playlist.id) { mutableStateOf(setOf<String>()) }
+    val selectedTracks = remember(playlist.tracks, selectedPaths) {
+        playlist.tracks.filter { it.path in selectedPaths }
+    }
+    val allFilteredSelected =
+        filtered.isNotEmpty() && filtered.all { it.value.path in selectedPaths }
+
+    fun leaveSelecting() {
+        selecting = false
+        selectedPaths = emptySet()
     }
     LaunchedEffect(playlist.id, playlist.kind, showBack, tv) {
         if (tv && showBack) {
@@ -334,6 +350,36 @@ fun DetailPane(
                 if (onOpenDirectories != null) {
                     SoftButton("目录", onClick = onOpenDirectories, enabled = playlist.tracks.isNotEmpty())
                 }
+                if (onBatchAddToPlaylist != null && playlist.tracks.isNotEmpty()) {
+                    if (!selecting) {
+                        SoftButton(
+                            "全选",
+                            onClick = {
+                                selecting = true
+                                selectedPaths = filtered.map { it.value.path }.toSet()
+                            },
+                        )
+                    } else {
+                        SoftButton(
+                            if (allFilteredSelected) "取消全选" else "全选",
+                            onClick = {
+                                val paths = filtered.map { it.value.path }.toSet()
+                                selectedPaths = if (allFilteredSelected) selectedPaths - paths else selectedPaths + paths
+                            },
+                        )
+                        SoftButton(
+                            "添加到歌单 (${selectedTracks.size})",
+                            enabled = selectedTracks.isNotEmpty(),
+                            onClick = {
+                                if (selectedTracks.isNotEmpty()) {
+                                    onBatchAddToPlaylist(selectedTracks)
+                                    leaveSelecting()
+                                }
+                            },
+                        )
+                        SoftButton("取消", onClick = { leaveSelecting() })
+                    }
+                }
                 if (onExport != null && playlist.tracks.isNotEmpty()) {
                     SoftButton(
                         if (proUnlocked) "导出歌单" else "导出歌单 · 专业版",
@@ -360,6 +406,16 @@ fun DetailPane(
                     }
                     PlaylistKind.GROUP -> Unit
                 }
+            }
+            if (selecting) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "已选 ${selectedTracks.size} 首 · 点歌曲勾选 / 取消勾选，点「添加到歌单」可批量加入歌单",
+                    color = Amber.copy(alpha = 0.92f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (searchable && playlist.tracks.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -502,8 +558,21 @@ fun DetailPane(
                             track = track,
                             current = entry.index == currentIndex,
                             liked = track.path in likedPaths,
-                            onToggleLike = onToggleLike?.let { toggle -> { toggle(track) } },
-                            onClick = { onPlayIndex(entry.index) },
+                            onToggleLike = if (selecting) null else onToggleLike?.let { toggle -> { toggle(track) } },
+                            onAddToPlaylist = if (selecting) null else onAddToPlaylist?.let { add -> { add(track) } },
+                            selecting = selecting,
+                            selected = track.path in selectedPaths,
+                            onClick = {
+                                if (selecting) {
+                                    selectedPaths = if (track.path in selectedPaths) {
+                                        selectedPaths - track.path
+                                    } else {
+                                        selectedPaths + track.path
+                                    }
+                                } else {
+                                    onPlayIndex(entry.index)
+                                }
+                            },
                             focusRequester = if (position == 0) firstRowFocus else null,
                         )
                     }
@@ -560,6 +629,9 @@ private fun TrackRow(
     onClick: () -> Unit,
     liked: Boolean = false,
     onToggleLike: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    selecting: Boolean = false,
+    selected: Boolean = false,
     focusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -570,16 +642,36 @@ private fun TrackRow(
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged { focused = it.isFocused }
                 .then(if (focused) Modifier.border(2.dp, Amber, shape) else Modifier)
-                .background(if (current) Amber.copy(alpha = 0.09f) else Color.Transparent)
+                .background(
+                    when {
+                        selecting && selected -> Amber.copy(alpha = 0.12f)
+                        current -> Amber.copy(alpha = 0.09f)
+                        else -> Color.Transparent
+                    },
+                )
                 .clickable(onClick = onClick)
                 .padding(horizontal = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(40.dp), contentAlignment = Alignment.CenterStart) {
-                if (current) {
-                    Icon(AppIcons.Play, contentDescription = "正在播放", tint = Amber, modifier = Modifier.size(16.dp))
-                } else {
-                    Text("${index + 1}", color = TextDim, fontSize = 14.sp)
+            if (selecting) {
+                Box(Modifier.width(40.dp), contentAlignment = Alignment.CenterStart) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = Amber,
+                            uncheckedColor = TextDim.copy(alpha = 0.7f),
+                            checkmarkColor = OnAccent,
+                        ),
+                    )
+                }
+            } else {
+                Box(Modifier.width(40.dp), contentAlignment = Alignment.CenterStart) {
+                    if (current) {
+                        Icon(AppIcons.Play, contentDescription = "正在播放", tint = Amber, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text("${index + 1}", color = TextDim, fontSize = 14.sp)
+                    }
                 }
             }
             Column(Modifier.weight(1f)) {
@@ -606,6 +698,16 @@ private fun TrackRow(
                 color = TextDim,
                 fontSize = 13.sp,
             )
+            if (onAddToPlaylist != null) {
+                IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(44.dp).focusRing(CircleShape)) {
+                    Icon(
+                        imageVector = AppIcons.Plus,
+                        contentDescription = "添加到歌单",
+                        tint = TextDim,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             if (onToggleLike != null) {
                 IconButton(onClick = onToggleLike, modifier = Modifier.size(44.dp).focusRing(CircleShape)) {
                     Icon(

@@ -46,6 +46,7 @@ import app.amber.car.data.LibraryGroups
 import app.amber.car.data.MediaIndex
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
+import app.amber.car.data.Track
 import app.amber.car.license.LicenseStore
 import app.amber.car.playback.PlayerViewModel
 import app.amber.car.playback.SoundEffects
@@ -191,6 +192,9 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
     val scope = rememberCoroutineScope()
     var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+    // Tracks waiting to be added to a user playlist (row ＋ button or 「全选」 batch selection).
+    var addToPlaylistTracks by remember { mutableStateOf<List<Track>?>(null) }
+    var createThenAddTracks by remember { mutableStateOf<List<Track>?>(null) }
     val writePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { ok ->
@@ -302,6 +306,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
 
     val playlists = lib.playlists
+    val userPlaylists = playlists.filter { it.kind == PlaylistKind.USER }
     val allPlaylist = playlists.firstOrNull { it.id == Playlist.ID_ALL }
     val hubPlaylists = playlists.filter { it.id != Playlist.ID_ALL }
     val detailPlaylist = detailPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
@@ -569,6 +574,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onRescan = { vm.scanLibrary() },
                             likedPaths = likedPaths,
                             onToggleLike = { vm.toggleLike(it) },
+                            onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                            onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (showDirectories) {
@@ -592,6 +599,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onRescan = { vm.scanLibrary() },
                             likedPaths = likedPaths,
                             onToggleLike = { vm.toggleLike(it) },
+                            onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                            onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (detailPlaylist != null) {
@@ -621,6 +630,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onOpenStorage = openStorage,
                             likedPaths = likedPaths,
                             onToggleLike = { vm.toggleLike(it) },
+                            onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                            onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -635,6 +646,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onRescan = { vm.scanLibrary() },
                                 likedPaths = likedPaths,
                                 onToggleLike = { vm.toggleLike(it) },
+                                onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                                onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                                 modifier = Modifier.fillMaxSize(),
                             )
                             PAGE_RECENT -> DetailPane(
@@ -647,6 +660,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onRescan = { vm.scanLibrary() },
                                 likedPaths = likedPaths,
                                 onToggleLike = { vm.toggleLike(it) },
+                                onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                                onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                                 onClearRecent = { vm.clearRecent() },
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -688,6 +703,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     onOpenStorage = openStorage,
                                     likedPaths = likedPaths,
                                     onToggleLike = { vm.toggleLike(it) },
+                                    onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                                    onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                                     tabBar = localTabs,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -783,6 +800,34 @@ private fun LibraryContent(vm: PlayerViewModel) {
                     detailPlaylistId = null
                 }
                 deleteId = null
+            },
+        )
+    }
+
+    addToPlaylistTracks?.let { tracks ->
+        BackHandler { addToPlaylistTracks = null }
+        AddToPlaylistDialog(
+            tracks = tracks,
+            playlists = userPlaylists,
+            onDismiss = { addToPlaylistTracks = null },
+            onPick = { playlist ->
+                vm.addTracksToPlaylist(playlist.id, tracks)
+                addToPlaylistTracks = null
+            },
+            onCreateNew = {
+                addToPlaylistTracks = null
+                createThenAddTracks = tracks
+            },
+        )
+    }
+    createThenAddTracks?.let { tracks ->
+        CreatePlaylistDialog(
+            onDismiss = { createThenAddTracks = null },
+            onCreate = { name ->
+                createThenAddTracks = null
+                vm.createPlaylist(name) { id ->
+                    vm.addTracksToPlaylist(id, tracks)
+                }
             },
         )
     }
