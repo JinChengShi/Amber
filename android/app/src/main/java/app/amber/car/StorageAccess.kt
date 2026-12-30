@@ -26,12 +26,22 @@ object StorageAccess {
     private const val KEY_RESTRICTED = "restricted_mode"
     private const val KEY_MANUAL_DIRS = "manual_dirs"
 
-    fun mediaPermission(): String =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_AUDIO
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
+    /**
+     * Runtime permission that gates storage reads. The app targets API 29 (legacy storage), so the
+     * classic READ_EXTERNAL_STORAGE permission is the right one on every Android version; on
+     * Android 13+ the system keeps honouring it for apps that target Android 12L or lower.
+     */
+    fun mediaPermission(): String = Manifest.permission.READ_EXTERNAL_STORAGE
+
+    /**
+     * True when the process runs in the legacy storage model (targetSdk <= 29 and
+     * requestLegacyExternalStorage="true"), which gives raw filesystem access to internal storage
+     * and USB / SD volumes with just READ_EXTERNAL_STORAGE — exactly what Android 11 TV firmware
+     * without an "All files access" screen needs. On Android 10 (API 29) this is also legacy.
+     */
+    fun usesLegacyStorage(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            context.applicationInfo.targetSdkVersion <= Build.VERSION_CODES.Q
 
     /** Absolute directory paths the user picked in the in-app folder browser (for projectors without SAF). */
     fun manualDirs(context: Context): List<String> =
@@ -63,13 +73,19 @@ object StorageAccess {
     fun hasMediaPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, mediaPermission()) == PackageManager.PERMISSION_GRANTED
 
-    /** True when the app may walk the filesystem tree (all-files access / legacy storage). */
-    fun hasFullAccess(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+    /**
+     * True when the app may walk the filesystem tree. With legacy storage (targetSdk 29) the
+     * READ_EXTERNAL_STORAGE grant is enough on Android 10+; on newer Android with scoped storage
+     * (if legacy is ever turned off) it falls back to the all-files-app-access check.
+     */
+    fun hasFullAccess(context: Context): Boolean {
+        if (usesLegacyStorage(context) && hasMediaPermission(context)) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
         } else {
             hasMediaPermission(context)
         }
+    }
 
     fun isRestrictedMode(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

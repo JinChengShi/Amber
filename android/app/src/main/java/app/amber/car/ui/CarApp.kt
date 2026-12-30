@@ -98,17 +98,24 @@ fun CarApp(vm: PlayerViewModel) {
 
     AmberCarTheme {
         if (!granted) {
+            // Legacy storage (targetSdk 29 + requestLegacyExternalStorage) gives full raw read
+            // access to internal storage and USB drives with just READ_EXTERNAL_STORAGE, so the
+            // permission screen only needs the normal runtime permission dialog — no All-files
+            // settings screen (missing on many TVs / projectors) and no restricted mode.
+            val legacy = StorageAccess.usesLegacyStorage(context)
             PermissionScreen(
-                supportsRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+                supportsRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !legacy,
                 onRequestAllFiles = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !legacy) {
                         StorageAccess.openAllFilesSettings(context)
                     } else {
-                        legacyPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        legacyPermissionLauncher.launch(StorageAccess.mediaPermission())
                     }
                 },
                 onRestricted = {
-                    if (StorageAccess.hasMediaPermission(context)) {
+                    if (legacy) {
+                        legacyPermissionLauncher.launch(StorageAccess.mediaPermission())
+                    } else if (StorageAccess.hasMediaPermission(context)) {
                         StorageAccess.setRestrictedMode(context, true)
                         granted = true
                     } else {

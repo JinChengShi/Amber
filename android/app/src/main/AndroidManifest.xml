@@ -2,10 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Read audio files and M3U/M3U8 playlists from internal storage and USB drives. -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
+    <!-- Read audio files and M3U/M3U8 playlists from internal storage and USB drives.
+         No maxSdkVersion: with targetSdk 29 this permission keeps working (legacy storage) on
+         every Android version, including Android 13+ where it is mapped for legacy apps. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"

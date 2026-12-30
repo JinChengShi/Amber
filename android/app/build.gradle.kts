@@ -11,9 +11,14 @@ android {
     defaultConfig {
         applicationId = "app.amber.car"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 11
-        versionName = "0.2.9"
+        // Kept at Android 10 (API 29) on purpose: with requestLegacyExternalStorage="true" the
+        // app gets the legacy storage model on Android 11 TV / projector firmware that has NO
+        // "All files access" toggle and NO system file picker. With targetSdk 30+ those devices
+        // enforce scoped storage, under which USB volumes are completely invisible to third-party
+        // apps (0 files from a folder that clearly has thousands of songs / the .lic file).
+        targetSdk = 29
+        versionCode = 12
+        versionName = "0.3.0"
     }
 
     buildTypes {
@@ -43,6 +48,11 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+    lint {
+        // targetSdk is pinned to 29 on purpose (legacy storage for Android 11 TV / projector
+        // firmware without an "All files access" toggle); the app is sideloaded, not on Play.
+        disable += "ExpiredTargetSdkVersion"
     }
 }
 

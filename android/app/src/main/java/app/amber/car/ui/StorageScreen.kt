@@ -76,6 +76,7 @@ fun StorageScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val legacyStorage = remember { StorageAccess.usesLegacyStorage(context) }
     val clipboard = remember(context) {
         context.getSystemService(android.content.ClipboardManager::class.java)
     }
@@ -167,12 +168,21 @@ fun StorageScreen(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "如果自动扫描没有发现 U 盘歌曲，请按顺序尝试：\n" +
-                    "① 点「授予全部文件权限」，在系统设置里打开 Amber 的开关（U 盘歌曲和 .lic 许可文件都需要它）；\n" +
-                    "② 系统设置里没有这个开关时，点「用系统媒体库扫描 U 盘」，让系统把 U 盘歌曲登记进媒体库；\n" +
-                    "③ 仍不行可点「选择 U 盘文件夹」手动选目录，或把歌曲复制到本机存储的 Music 文件夹；\n" +
-                    "④ 点「复制诊断信息」把内容发给客服定位。\n" +
-                    "提示：如果 U 盘文件夹能进去却显示没有歌曲/许可文件，通常是受限模式隐藏了文件，并不是文件不存在。",
+                if (legacyStorage) {
+                    "已启用旧版存储兼容（targetSdk 29）：应用可直接读取本机存储与 U 盘里的歌曲、歌单和 .lic 许可文件，" +
+                        "无需「所有文件访问权限」。如果 U 盘歌曲仍未出现：\n" +
+                        "① 重新插拔 U 盘后点「重新扫描」；\n" +
+                        "② 点「选择 U 盘文件夹」手动选中 U 盘里的音乐目录；\n" +
+                        "③ 仍不行可点「用系统媒体库扫描 U 盘」；\n" +
+                        "④ 点「复制诊断信息」把内容发给客服定位。"
+                } else {
+                    "如果自动扫描没有发现 U 盘歌曲，请按顺序尝试：\n" +
+                        "① 点「授予全部文件权限」，在系统设置里打开 Amber 的开关（U 盘歌曲和 .lic 许可文件都需要它）；\n" +
+                        "② 系统设置里没有这个开关时，点「用系统媒体库扫描 U 盘」，让系统把 U 盘歌曲登记进媒体库；\n" +
+                        "③ 仍不行可点「选择 U 盘文件夹」手动选目录，或把歌曲复制到本机存储的 Music 文件夹；\n" +
+                        "④ 点「复制诊断信息」把内容发给客服定位。\n" +
+                        "提示：如果 U 盘文件夹能进去却显示没有歌曲/许可文件，通常是受限模式隐藏了文件，并不是文件不存在。"
+                },
                 color = TextMain,
                 fontSize = 15.sp,
                 lineHeight = 24.sp,
@@ -298,7 +308,11 @@ fun StorageScreen(
                     Text(
                         "当前模式：" + when {
                             state.manualFolders -> "仅已选文件夹（手动选择）"
-                            full -> "全部文件访问（可直接遍历存储）"
+                            full -> if (StorageAccess.usesLegacyStorage(context)) {
+                                "旧版存储兼容（可直接读取本机与 U 盘文件）"
+                            } else {
+                                "全部文件访问（可直接遍历存储）"
+                            }
                             restrictedMode -> "受限模式（没有全部文件访问权限，仍会遍历存储目录并读取系统媒体库）"
                             else -> "媒体权限模式"
                         },

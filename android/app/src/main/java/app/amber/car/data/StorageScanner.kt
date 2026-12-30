@@ -64,8 +64,13 @@ class StorageScanner(private val context: Context) {
         val diag = ArrayList<String>()
         val fullAccess = StorageAccess.hasFullAccess(context)
         val restricted = !fullAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val versionName = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+        diag += "Amber 版本：${versionName.ifBlank { "未知" }}（targetSdk ${context.applicationInfo.targetSdkVersion}）"
         diag += "设备：${Build.MANUFACTURER} ${Build.MODEL}"
         diag += "系统：Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）"
+        diag += "旧版存储兼容（targetSdk 29）：${yesNo(StorageAccess.usesLegacyStorage(context))}"
         diag += "全部文件访问：${yesNo(fullAccess)}"
         diag += "受限模式：${yesNo(restricted && StorageAccess.isRestrictedMode(context))}"
         diag += "媒体权限（${StorageAccess.mediaPermission().substringAfterLast('.')}）：${yesNo(StorageAccess.hasMediaPermission(context))}"
