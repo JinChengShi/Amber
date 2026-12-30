@@ -138,12 +138,20 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     }
     var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
     var showEffects by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2200)
+            notice = null
+        }
+    }
 
     val trackKey = listOf(
         path.orEmpty(), player.title, player.artist, player.album, player.durationMs.toString(),
     ).joinToString("|")
     var lyrics by remember(trackKey) { mutableStateOf<LyricsState>(LyricsState.Idle) }
     var retry by remember(trackKey) { mutableStateOf(0) }
+    var lyricsShift by remember(trackKey) { mutableStateOf(0) }
     LaunchedEffect(trackKey, retry, hasTrack) {
         if (!hasTrack) {
             lyrics = LyricsState.Idle
@@ -164,6 +172,32 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                 durationMs = player.durationMs,
                 path = path,
             )
+        }
+    }
+    // 「更新」 next to the online-lyrics source chip: re-query the next online provider.
+    // Keep the current lyrics visible while the next provider is queried so the chip stays
+    // focused on a TV remote instead of disappearing mid-switch.
+    LaunchedEffect(lyricsShift) {
+        if (lyricsShift == 0 || !hasTrack) return@LaunchedEffect
+        val before = (lyrics as? LyricsState.Ready)?.source
+        val next = withContext(Dispatchers.IO) {
+            LyricsRepository.switchSource(
+                cacheKey = trackKey,
+                title = player.title,
+                artist = player.artist,
+                album = player.album,
+                durationMs = player.durationMs,
+                path = path,
+            )
+        }
+        lyrics = next
+        val after = (next as? LyricsState.Ready)?.source
+        notice = when {
+            next is LyricsState.Ready && after != before ->
+                "歌词源已切换到 ${after.orEmpty().removePrefix("在线歌词 · ")}"
+            next is LyricsState.Ready -> "其他歌词源暂未找到歌词，当前仍为 ${after.orEmpty().removePrefix("在线歌词 · ")}"
+            next is LyricsState.Missing -> next.message
+            else -> null
         }
     }
 
@@ -192,13 +226,6 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     var showQueue by remember { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<Track?>(null) }
     var createFor by remember { mutableStateOf<Track?>(null) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(notice) {
-        if (notice != null) {
-            delay(2200)
-            notice = null
-        }
-    }
 
     BackHandler(enabled = createFor != null) { createFor = null }
     BackHandler(enabled = createFor == null && addTarget != null) { addTarget = null }
@@ -337,6 +364,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
                     onRetry = { retry++ },
+                    onSwitchLyrics = { lyricsShift++ },
                     vm = vm,
                 )
             } else {
@@ -360,6 +388,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
                     onRetry = { retry++ },
+                    onSwitchLyrics = { lyricsShift++ },
                     vm = vm,
                 )
             }
@@ -461,6 +490,7 @@ private fun WidePlayer(
     onToggleLike: () -> Unit,
     onEnterImmersive: () -> Unit,
     onRetry: () -> Unit,
+    onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
 ) {
     Column(
@@ -486,6 +516,7 @@ private fun WidePlayer(
                         hasTrack = hasTrack,
                         lyrics = lyrics,
                         titleSize = 32,
+                        onSwitchLyrics = onSwitchLyrics,
                     )
                     Spacer(Modifier.height(10.dp))
                     LyricsPanel(
@@ -551,6 +582,7 @@ private fun CompactPlayer(
     onToggleLike: () -> Unit,
     onEnterImmersive: () -> Unit,
     onRetry: () -> Unit,
+    onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
 ) {
     Column(
@@ -573,6 +605,7 @@ private fun CompactPlayer(
                     hasTrack = hasTrack,
                     lyrics = lyrics,
                     titleSize = 24,
+                    onSwitchLyrics = onSwitchLyrics,
                 )
             }
             Spacer(Modifier.width(10.dp))
@@ -664,6 +697,7 @@ private fun TrackHeader(
     hasTrack: Boolean,
     lyrics: LyricsState,
     titleSize: Int,
+    onSwitchLyrics: () -> Unit,
 ) {
     Column {
         Text(
@@ -690,16 +724,60 @@ private fun TrackHeader(
         )
         if (hasTrack) {
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val isMedia = player.currentPath?.startsWith("content://") == true
                 TagChip(if (isMedia) "媒体库歌曲" else "本地歌曲")
                 when (lyrics) {
-                    is LyricsState.Ready -> TagChip(lyrics.source)
+                    is LyricsState.Ready -> {
+                        TagChip(lyrics.source)
+                        // Right after the online-lyrics source chip: fetch the next provider.
+                        if (lyrics.source.startsWith("在线歌词")) {
+                            LyricsRefreshChip(onClick = onSwitchLyrics)
+                        }
+                    }
                     LyricsState.Loading -> TagChip("正在匹配歌词…")
                     is LyricsState.Missing -> TagChip("暂无歌词")
                     LyricsState.Idle -> Unit
                 }
             }
+        }
+    }
+}
+
+/** 「更新」 chip shown after the online-lyrics source: switches to the next lyric provider. */
+@Composable
+private fun LyricsRefreshChip(onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = if (focused) FocusBg else Color.White.copy(alpha = 0.07f),
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            if (focused) Amber else Color.White.copy(alpha = 0.10f),
+        ),
+        modifier = Modifier.height(28.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                AppIcons.Refresh,
+                contentDescription = null,
+                tint = if (focused) Amber else TextMain.copy(alpha = 0.72f),
+                modifier = Modifier.size(13.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "更新",
+                color = if (focused) Amber else TextMain.copy(alpha = 0.72f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
@@ -1442,7 +1520,7 @@ private fun QueueRow(
         ) {
             Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
                 Text(
-                    track.title,
+                    track.displayTitle,
                     color = if (active) Amber else TextMain,
                     fontSize = 15.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -1514,7 +1592,7 @@ private fun AddToPlaylistDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "把「${track.title}」添加到…",
+                                "把「${track.displayTitle}」添加到…",
                                 color = TextMain.copy(alpha = 0.55f),
                                 fontSize = 12.sp,
                                 maxLines = 1,

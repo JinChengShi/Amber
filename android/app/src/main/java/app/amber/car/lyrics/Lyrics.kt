@@ -16,6 +16,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -117,6 +120,24 @@ object LyricsRepository {
 
     private val cache = ConcurrentHashMap<String, LyricsState>()
 
+    /** Bumped whenever a fresh lyric document is cached so the bottom bar can refresh its line. */
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    /** Online lyric providers in rotation order (「更新」 cycles through them). */
+    internal val ONLINE_SOURCES = listOf("QQ音乐", "酷狗", "网易云音乐", "LRCLIB")
+
+    /** The provider name that follows [current] when the user taps 「更新」. */
+    internal fun nextSourceName(current: String?): String {
+        val idx = ONLINE_SOURCES.indexOf(current)
+        return ONLINE_SOURCES[(idx + 1) % ONLINE_SOURCES.size]
+    }
+
+    private fun cachePut(key: String, state: LyricsState) {
+        cache[key] = state
+        _revision.value += 1
+    }
+
     fun cached(key: String): LyricsState? = cache[key]
 
     fun fetch(
@@ -130,7 +151,7 @@ object LyricsRepository {
         cache[cacheKey]?.let { return it }
         localLyrics(path)?.let { doc ->
             val state = LyricsState.Ready(doc, "本地歌词")
-            cache[cacheKey] = state
+            cachePut(cacheKey, state)
             return state
         }
         val (t, a) = normalize(title, artist)
@@ -145,9 +166,62 @@ object LyricsRepository {
         }
         val found = outcome ?: return LyricsState.Missing("未找到「$t」的在线歌词")
         val state = LyricsState.Ready(found.doc, "在线歌词 · ${found.source}")
-        cache[cacheKey] = state
+        cachePut(cacheKey, state)
         return state
     }
+
+    /**
+     * Re-fetches the lyrics from the next online provider after the one currently shown (「更新」),
+     * ignoring the cached document. Every other provider is tried in rotation; when none of them
+     * returns lyrics the current state is kept.
+     */
+    fun switchSource(
+        cacheKey: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        path: String?,
+    ): LyricsState {
+        val current = cache[cacheKey]
+        val currentName = (current as? LyricsState.Ready)?.source
+            ?.takeIf { it.startsWith("在线歌词") }
+            ?.removePrefix("在线歌词 · ")
+        val (t, a) = normalize(title, artist)
+        if (t.isBlank()) return LyricsState.Missing("歌曲名称为空，无法搜索歌词")
+        val start = if (currentName != null) {
+            (ONLINE_SOURCES.indexOf(currentName) + 1).coerceAtLeast(0) % ONLINE_SOURCES.size
+        } else {
+            0
+        }
+        for (offset in ONLINE_SOURCES.indices) {
+            val name = ONLINE_SOURCES[(start + offset) % ONLINE_SOURCES.size]
+            if (name == currentName) continue
+            val found = fetchOnlineSource(name, t, a, album.trim(), durationMs) ?: continue
+            val state = LyricsState.Ready(found.doc, "在线歌词 · ${found.source}")
+            cachePut(cacheKey, state)
+            return state
+        }
+        return current ?: LyricsState.Missing("未找到「$t」的在线歌词")
+    }
+
+    private fun fetchOnlineSource(
+        name: String,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+    ): OnlineDoc? = runCatching {
+        when (name) {
+            "QQ音乐" -> fetchQq(title, artist, durationMs)
+            "酷狗" -> fetchKugou(title, artist, durationMs)
+            "网易云音乐" -> fetchNetease(title, artist, durationMs)
+            "LRCLIB" -> fetchLrclib(title, artist, album, durationMs)
+            else -> null
+        }
+    }.onFailure { e ->
+        Log.w(TAG, "lyrics source $name failed", e)
+    }.getOrNull()
 
     private fun localLyrics(path: String?): LyricsDocument? {
         if (path.isNullOrBlank() || path.startsWith("content://")) return null
@@ -194,12 +268,9 @@ object LyricsRepository {
     // ------------------------------------------------------------------ multi-source lookup
 
     private fun fetchOnline(title: String, artist: String, album: String, durationMs: Long): OnlineDoc? {
-        val sources: List<() -> OnlineDoc?> = listOf(
-            { runCatching { fetchQq(title, artist, durationMs) }.getOrNull() },
-            { runCatching { fetchKugou(title, artist, durationMs) }.getOrNull() },
-            { runCatching { fetchNetease(title, artist, durationMs) }.getOrNull() },
-            { runCatching { fetchLrclib(title, artist, album, durationMs) }.getOrNull() },
-        )
+        val sources: List<() -> OnlineDoc?> = ONLINE_SOURCES.map { name ->
+            { fetchOnlineSource(name, title, artist, album, durationMs) }
+        }
         val pool = Executors.newFixedThreadPool(sources.size) { r ->
             Thread(r, "amber-lyrics").apply { isDaemon = true }
         }

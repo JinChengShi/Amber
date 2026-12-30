@@ -29,6 +29,16 @@ class LyricsMatchTest {
     }
 
     @Test
+    fun cyclesOnlineLyricSources() {
+        val repo = LyricsRepository
+        assertEquals("酷狗", repo.nextSourceName("QQ音乐"))
+        assertEquals("网易云音乐", repo.nextSourceName("酷狗"))
+        assertEquals("LRCLIB", repo.nextSourceName("网易云音乐"))
+        assertEquals("QQ音乐", repo.nextSourceName("LRCLIB"))
+        assertEquals("QQ音乐", repo.nextSourceName(null))
+    }
+
+    @Test
     fun convertsTraditionalLyricsToSimplified() {
         val out = ChineseText.toSimplified("借過一下 傷痕 愛人 這個世界 還魂門")
         assertEquals("借过一下 伤痕 爱人 这个世界 还魂门", out)

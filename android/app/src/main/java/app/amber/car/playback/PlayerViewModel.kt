@@ -18,6 +18,7 @@ import app.amber.car.StorageAccess
 import app.amber.car.data.LibraryRepository
 import app.amber.car.data.LibraryState
 import app.amber.car.data.LibraryGroups
+import app.amber.car.data.DirectoryGroups
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
 import app.amber.car.data.SafStorage
@@ -510,6 +511,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val playlistId = prefs.getString(KEY_PLAYLIST_ID, null) ?: return
         val playlist = repo.playlist(playlistId)
             ?: LibraryGroups.groupPlaylist(playlistId, repo.state.value.allTracks)
+            ?: DirectoryGroups.groupPlaylist(playlistId, repo.state.value.allTracks)
             ?: return
         if (playlist.tracks.isEmpty()) return
         val savedPath = prefs.getString(KEY_TRACK_PATH, null)
@@ -589,7 +591,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             .setMediaId(path)
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(title)
+                    .setTitle(displayTitle)
                     .setArtist(displayArtist)
                     .setAlbumTitle(album.ifBlank { null })
                     .build(),

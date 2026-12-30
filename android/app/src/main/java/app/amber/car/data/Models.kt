@@ -12,8 +12,20 @@ data class Track(
     val album: String = "",
     val durationMs: Long = 0L,
     val fileName: String = "",
+    /** Parent directory of the audio file on storage (empty for SAF / some MediaStore rows). */
+    val directory: String = "",
 ) {
     val displayArtist: String get() = artist.ifBlank { "未知艺人" }
+
+    /** Song title for display: never the raw file name when a cleaner title can be derived. */
+    val displayTitle: String get() {
+        val name = fileName.ifBlank {
+            if (path.startsWith("content://")) "" else path.substringAfterLast('/').substringAfterLast('\\')
+        }
+        if (title.isNotBlank() && !TrackTitles.isFileNameLike(title, name)) return title
+        if (name.isBlank()) return title
+        return TrackTitles.fromFileName(name, artist)
+    }
 }
 
 enum class PlaylistKind { ALL, USER, M3U, LIKED, RECENT, GROUP }

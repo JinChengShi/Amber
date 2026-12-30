@@ -222,17 +222,22 @@ class StorageScanner(private val context: Context) {
             val m = metaByPath[key]
             val ms = if (restricted) msByName[file.name.lowercase()] else null
             if (ms != null) {
-                val t = if (ms.track.fileName.isBlank()) ms.track.copy(fileName = file.name) else ms.track
+                val dir = ms.track.directory.ifBlank { file.parentFile?.absolutePath.orEmpty() }
+                val t = ms.track.copy(
+                    fileName = ms.track.fileName.ifBlank { file.name },
+                    directory = dir,
+                )
                 tracksByPath[pathKey(t.path)] = t
                 msPreferred++
             } else {
                 tracksByPath[key] = Track(
                     path = file.absolutePath,
-                    title = m?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension,
+                    title = m?.title?.takeIf { it.isNotBlank() } ?: TrackTitles.fromFileName(file.name),
                     artist = m?.artist.orEmpty(),
                     album = m?.album.orEmpty(),
                     durationMs = m?.durationMs ?: 0L,
                     fileName = file.name,
+                    directory = file.parentFile?.absolutePath.orEmpty(),
                 )
             }
         }
@@ -438,6 +443,7 @@ class StorageScanner(private val context: Context) {
                     album = album,
                     durationMs = duration,
                     fileName = display,
+                    directory = data?.substringBeforeLast('/', "").orEmpty(),
                 )
                 out[pathKey(path)] = MediaStoreItem(track, data, isMusic)
                 count++
@@ -617,17 +623,26 @@ class StorageScanner(private val context: Context) {
      */
     private fun enrichTrackTags(track: Track): Track {
         val name = track.fileName.ifBlank { track.path.substringAfterLast('/') }
-        val baseName = name.substringBeforeLast('.', name)
-        val titleIsFallback = track.title.isBlank() || (baseName.isNotBlank() && track.title.equals(baseName, ignoreCase = true))
+        val titleIsFallback = track.title.isBlank() || TrackTitles.isFileNameLike(track.title, name)
         if (track.artist.isNotBlank() && track.album.isNotBlank() && !titleIsFallback) return track
         val info = if (track.path.startsWith("content://")) {
             readTagsFromUri(track.path)
         } else {
             AudioTags.read(File(track.path))
-        } ?: return track
-        val newTitle = if (titleIsFallback && info.title.isNotBlank()) info.title else track.title
-        val newArtist = track.artist.ifBlank { info.artist }
-        val newAlbum = track.album.ifBlank { info.album }
+        }
+        val newArtist = track.artist.ifBlank { info?.artist.orEmpty() }
+        val newAlbum = track.album.ifBlank { info?.album.orEmpty() }
+        val newTitle = if (!titleIsFallback) {
+            track.title
+        } else {
+            val tagTitle = info?.title.orEmpty()
+            if (tagTitle.isNotBlank() && !TrackTitles.isFileNameLike(tagTitle, name)) {
+                tagTitle
+            } else {
+                // No usable tag title: turn the file name into the song name ("01-歌手-稻香" → "稻香").
+                TrackTitles.fromFileName(name, newArtist)
+            }
+        }
         if (newTitle == track.title && newArtist == track.artist && newAlbum == track.album) return track
         return track.copy(title = newTitle, artist = newArtist, album = newAlbum)
     }

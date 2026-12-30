@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -72,7 +73,8 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
     val trackKey = listOf(
         player.currentPath.orEmpty(), player.title, player.artist, player.album, player.durationMs.toString(),
     ).joinToString("|")
-    val lyrics by produceState<LyricsState>(initialValue = LyricsState.Idle, trackKey, hasTrack) {
+    val lyricsRevision by LyricsRepository.revision.collectAsState()
+    val lyrics by produceState<LyricsState>(initialValue = LyricsState.Idle, trackKey, hasTrack, lyricsRevision) {
         if (!hasTrack) {
             value = LyricsState.Idle
             return@produceState

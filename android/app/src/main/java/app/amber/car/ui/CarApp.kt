@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.amber.car.StorageAccess
+import app.amber.car.data.DirectoryGroups
 import app.amber.car.data.LibraryGroups
 import app.amber.car.data.MediaIndex
 import app.amber.car.data.Playlist
@@ -141,6 +142,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var detailPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var localTab by rememberSaveable { mutableStateOf(LOCAL_TAB_SONGS) }
     var groupKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDirectories by rememberSaveable { mutableStateOf(false) }
+    var dirKey by rememberSaveable { mutableStateOf<String?>(null) }
     var artistQuery by rememberSaveable { mutableStateOf("") }
     var albumQuery by rememberSaveable { mutableStateOf("") }
     var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -301,6 +304,11 @@ private fun LibraryContent(vm: PlayerViewModel) {
     val libraryTracks = allPlaylist?.tracks.orEmpty()
     val artistGroups = remember(libraryTracks) { LibraryGroups.artists(libraryTracks) }
     val albumGroups = remember(libraryTracks) { LibraryGroups.albums(libraryTracks) }
+    val directoryGroups = remember(libraryTracks) { DirectoryGroups.directories(libraryTracks) }
+    val dirPlaylist: Playlist? = remember(dirKey, directoryGroups) {
+        val key = dirKey ?: return@remember null
+        directoryGroups.firstOrNull { it.path == key }?.let { DirectoryGroups.playlistFor(it) }
+    }
     val groupPlaylist: Playlist? = remember(groupKey, artistGroups, albumGroups) {
         val key = groupKey ?: return@remember null
         if (key.startsWith(LibraryGroups.ARTIST_ID_PREFIX)) {
@@ -336,6 +344,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
     val resetLocal: () -> Unit = {
         localTab = LOCAL_TAB_SONGS
         groupKey = null
+        showDirectories = false
+        dirKey = null
         artistQuery = ""
         albumQuery = ""
     }
@@ -470,10 +480,13 @@ private fun LibraryContent(vm: PlayerViewModel) {
     // Hardware / remote back: 艺人/专辑 song list → the grid; grid → 本地音乐 songs tab;
     // playlist detail → 歌单 list; otherwise any second-level page returns to home.
     BackHandler(
-        enabled = detailPlaylist != null || groupPlaylist != null ||
+        enabled = detailPlaylist != null || dirPlaylist != null || showDirectories ||
+            groupPlaylist != null ||
             (page == PAGE_LOCAL && localTab != LOCAL_TAB_SONGS) || page != PAGE_HOME,
     ) {
         when {
+            dirPlaylist != null -> dirKey = null
+            showDirectories -> showDirectories = false
             detailPlaylist != null -> detailPlaylistId = null
             groupPlaylist != null -> groupKey = null
             page == PAGE_LOCAL && localTab != LOCAL_TAB_SONGS -> resetLocal()
@@ -501,14 +514,36 @@ private fun LibraryContent(vm: PlayerViewModel) {
                 ScanScreen(lib.scanMessage)
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (groupPlaylist != null) {
+                    if (dirPlaylist != null) {
+                        DetailPane(
+                            playlist = dirPlaylist,
+                            player = player,
+                            showBack = true,
+                            onBack = { dirKey = null },
+                            onPlayAll = { vm.playPlaylist(dirPlaylist, 0) },
+                            onPlayIndex = { index -> vm.playPlaylist(dirPlaylist, index) },
+                            onRescan = { vm.scanLibrary() },
+                            likedPaths = likedPaths,
+                            onToggleLike = { vm.toggleLike(it) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (showDirectories) {
+                        DirectoryScreen(
+                            directories = directoryGroups,
+                            totalTracks = libraryTracks.size,
+                            onBack = { showDirectories = false },
+                            onOpen = { group ->
+                                showDirectories = true
+                                dirKey = group.path
+                            },
+                        )
+                    } else if (groupPlaylist != null) {
                         DetailPane(
                             playlist = groupPlaylist,
                             player = player,
                             showBack = true,
                             onBack = { groupKey = null },
                             onPlayAll = { vm.playPlaylist(groupPlaylist, 0) },
-                            onShuffle = { vm.shufflePlay(groupPlaylist) },
                             onPlayIndex = { index -> vm.playPlaylist(groupPlaylist, index) },
                             onRescan = { vm.scanLibrary() },
                             likedPaths = likedPaths,
@@ -522,7 +557,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             showBack = true,
                             onBack = { detailPlaylistId = null },
                             onPlayAll = { vm.playPlaylist(detailPlaylist, 0) },
-                            onShuffle = { vm.shufflePlay(detailPlaylist) },
                             onPlayIndex = { index -> vm.playPlaylist(detailPlaylist, index) },
                             onRescan = { vm.scanLibrary() },
                             onEditTracks = if (detailPlaylist.kind == PlaylistKind.USER) {
@@ -553,7 +587,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 showBack = true,
                                 onBack = { page = PAGE_HOME },
                                 onPlayAll = { vm.playPlaylist(lib.liked, 0) },
-                                onShuffle = { vm.shufflePlay(lib.liked) },
                                 onPlayIndex = { index -> vm.playPlaylist(lib.liked, index) },
                                 onRescan = { vm.scanLibrary() },
                                 likedPaths = likedPaths,
@@ -566,7 +599,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 showBack = true,
                                 onBack = { page = PAGE_HOME },
                                 onPlayAll = { vm.playPlaylist(lib.recent, 0) },
-                                onShuffle = { vm.shufflePlay(lib.recent) },
                                 onPlayIndex = { index -> vm.playPlaylist(lib.recent, index) },
                                 onRescan = { vm.scanLibrary() },
                                 likedPaths = likedPaths,
@@ -602,9 +634,9 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                         resetLocal()
                                     },
                                     onPlayAll = { vm.playPlaylist(allPlaylist, 0) },
-                                    onShuffle = { vm.shufflePlay(allPlaylist) },
                                     onPlayIndex = { index -> vm.playPlaylist(allPlaylist, index) },
                                     onRescan = { vm.scanLibrary() },
+                                    onOpenDirectories = { showDirectories = true },
                                     restricted = lib.restricted,
                                     manualFolders = lib.manualFolders,
                                     scannedRoots = lib.scannedRoots,

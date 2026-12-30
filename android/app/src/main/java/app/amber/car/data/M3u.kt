@@ -136,7 +136,7 @@ object M3u {
         sb.append("# 琥珀 Amber 歌单导出\n")
         for (t in tracks) {
             val seconds = if (t.durationMs > 0) t.durationMs / 1000 else -1
-            val display = if (t.artist.isNotBlank()) "${t.artist} - ${t.title}" else t.title
+            val display = if (t.artist.isNotBlank()) "${t.artist} - ${t.displayTitle}" else t.displayTitle
             sb.append("#EXTINF:").append(seconds).append(", ").append(display).append('\n')
             sb.append(t.path).append('\n')
         }
@@ -145,10 +145,15 @@ object M3u {
 
     /** Uses `#EXTINF` text when the library has no tags for the file (e.g. USB not indexed yet). */
     private fun applyExtinfFallback(track: Track, entry: M3uEntry): Track {
-        val base = track.path.substringAfterLast('/').substringBeforeLast('.')
-        val untagged = track.artist.isBlank() || track.title == base
+        val base = track.path.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.')
+        val titleFallback = TrackTitles.isFileNameLike(track.title, base)
+        val untagged = track.artist.isBlank() || titleFallback
         if (!untagged) return track
-        val title = entry.title?.takeIf { it.isNotBlank() } ?: track.title
+        val title = if (titleFallback) {
+            entry.title?.takeIf { it.isNotBlank() } ?: track.title
+        } else {
+            track.title
+        }
         val artist = track.artist.ifBlank { entry.artist.orEmpty() }
         val duration = if (track.durationMs > 0) track.durationMs else entry.durationMs
         return track.copy(title = title, artist = artist, durationMs = duration)

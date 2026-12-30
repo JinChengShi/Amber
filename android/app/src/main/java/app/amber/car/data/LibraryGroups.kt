@@ -142,6 +142,7 @@ object LibraryGroups {
         val q = query.trim()
         if (q.isEmpty()) return true
         return track.title.contains(q, ignoreCase = true) ||
+            track.displayTitle.contains(q, ignoreCase = true) ||
             track.artist.contains(q, ignoreCase = true) ||
             track.displayArtist.contains(q, ignoreCase = true) ||
             track.album.contains(q, ignoreCase = true)

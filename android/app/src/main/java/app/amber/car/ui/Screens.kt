@@ -241,7 +241,6 @@ fun DetailPane(
     showBack: Boolean,
     onBack: () -> Unit,
     onPlayAll: () -> Unit,
-    onShuffle: () -> Unit,
     onPlayIndex: (Int) -> Unit,
     onRescan: () -> Unit,
     onEditTracks: (() -> Unit)? = null,
@@ -257,6 +256,7 @@ fun DetailPane(
     likedPaths: Set<String> = emptySet(),
     onToggleLike: ((Track) -> Unit)? = null,
     onClearRecent: (() -> Unit)? = null,
+    onOpenDirectories: (() -> Unit)? = null,
     tabBar: (@Composable () -> Unit)? = null,
     searchable: Boolean = true,
     modifier: Modifier = Modifier,
@@ -331,7 +331,9 @@ fun DetailPane(
                     Spacer(Modifier.width(8.dp))
                     Text("播放全部", fontSize = 16.sp)
                 }
-                SoftButton("随机播放", onClick = onShuffle, enabled = playlist.tracks.isNotEmpty())
+                if (onOpenDirectories != null) {
+                    SoftButton("目录", onClick = onOpenDirectories, enabled = playlist.tracks.isNotEmpty())
+                }
                 if (onExport != null && playlist.tracks.isNotEmpty()) {
                     SoftButton(
                         if (proUnlocked) "导出歌单" else "导出歌单 · 专业版",
@@ -582,7 +584,7 @@ private fun TrackRow(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    track.title,
+                    track.displayTitle,
                     fontSize = 17.sp,
                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (current) Amber else TextMain,
@@ -664,7 +666,8 @@ fun TrackPickerScreen(
         val q = query.trim()
         if (q.isEmpty()) allTracks
         else allTracks.filter {
-            it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
+            it.title.contains(q, ignoreCase = true) || it.displayTitle.contains(q, ignoreCase = true) ||
+                it.artist.contains(q, ignoreCase = true)
         }
     }
     val allFilteredSelected = filtered.isNotEmpty() && filtered.all { it.path in selected }
@@ -836,7 +839,7 @@ fun TrackPickerScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                track.title,
+                                track.displayTitle,
                                 fontSize = 16.sp,
                                 color = if (checked) TextMain else TextDim,
                                 fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,

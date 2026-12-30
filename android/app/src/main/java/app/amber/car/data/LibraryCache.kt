@@ -94,6 +94,7 @@ internal class LibraryCache(context: Context) {
         put(t.album)
         put(t.durationMs)
         put(t.fileName)
+        put(t.directory)
     }
 
     private fun trackFrom(a: JSONArray): Track = Track(
@@ -103,6 +104,7 @@ internal class LibraryCache(context: Context) {
         album = a.optString(3),
         durationMs = a.optLong(4),
         fileName = a.optString(5),
+        directory = a.optString(6),
     )
 
     private fun importTo(imp: M3uImport): JSONObject = JSONObject().apply {

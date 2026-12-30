@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed as listItemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -58,6 +60,7 @@ import app.amber.car.data.AlbumGroup
 import app.amber.car.data.ArtistGroup
 import app.amber.car.data.ArtistImages
 import app.amber.car.data.CoverArt
+import app.amber.car.data.DirectoryGroup
 import app.amber.car.data.LibraryGroups
 import app.amber.car.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -224,6 +227,104 @@ private fun GridHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/** 本地音乐 · 目录: every folder on storage that directly contains audio files. */
+@Composable
+fun DirectoryScreen(
+    directories: List<DirectoryGroup>,
+    totalTracks: Int,
+    onBack: () -> Unit,
+    onOpen: (DirectoryGroup) -> Unit,
+) {
+    val tv = LocalTvMode.current
+    val backFocus = remember { FocusRequester() }
+    LaunchedEffect(tv) {
+        if (tv) {
+            delay(200)
+            runCatching { backFocus.requestFocus() }
+        }
+    }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        GridHeader(
+            title = "目录",
+            subtitle = "${directories.size} 个目录有音频文件 · 共 $totalTracks 首",
+            onBack = onBack,
+            backFocus = backFocus,
+        )
+        if (directories.isEmpty()) {
+            GridEmpty("曲库里还没有歌曲，先去「本地音乐」重新扫描")
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                listItemsIndexed(directories, key = { _, d -> d.path }) { _, dir ->
+                    DirectoryRow(
+                        group = dir,
+                        onClick = { onOpen(dir) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectoryRow(
+    group: DirectoryGroup,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(shape)
+            .background(if (focused) FocusBg else Surface1)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) Amber else Hairline,
+                shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(AmberSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                AppIcons.Folder,
+                contentDescription = null,
+                tint = Amber,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                group.name,
+                color = if (focused) Amber else TextMain,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "${group.displayPath} · ${group.tracks.size} 首",
+                color = TextDim,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("›", color = TextDim, fontSize = 22.sp)
     }
 }
 
