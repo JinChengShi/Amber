@@ -22,9 +22,28 @@ case "$ARCH" in
 esac
 HOST_ARCH="$(uname -m)"
 [ "$HOST_ARCH" = "arm64" ] || HOST_ARCH=x86_64
+CROSS=0
 if [ "$ARCH" != "$HOST_ARCH" ]; then
-  echo "cross build not supported: host=$HOST_ARCH target=$ARCH (run on a native runner of the target arch)" >&2
-  exit 1
+  # The Xcode SDK is universal: an Intel host can build the arm64 slice with clang -arch.
+  if [ "$HOST_ARCH" = "x86_64" ] && [ "$ARCH" = "arm64" ]; then
+    CROSS=1
+  else
+    echo "unsupported cross build: host=$HOST_ARCH target=$ARCH" >&2
+    exit 1
+  fi
+fi
+if [ "$CROSS" = 1 ]; then
+  AUTOCONF_ARGS="--host=aarch64-apple-darwin --build=x86_64-apple-darwin"
+  export CC="clang -arch arm64" CXX="clang++ -arch arm64"
+  export CFLAGS="-arch arm64" LDFLAGS="-arch arm64"
+  FF_CROSS="--enable-cross-compile --arch=arm64 --target-os=darwin --cc=clang"
+  FF_CFLAGS="-I$PREFIX/include -arch arm64"
+  FF_LDFLAGS="-L$PREFIX/lib -arch arm64"
+else
+  AUTOCONF_ARGS=""
+  FF_CROSS=""
+  FF_CFLAGS="-I$PREFIX/include"
+  FF_LDFLAGS="-L$PREFIX/lib"
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -86,14 +105,14 @@ cd "$SRC"
 
 # ---------------------------------------------------------------- opus (BSD), static
 cd "$SRC/opus-1.5.2"
-[ -f Makefile ] || ./configure --prefix="$PREFIX" --disable-shared --enable-static \
+[ -f Makefile ] || ./configure $AUTOCONF_ARGS --prefix="$PREFIX" --disable-shared --enable-static \
   --disable-doc --disable-extra-programs
 make -j"$JOBS"
 make install
 
 # ---------------------------------------------------------------- LAME 3.100 (LGPL), static
 cd "$SRC/lame-3.100"
-[ -f Makefile ] || ./configure --prefix="$PREFIX" --disable-shared --enable-static \
+[ -f Makefile ] || ./configure $AUTOCONF_ARGS --prefix="$PREFIX" --disable-shared --enable-static \
   --disable-frontend --disable-decoder --disable-gtktest
 make -j"$JOBS"
 make install
@@ -125,12 +144,12 @@ cd "$SRC/ffmpeg-7.1"
   --disable-everything \
   --disable-doc --disable-debug --disable-network --disable-autodetect \
   --disable-avdevice --disable-swscale --disable-ffplay --disable-ffprobe \
-  $X86ASM \
+  $FF_CROSS $X86ASM \
   --enable-small \
   --enable-zlib \
   --enable-libmp3lame --enable-libopus \
-  --extra-cflags="-I$PREFIX/include" \
-  --extra-ldflags="-L$PREFIX/lib" \
+  --extra-cflags="$FF_CFLAGS" \
+  --extra-ldflags="$FF_LDFLAGS" \
   --enable-protocol=file,pipe \
   --enable-demuxer=mp3,flac,wav,w64,ogg,aac,loas,mov,aiff,ape,wv,dsf,matroska,asf,image2,image_jpeg_pipe \
   --enable-decoder=mp3,mp3float,flac,aac,aac_latm,alac,vorbis,opus,ape,wavpack,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,wmav1,wmav2,wmapro,wmalossless,wmavoice,ac3,eac3,dca,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_s8,pcm_alaw,pcm_mulaw,pcm_s16le_planar,pcm_s24le_planar,pcm_s32le_planar,mjpeg \

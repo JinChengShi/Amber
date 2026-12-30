@@ -12,15 +12,9 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-14
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+    # 公开仓库的 arm64 机器（macos-15 / macos-14）经常排队后被取消；Intel 机器稳定可用，
+    # 且 Xcode SDK 是通用二进制，可在其上交叉编译 arm64 切片。
+    runs-on: macos-15-intel
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -31,13 +25,16 @@ jobs:
           sw_vers
           clang --version | head -1
 
-      - name: 构建音频专用 FFmpeg（${{ matrix.arch }}）
-        run: bash scripts/build_bundled_ffmpeg_macos.sh ${{ matrix.arch }}
+      - name: 构建 x86_64
+        run: bash scripts/build_bundled_ffmpeg_macos.sh x86_64
 
-      - name: 冒烟测试（转码各格式）
+      - name: 交叉构建 arm64
+        run: bash scripts/build_bundled_ffmpeg_macos.sh arm64
+
+      - name: 冒烟测试（x86_64 原生执行转码各格式）
         run: |
           set -euo pipefail
-          BIN="src-tauri/vendor/ffmpeg/macos/${{ matrix.arch }}/ffmpeg"
+          BIN="src-tauri/vendor/ffmpeg/macos/x86_64/ffmpeg"
           "$BIN" -version | head -1
           "$BIN" -hide_banner -encoders | grep -E "libmp3lame|libopus|flac| aac |pcm_s16le"
           python3 - "$RUNNER_TEMP/in.wav" <<'PY'
@@ -62,9 +59,26 @@ jobs:
           for f in "$RUNNER_TEMP"/out.*; do "$BIN" -hide_banner -v error -i "$f" -c:a pcm_s16le "$RUNNER_TEMP/check.wav"; done
           echo "smoke ok"
 
+      - name: 校验 arm64 产物格式与签名
+        run: |
+          set -euo pipefail
+          BIN="src-tauri/vendor/ffmpeg/macos/arm64/ffmpeg"
+          lipo -archs "$BIN"
+          [ "$(lipo -archs "$BIN")" = "arm64" ]
+          codesign --verify --verbose=2 "$BIN"
+          otool -hv "$BIN" | tail -1
+          # arm64 二进制无法在 Intel 机器上执行，改为静态核对链接进来的编码器（静态库已并入可执行文件）。
+          nm -gU "$BIN" 2>/dev/null | grep -m1 -E "_lame_init|_lame_encode_buffer" || \
+            strings "$BIN" | grep -m1 "libmp3lame"
+          strings "$BIN" | grep -m1 "libopus"
+          ls -lh src-tauri/vendor/ffmpeg/macos/*/ffmpeg
+          shasum -a 256 src-tauri/vendor/ffmpeg/macos/*/ffmpeg
+
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-macos-${{ matrix.arch }}
-          path: src-tauri/vendor/ffmpeg/macos/${{ matrix.arch }}/ffmpeg
+          name: ffmpeg-macos
+          path: |
+            src-tauri/vendor/ffmpeg/macos/x86_64/ffmpeg
+            src-tauri/vendor/ffmpeg/macos/arm64/ffmpeg
           if-no-files-found: error

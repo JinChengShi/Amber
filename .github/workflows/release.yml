@@ -79,7 +79,9 @@ jobs:
           done
 
   macos:
-    runs-on: macos-15
+    # 公开仓库的 arm64 机器常被排队取消；Intel 机器可原生构建 x86_64，并交叉编译 arm64 后
+    # 由 Tauri 的 universal-apple-darwin 合并，产物仍是 Intel + Apple Silicon 通用包。
+    runs-on: macos-15-intel
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -103,6 +105,13 @@ jobs:
 
       - name: 安装 Tauri CLI
         run: npm install -g @tauri-apps/cli@^2
+
+      - name: 检查内置 FFmpeg（x86_64 / arm64）
+        run: |
+          set -euo pipefail
+          ls -lh src-tauri/vendor/ffmpeg/macos/*/ffmpeg
+          lipo -archs src-tauri/vendor/ffmpeg/macos/x86_64/ffmpeg
+          lipo -archs src-tauri/vendor/ffmpeg/macos/arm64/ffmpeg
 
       - name: 构建通用二进制（.app）
         run: tauri build --target universal-apple-darwin --bundles app
