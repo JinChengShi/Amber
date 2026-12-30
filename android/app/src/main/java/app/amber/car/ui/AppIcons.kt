@@ -421,4 +421,14 @@ object AppIcons {
             moveTo(12f, 7.6f); verticalLineTo(7.9f)
         }
     }
+
+    /** 全屏歌词: four outward corner brackets. */
+    val Fullscreen: ImageVector by lazy {
+        strokeIcon("Fullscreen", width = 2f) {
+            moveTo(4f, 9f); verticalLineTo(4f); horizontalLineTo(9f)
+            moveTo(15f, 4f); horizontalLineTo(20f); verticalLineTo(9f)
+            moveTo(20f, 15f); verticalLineTo(20f); horizontalLineTo(15f)
+            moveTo(9f, 20f); horizontalLineTo(4f); verticalLineTo(15f)
+        }
+    }
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,6 +62,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -196,10 +203,34 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     BackHandler(enabled = createFor == null && addTarget == null && showQueue) { showQueue = false }
     BackHandler(enabled = showEffects) { showEffects = false }
 
+    // Kugou-style full-screen lyrics mode: only lyrics + spinning cover, all controls hidden.
+    // Tapping / clicking the page (or OK on a remote) brings the controls back; Back also exits.
+    var immersive by remember { mutableStateOf(false) }
+    var immersiveFocused by remember { mutableStateOf(false) }
+    var controlsFocused by remember { mutableStateOf(false) }
+    BackHandler(enabled = immersive && createFor == null && addTarget == null && showQueue == false && !showEffects) {
+        immersive = false
+    }
+
     val playFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(220)
-        runCatching { playFocus.requestFocus() }
+    val immersiveFocus = remember { FocusRequester() }
+    // Retry briefly: the first frames after switching layouts may still be laying out on a slow
+    // TV, so the focus target might not be attached yet on the first attempt.
+    LaunchedEffect(immersive) {
+        delay(150)
+        if (immersive) {
+            repeat(15) {
+                if (immersiveFocused) return@LaunchedEffect
+                runCatching { immersiveFocus.requestFocus() }
+                delay(120)
+            }
+        } else {
+            repeat(15) {
+                if (controlsFocused) return@LaunchedEffect
+                runCatching { playFocus.requestFocus() }
+                delay(120)
+            }
+        }
     }
     // Icon-only mode button: show the resulting mode as a short notice after each tap so the
     // current mode is still obvious without a text label.
@@ -222,7 +253,21 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Ink)) {
+    Box(
+        Modifier.fillMaxSize().background(Ink).onPreviewKeyEvent { ev ->
+            // Extra fallback for remotes: even if the full-screen surface lost focus, OK / Enter
+            // anywhere on the page brings the controls back.
+            if (immersive && ev.type == KeyEventType.KeyDown && (
+                    ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                    )
+            ) {
+                immersive = false
+                true
+            } else {
+                false
+            }
+        },
+    ) {
         // Kugou-style backdrop: colours sampled from the cover itself (vivid hue near the top,
         // falling off to a deep tinted black at the bottom) instead of displaying the cover image.
         Box(
@@ -246,9 +291,30 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             ),
         )
 
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().onFocusChanged {
+                if (!immersive) controlsFocused = it.hasFocus
+            },
+        ) {
             val wide = maxWidth >= 760.dp
-            if (wide) {
+            if (immersive) {
+                ImmersivePlayer(
+                    lyrics = lyrics,
+                    lines = doc?.lines.orEmpty(),
+                    synced = doc?.synced == true,
+                    currentLine = currentLine,
+                    cover = cover,
+                    hasTrack = hasTrack,
+                    listState = listState,
+                    wide = wide,
+                    rotationDeg = if (hasTrack) ((player.positionMs % 42000L) / 42000f) * 360f else 0f,
+                    onRetry = { retry++ },
+                    focusRequester = immersiveFocus,
+                    onImmersiveFocused = { immersiveFocused = it },
+                    onShowControls = { immersive = false },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (wide) {
                 WidePlayer(
                     player = player,
                     lyrics = lyrics,
@@ -267,6 +333,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
                     liked = liked,
                     onToggleLike = onToggleLike,
+                    onEnterImmersive = { immersive = true },
                     onRetry = { retry++ },
                     vm = vm,
                 )
@@ -289,6 +356,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
                     liked = liked,
                     onToggleLike = onToggleLike,
+                    onEnterImmersive = { immersive = true },
                     onRetry = { retry++ },
                     vm = vm,
                 )
@@ -389,6 +457,7 @@ private fun WidePlayer(
     onAddToPlaylist: () -> Unit,
     liked: Boolean,
     onToggleLike: () -> Unit,
+    onEnterImmersive: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
 ) {
@@ -401,6 +470,7 @@ private fun WidePlayer(
             queueSize = player.queue.size,
             liked = liked,
             onToggleLike = onToggleLike,
+            onEnterImmersive = onEnterImmersive,
             onBack = onBack,
             onOpenQueue = onOpenQueue,
         )
@@ -478,6 +548,7 @@ private fun CompactPlayer(
     onAddToPlaylist: () -> Unit,
     liked: Boolean,
     onToggleLike: () -> Unit,
+    onEnterImmersive: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
 ) {
@@ -489,6 +560,7 @@ private fun CompactPlayer(
             queueSize = player.queue.size,
             liked = liked,
             onToggleLike = onToggleLike,
+            onEnterImmersive = onEnterImmersive,
             onBack = onBack,
             onOpenQueue = onOpenQueue,
         )
@@ -542,6 +614,7 @@ private fun PlayerTopBar(
     queueSize: Int,
     liked: Boolean,
     onToggleLike: () -> Unit,
+    onEnterImmersive: () -> Unit,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
@@ -555,6 +628,8 @@ private fun PlayerTopBar(
             fontWeight = FontWeight.Medium,
         )
         Spacer(Modifier.weight(1f))
+        CircleButton(AppIcons.Fullscreen, "全屏歌词", 46.dp, onEnterImmersive)
+        Spacer(Modifier.width(10.dp))
         LikeIconButton(liked = liked, enabled = hasTrack, size = 44.dp, onClick = onToggleLike)
         Spacer(Modifier.width(10.dp))
         var focused by remember { mutableStateOf(false) }
@@ -723,6 +798,109 @@ private fun ProgressRow(player: PlayerUiState, vm: PlayerViewModel) {
         inactiveTrack = Color.White.copy(alpha = 0.18f),
         sliderHeight = 28.dp,
     )
+}
+
+/**
+ * Kugou-style full-screen lyrics mode: only the lyrics and the spinning album disc are shown.
+ * Tapping / clicking anywhere (or pressing OK on a remote) calls [onShowControls] to bring the
+ * player controls back; Back also exits.
+ */
+@Composable
+private fun ImmersivePlayer(
+    lyrics: LyricsState,
+    lines: List<LyricLine>,
+    synced: Boolean,
+    currentLine: Int,
+    cover: ImageBitmap?,
+    hasTrack: Boolean,
+    listState: LazyListState,
+    wide: Boolean,
+    rotationDeg: Float,
+    onRetry: () -> Unit,
+    focusRequester: FocusRequester,
+    onImmersiveFocused: (Boolean) -> Unit,
+    onShowControls: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var hintVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        hintVisible = true
+        delay(3200)
+        hintVisible = false
+    }
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { onImmersiveFocused(it.isFocused) }
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && (
+                        ev.key == Key.DirectionCenter ||
+                            ev.key == Key.Enter ||
+                            ev.key == Key.NumPadEnter
+                        )
+                ) {
+                    onShowControls()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(interactionSource = interaction, indication = null, onClick = onShowControls),
+    ) {
+        if (wide) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val discSize = minOf(maxHeight * 0.78f, maxWidth * 0.36f).coerceIn(220.dp, 480.dp)
+                Row(
+                    Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LyricsPanel(
+                        lyrics = lyrics,
+                        lines = lines,
+                        synced = synced,
+                        currentLine = currentLine,
+                        hasTrack = hasTrack,
+                        listState = listState,
+                        onRetry = onRetry,
+                        activeSize = 32,
+                        idleSize = 23,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    Spacer(Modifier.width(40.dp))
+                    VinylDisc(cover = cover, size = discSize, rotationDeg = rotationDeg)
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                VinylDisc(cover = cover, size = 190.dp, rotationDeg = rotationDeg)
+                Spacer(Modifier.height(18.dp))
+                LyricsPanel(
+                    lyrics = lyrics,
+                    lines = lines,
+                    synced = synced,
+                    currentLine = currentLine,
+                    hasTrack = hasTrack,
+                    listState = listState,
+                    onRetry = onRetry,
+                    activeSize = 22,
+                    idleSize = 17,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+        }
+        if (hintVisible) {
+            Text(
+                "点击页面或按确定键显示控制栏",
+                color = Color.White.copy(alpha = 0.62f),
+                fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
+            )
+        }
+    }
 }
 
 @Composable

@@ -92,7 +92,7 @@ fun EffectsScreen(
         runCatching { firstFocus.requestFocus() }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tvDpadScroll(scrollState)) {
         SettingsPageHeader(
             title = "音效",
             subtitle = "当前：${activeFx.name} · ${activeFx.desc}",
@@ -101,7 +101,7 @@ fun EffectsScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val columns = if (maxWidth >= 720.dp) 3 else 2
             Column(
-                Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
+                Modifier.fillMaxSize().verticalScroll(scrollState)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 SettingsGrid(SoundEffects.all, columns) { index, fx ->
@@ -139,7 +139,7 @@ fun SkinScreen(
         runCatching { firstFocus.requestFocus() }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tvDpadScroll(scrollState)) {
         SettingsPageHeader(
             title = "皮肤",
             subtitle = "当前：${activeSkin.name} · ${activeSkin.desc}",
@@ -148,7 +148,7 @@ fun SkinScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val columns = if (maxWidth >= 720.dp) 3 else 2
             Column(
-                Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
+                Modifier.fillMaxSize().verticalScroll(scrollState)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 SettingsGrid(AmberSkins, columns) { index, skin ->
@@ -178,7 +178,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.1" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.3" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -187,7 +187,7 @@ fun AboutScreen(onBack: () -> Unit) {
         runCatching { backFocus.requestFocus() }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tvDpadScroll(scrollState)) {
         SettingsPageHeader(
             title = "关于",
             subtitle = "琥珀 Amber · 车机 / 电视 / 投影本地音乐播放器",
@@ -197,7 +197,7 @@ fun AboutScreen(onBack: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.fillMaxSize().widthIn(max = 820.dp)
-                    .verticalScroll(scrollState).tvDpadScroll(scrollState)
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {

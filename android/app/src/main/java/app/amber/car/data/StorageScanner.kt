@@ -163,7 +163,9 @@ class StorageScanner(private val context: Context) {
                         }
                         "m3u", "m3u8" -> {
                             val len = runCatching { f.length() }.getOrDefault(0L)
-                            if (len <= MAX_M3U_BYTES) m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
+                            if (len <= MAX_M3U_BYTES && !isExportedPlaylist(f)) {
+                                m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
+                            }
                         }
                     }
                 }
@@ -599,6 +601,13 @@ class StorageScanner(private val context: Context) {
     private fun shouldSkipDir(name: String): Boolean {
         if (name.startsWith(".")) return true
         return name.lowercase() in SKIP_DIRS
+    }
+
+    /** Playlists Amber itself wrote to Download/Amber (via 导出歌单) should not reappear as U-disk playlists. */
+    private fun isExportedPlaylist(f: File): Boolean {
+        val parent = f.parentFile ?: return false
+        if (!parent.name.equals("Amber", ignoreCase = true)) return false
+        return parent.parentFile?.name.equals("Download", ignoreCase = true)
     }
 
     private fun isSystemSoundPath(path: String?): Boolean {

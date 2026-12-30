@@ -178,6 +178,24 @@ private fun LibraryContent(vm: PlayerViewModel) {
         if (uri != null && target != null) vm.exportPlaylist(uri, target)
     }
     val scope = rememberCoroutineScope()
+    var pendingDirectExport by remember { mutableStateOf<Playlist?>(null) }
+    val writePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        val target = pendingDirectExport
+        pendingDirectExport = null
+        if (target != null) {
+            val grantedNow = ok || ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (grantedNow) {
+                vm.exportPlaylistDirect(target)
+            } else {
+                scope.launch { snackbar.showSnackbar("未授予存储写入权限，无法导出歌单") }
+            }
+        }
+    }
     val canPickTree = remember(context) { StorageAccess.hasDocumentTreePicker(context) }
     val treeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -229,17 +247,42 @@ private fun LibraryContent(vm: PlayerViewModel) {
             }
         }
     }
+    val exportDirect: (Playlist) -> Unit = { playlist ->
+        val hasWrite = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasWrite) {
+            vm.exportPlaylistDirect(playlist)
+        } else {
+            pendingDirectExport = playlist
+            val asked = runCatching {
+                writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }.isSuccess
+            if (!asked) {
+                pendingDirectExport = null
+                vm.exportPlaylistDirect(playlist)
+            }
+        }
+    }
     val onExport: (Playlist) -> Unit = onExport@{ playlist ->
         if (!license.pro) {
             lockFeature("歌单导出")
             return@onExport
         }
         if (!canPickDocument) {
-            scope.launch { snackbar.showSnackbar("此系统没有文件保存界面，无法导出歌单") }
+            // TV / projector without a system save picker: export straight to Download/Amber.
+            exportDirect(playlist)
             return@onExport
         }
         pendingExport = playlist
-        exportLauncher.launch(safeFileName(playlist.name) + ".m3u8")
+        val launched = runCatching {
+            exportLauncher.launch(safeFileName(playlist.name) + ".m3u8")
+        }.isSuccess
+        if (!launched) {
+            pendingExport = null
+            exportDirect(playlist)
+        }
     }
 
     val playlists = lib.playlists

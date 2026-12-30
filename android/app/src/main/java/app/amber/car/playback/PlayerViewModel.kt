@@ -345,6 +345,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Export without a system save dialog (most TVs / projectors): writes into Download/Amber and
+     * reports the location, so 导出歌单 always works even without a file picker.
+     */
+    fun exportPlaylistDirect(playlist: Playlist) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { repo.exportPlaylistToStorage(playlist) }
+            if (result == null) {
+                _messages.tryEmit("导出歌单失败，请检查存储权限后重试")
+            } else {
+                _messages.tryEmit("已导出「${playlist.name}」→ ${result.label}")
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ playback
 
     fun playPlaylist(playlist: Playlist, startIndex: Int = 0, shuffle: Boolean? = null) {

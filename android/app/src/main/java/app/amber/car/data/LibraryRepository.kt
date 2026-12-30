@@ -1,15 +1,23 @@
 package app.amber.car.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Log
+import androidx.annotation.RequiresApi
 import app.amber.car.StorageAccess
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+
+/** Outcome of a direct playlist export (no system file picker involved). */
+data class ExportResult(val path: String, val label: String)
 
 /**
  * Owns the scanned library, M3U imports and user playlists. All public methods may block on
@@ -20,6 +28,7 @@ class LibraryRepository(context: Context) {
     private val appContext = context.applicationContext
     private val scanner = StorageScanner(appContext)
     private val store = PlaylistStore(appContext)
+    private val cache = LibraryCache(appContext)
 
     private val _state = MutableStateFlow(LibraryState())
     val state: StateFlow<LibraryState> = _state.asStateFlow()
@@ -28,6 +37,31 @@ class LibraryRepository(context: Context) {
     private var m3uImports: List<M3uImport> = emptyList()
     private var restricted = false
 
+    init {
+        // Restore the last scan result right away (TV / car units should not re-walk storage on
+        // every launch). Missing / stale cache falls through to scannedAt == 0 and a normal scan.
+        runCatching { loadCachedLibrary() }
+    }
+
+    private fun loadCachedLibrary(): Boolean {
+        val snap = cache.load() ?: return false
+        index = TrackIndex(snap.tracks)
+        m3uImports = snap.m3uImports
+        restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
+        publish(
+            allTracks = snap.tracks,
+            scannedRoots = snap.scannedRoots,
+            diagnostics = snap.diagnostics,
+            safTrees = snap.safTrees,
+            walkFound = snap.walkFound,
+            mediaStoreFound = snap.mediaStoreFound,
+            safFound = snap.safFound,
+            manualFolders = snap.manualFolders,
+            manualDirs = snap.manualDirs,
+        )
+        return true
+    }
+
     @Synchronized
     fun scan() {
         _state.update { it.copy(loading = true, scanMessage = "准备扫描存储…") }
@@ -35,16 +69,31 @@ class LibraryRepository(context: Context) {
         index = TrackIndex(result.allTracks)
         restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
         m3uImports = result.m3uPlaylists + importedPlaylists()
+        val safTrees = SafStorage.trees(appContext).map { it.toString() }
         publish(
             allTracks = result.allTracks,
             scannedRoots = result.scannedRoots,
             diagnostics = result.diagnostics,
-            safTrees = SafStorage.trees(appContext).map { it.toString() },
+            safTrees = safTrees,
             walkFound = result.walkFound,
             mediaStoreFound = result.mediaStoreFound,
             safFound = result.safFound,
             manualFolders = result.manualFolders,
             manualDirs = result.manualDirs,
+        )
+        cache.save(
+            LibraryCache.Snapshot(
+                tracks = result.allTracks,
+                m3uImports = m3uImports,
+                scannedRoots = result.scannedRoots,
+                diagnostics = result.diagnostics,
+                safTrees = safTrees,
+                walkFound = result.walkFound,
+                mediaStoreFound = result.mediaStoreFound,
+                safFound = result.safFound,
+                manualFolders = result.manualFolders,
+                manualDirs = result.manualDirs,
+            ),
         )
     }
 
@@ -149,6 +198,100 @@ class LibraryRepository(context: Context) {
                 true
             } ?: false
         }.getOrDefault(false)
+    }
+
+    /**
+     * Direct export for devices without a system "save as" picker (most TVs / projectors): writes
+     * `<name>.m3u8` to `Download/Amber/` via MediaStore (API 29+, no permission needed) or a plain
+     * file, falling back to the app-specific external directory. Returns the user-facing location.
+     */
+    @Synchronized
+    fun exportPlaylistToStorage(playlist: Playlist): ExportResult? {
+        val bytes = M3u.format(playlist.name, playlist.tracks).toByteArray(Charsets.UTF_8)
+        val baseName = exportFileName(playlist.name)
+        val relative = "${Environment.DIRECTORY_DOWNLOADS}/$EXPORT_DIR"
+        // 1) Plain file into the public Download/Amber folder (legacy storage + storage permission).
+        val publicDir = File(
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+                ?: File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOWNLOADS),
+            EXPORT_DIR,
+        )
+        val publicResult = runCatching {
+            if (!publicDir.exists()) publicDir.mkdirs()
+            val target = File(publicDir, baseName)
+            target.writeBytes(bytes)
+            runCatching { target.setReadable(true, false) }
+            ExportResult(target.absolutePath, "内部存储/$relative/$baseName")
+        }.onFailure { Log.w(TAG, "public export failed: ${it.message}") }.getOrNull()
+        if (publicResult != null) return publicResult
+        // 2) MediaStore Downloads (API 29+, works on some devices without write permission).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val viaStore = runCatching { exportViaMediaStore(baseName, bytes) }
+                .onFailure { Log.w(TAG, "MediaStore export failed: ${it.message}") }
+                .getOrNull()
+            if (viaStore != null) return viaStore
+        }
+        // 3) App-specific external directory, always writable without any permission.
+        val appDir = File(
+            appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir,
+            EXPORT_DIR,
+        )
+        return runCatching {
+            if (!appDir.exists()) appDir.mkdirs()
+            val target = File(appDir, baseName)
+            target.writeBytes(bytes)
+            ExportResult(target.absolutePath, target.absolutePath)
+        }.getOrNull()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun exportViaMediaStore(baseName: String, bytes: ByteArray): ExportResult? {
+        val resolver = appContext.contentResolver
+        val relative = "${Environment.DIRECTORY_DOWNLOADS}/$EXPORT_DIR"
+        val relativeWithSlash = "$relative/"
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val existingId = runCatching {
+            resolver.query(
+                collection,
+                arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?",
+                arrayOf(baseName, "$relativeWithSlash%"),
+                null,
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        }.getOrNull()
+        val uri = if (existingId != null) {
+            android.content.ContentUris.withAppendedId(collection, existingId)
+        } else {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, baseName)
+                put(MediaStore.Downloads.MIME_TYPE, "audio/x-mpegurl")
+                put(MediaStore.Downloads.RELATIVE_PATH, relativeWithSlash)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            resolver.insert(collection, values) ?: return null
+        }
+        val written = runCatching {
+            resolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!written) {
+            if (existingId == null) runCatching { resolver.delete(uri, null, null) }
+            return null
+        }
+        if (existingId == null) {
+            runCatching {
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            }
+        }
+        return ExportResult("/storage/emulated/0/$relativeWithSlash$baseName", "内部存储/$relativeWithSlash$baseName")
+    }
+
+    private fun exportFileName(raw: String): String {
+        val safe = raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(60).ifBlank { "歌单" }
+        return "$safe.m3u8"
     }
 
     @Synchronized
@@ -322,5 +465,7 @@ class LibraryRepository(context: Context) {
     private companion object {
         const val MAX_M3U_BYTES = 4 * 1024 * 1024
         const val MAX_RECENT = 200
+        const val EXPORT_DIR = "Amber"
+        const val TAG = "AmberExport"
     }
 }

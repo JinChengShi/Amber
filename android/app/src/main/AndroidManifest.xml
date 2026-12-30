@@ -7,6 +7,11 @@
          every Android version, including Android 13+ where it is mapped for legacy apps. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- Writing exported .m3u8 playlists into the public Download/Amber folder (TVs have no
+         system "save as" picker). Requested at runtime only when 导出歌单 is used. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />

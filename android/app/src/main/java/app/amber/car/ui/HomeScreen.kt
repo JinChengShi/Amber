@@ -168,7 +168,7 @@ fun HomeScreen(
         ),
         HomeCardSpec(
             title = "关于",
-            subtitle = "版本 ${versionName.ifBlank { "0.4.1" }} · Amber",
+            subtitle = "版本 ${versionName.ifBlank { "0.4.3" }} · Amber",
             icon = AppIcons.Info,
             tint = Color(0xFF4FB3D9),
             onClick = onOpenAbout,
@@ -332,35 +332,35 @@ private fun HomeMusicCard(
             Modifier.align(Alignment.TopEnd).offset(x = 18.dp, y = (-30).dp).size(72.dp)
                 .clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
         )
-        // Kugou style: title + subtitle on the left, large semi-transparent icon to their right.
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = if (compact) 13.dp else 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Icon and title share one row (aligned); the small caption sits on its own line below.
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.94f),
+                    modifier = Modifier.size(if (compact) 26.dp else 30.dp),
+                )
+                Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
                 Text(
                     title,
                     color = Color.White,
-                    fontSize = if (compact) 17.sp else 21.sp,
+                    fontSize = if (compact) 20.sp else 24.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-                Text(
-                    subtitle,
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.size(if (compact) 38.dp else 46.dp),
+            Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+            Text(
+                subtitle,
+                color = Color.White.copy(alpha = 0.86f),
+                fontSize = if (compact) 12.sp else 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (playing) {
@@ -394,7 +394,8 @@ private fun HomeActionCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(20.dp)
-    Row(
+    // Icon and title share one row (aligned); the small caption sits on its own line below.
+    Column(
         modifier = modifier
             .height(height)
             .clip(shape)
@@ -406,35 +407,40 @@ private fun HomeActionCard(
             )
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 13.dp else 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(if (compact) 30.dp else 34.dp).clip(RoundedCornerShape(10.dp))
+                    .background(tint.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(if (compact) 18.dp else 20.dp),
+                )
+            }
+            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
             Text(
                 title,
                 color = TextMain,
-                fontSize = if (compact) 17.sp else 21.sp,
+                fontSize = if (compact) 20.sp else 24.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-            Text(
-                subtitle,
-                color = TextDim,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
-        Spacer(Modifier.width(6.dp))
-        Box(
-            Modifier.size(if (compact) 38.dp else 46.dp).clip(RoundedCornerShape(14.dp))
-                .background(tint.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(if (compact) 21.dp else 25.dp))
-        }
+        Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+        Text(
+            subtitle,
+            color = TextDim,
+            fontSize = if (compact) 12.sp else 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

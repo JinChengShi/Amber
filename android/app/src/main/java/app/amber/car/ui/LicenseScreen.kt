@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +76,7 @@ fun LicenseScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var showBrowser by remember { mutableStateOf(false) }
+    var importFocused by remember { mutableStateOf(false) }
     val importFocus = remember { FocusRequester() }
     val scanner = remember(context) { StorageScanner(context) }
     val roots = remember(scanner) {
@@ -110,9 +112,13 @@ fun LicenseScreen(
     }
     // Always focus the import button on entry so the D-pad / remote has a focus owner even on
     // projectors that are not detected as TV mode (and so scrolling with keys keeps working).
+    // Retry briefly: on slow TVs the first frames may still be laying out when the page opens.
     LaunchedEffect(Unit) {
-        delay(180)
-        runCatching { importFocus.requestFocus() }
+        repeat(15) {
+            delay(120)
+            if (importFocused) return@LaunchedEffect
+            runCatching { importFocus.requestFocus() }
+        }
     }
 
     if (showBrowser) {
@@ -133,7 +139,12 @@ fun LicenseScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // tvDpadScroll lives on the page root (header + list) so scrolling keeps working when focus
+    // has moved onto the fixed header's back button while the list is scrolled down.
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .tvDpadScroll(scrollState),
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -157,7 +168,7 @@ fun LicenseScreen(
         }
         HorizontalDivider(color = Hairline)
         Column(
-            Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
+            Modifier.fillMaxSize().verticalScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             if (notice != null) {
@@ -234,6 +245,9 @@ fun LicenseScreen(
                         error = null
                         info = null
                     },
+                    // The text field swallows D-pad up / down for cursor movement; route them through
+                    // the same focus / scroll fallback so the remote can never get stuck in the field.
+                    modifier = Modifier.tvDpadScroll(scrollState),
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -268,12 +282,17 @@ fun LicenseScreen(
                         }
                     })
                     Spacer(Modifier.width(8.dp))
-                    LicButton(label = "从文件导入", modifier = Modifier.focusRequester(importFocus), onClick = {
+                    LicButton(
+                        label = "从文件导入",
+                        modifier = Modifier.focusRequester(importFocus)
+                            .onFocusChanged { importFocused = it.isFocused },
+                        onClick = {
                         error = null
                         info = null
                         // Use the built-in browser directly: no system "open with" chooser for .lic.
                         showBrowser = true
-                    })
+                    },
+                    )
                 }
                 if (state.hasKey) {
                     Spacer(Modifier.height(8.dp))
@@ -408,14 +427,20 @@ private fun FeatureList(title: String, items: List<String>) {
 }
 
 @Composable
-private fun KeyInputField(value: String, onValueChange: (String) -> Unit) {
+private fun KeyInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         maxLines = 4,
         textStyle = TextStyle(color = TextMain, fontSize = 14.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(Amber),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).focusRing(RoundedCornerShape(12.dp)),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp)
+            .then(modifier)
+            .focusRing(RoundedCornerShape(12.dp)),
         decorationBox = { inner ->
             Box(
                 Modifier.fillMaxWidth().heightIn(min = 88.dp)
