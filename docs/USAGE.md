@@ -46,11 +46,29 @@
 
 ### macOS
 
-下载 `Amber_0.1.0_universal.dmg`（Intel 与 Apple Silicon 通用），打开后把 Amber 拖进「应用程序」。首次打开会被 Gatekeeper 拦截：在「应用程序」里**右键 → 打开 → 再点「打开」**；也可在终端执行一次：
+下载 `Amber_0.1.0_universal.dmg`（Intel 与 Apple Silicon 通用），打开后把 Amber 拖进「应用程序」。
+
+> **关于「Apple 无法验证 Amber.app」提示**：琥珀目前使用 ad-hoc 签名（没有 Apple 开发者证书，也未做公证），浏览器下载的文件都会带 quarantine 隔离标记，因此 macOS 会拦截首次打开。应用本身不含恶意代码，以下任一方法放行一次即可：
+
+**方法一：系统设置放行（macOS 13–15+ 推荐）**
+
+1. 双击 Amber，弹出「无法验证」提示时点「完成」（不要点「移到废纸篓」）；
+2. 打开「系统设置 → 隐私与安全性」，滚动到下方安全区，会看到「已阻止使用 Amber.app」和**「仍要打开」**按钮；
+3. 点「仍要打开」→ 输入开机密码 → 之后再打开就不会再提示。
+
+**方法二：终端移除隔离标记（所有 macOS 版本通用）**
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Amber.app
 ```
+
+执行后直接打开即可，无任何提示。
+
+**方法三：右键打开（macOS 14 及更早版本）**
+
+在「应用程序」里对 Amber **按住 Control 点按（或右键）→ 打开 → 在弹窗里再点「打开」**。注意 macOS 15（Sequoia）已移除这一入口，请用方法一或方法二。
+
+> 长期方案：若项目获得 Apple Developer ID 签名证书并接入公证（notarytool），即可消除该提示；这需要 Apple 开发者计划账号（每年收费）。
 
 ### 首次启动
 
@@ -484,6 +502,9 @@ macOS    ~/Library/Application Support/app.amber.player/
 
 **Q：在线歌词搜不到 / 开启后仍没有歌词？**
 在线歌词只在本地（内嵌、同目录 `.lrc` / `.krc`）没有歌词时按需查询，且默认关闭。可在播放页手动粘贴或导入歌词。QQ 音乐 / 酷狗 / 网易云为非官方接口，可能随时失效。
+
+**Q：打开时提示「Apple 无法验证 Amber.app 是否包含恶意软件」？**
+琥珀目前是 ad-hoc 签名（没有 Apple 开发者证书，也未公证），浏览器下载的文件带 quarantine 隔离标记，首次打开必被拦截。三种放行方式：① 系统设置 → 隐私与安全性 → 「仍要打开」；② 终端执行 `xattr -dr com.apple.quarantine /Applications/Amber.app`；③ macOS 14 及更早可右键 → 打开 → 再点「打开」（macOS 15 已移除此入口）。放行一次后不会再提示。
 
 **Q：macOS 上转码导出失败？**
 macOS 版未内嵌 ffmpeg，请先 `brew install ffmpeg` 或在设置中指定自定义 ffmpeg 路径。原样导出（不解码不转码）不需要 ffmpeg。

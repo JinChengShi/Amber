@@ -10,6 +10,8 @@
 [![下载最新版](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88-Windows%20%C2%B7%20macOS-2ea44f?style=for-the-badge&logo=windows)](https://github.com/JinChengShi/Amber/releases/latest)
 
 > 💾 Windows 10 / 11 x64，或 macOS 11+（Intel 与 Apple Silicon 通用）。Release 里提供四种包：**Windows 安装版**（推荐）、**Windows 便携版**（绿色免安装，单个 exe）、**MSI**（批量部署）、**macOS 通用 dmg**。
+>
+> ⚠️ macOS 首次打开会提示「Apple 无法验证 Amber.app」——因为当前使用 ad-hoc 签名（无开发者证书）而非公证签名。放行方法：系统设置 → 隐私与安全性 → 「仍要打开」，或执行 `xattr -dr com.apple.quarantine /Applications/Amber.app`。详见 [docs/USAGE.md](docs/USAGE.md) 安装章节。
 > 📖 **使用说明（操作手顺）**：[docs/USAGE.md](docs/USAGE.md) —— 从安装、导入曲库，到播放、歌词、音效、EQ、独占输出、可视化、解锁与标签编辑，逐项说明。第一次用建议先读这份。
 
 ## 为什么是「琥珀」
