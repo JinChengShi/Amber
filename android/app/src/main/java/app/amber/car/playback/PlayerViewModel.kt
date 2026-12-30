@@ -219,6 +219,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { withContext(Dispatchers.IO) { repo.setPlaylistTracks(numeric, tracks) } }
     }
 
+    fun exportPlaylist(uri: Uri, playlist: Playlist) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { repo.exportPlaylist(uri, playlist) }
+            _messages.tryEmit(if (ok) "已导出歌单「${playlist.name}」" else "导出歌单失败，请重试")
+        }
+    }
+
     // ------------------------------------------------------------------ playback
 
     fun playPlaylist(playlist: Playlist, startIndex: Int = 0, shuffle: Boolean? = null) {

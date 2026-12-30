@@ -237,6 +237,9 @@ fun Sidebar(
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
     onImport: (() -> Unit)? = null,
+    proUnlocked: Boolean = false,
+    onOpenLicense: (() -> Unit)? = null,
+    licenseLabel: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val tv = LocalTvMode.current
@@ -280,7 +283,7 @@ fun Sidebar(
         if (onImport != null) {
             Spacer(Modifier.height(8.dp))
             SidebarAction(
-                label = "导入歌单 (.m3u8)",
+                label = if (proUnlocked) "导入歌单 (.m3u8)" else "导入歌单 · 专业版",
                 onClick = onImport,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             )
@@ -291,6 +294,14 @@ fun Sidebar(
             onClick = onOpenSettings,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
         )
+        if (onOpenLicense != null) {
+            Spacer(Modifier.height(8.dp))
+            SidebarAction(
+                label = licenseLabel ?: "授权激活",
+                onClick = onOpenLicense,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -445,6 +456,8 @@ fun DetailPane(
     onEditTracks: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
+    proUnlocked: Boolean = false,
     restricted: Boolean = false,
     scannedRoots: List<String> = emptyList(),
     modifier: Modifier = Modifier,
@@ -493,6 +506,12 @@ fun DetailPane(
                     Text("播放全部", fontSize = 16.sp)
                 }
                 SoftButton("随机播放", onClick = onShuffle, enabled = playlist.tracks.isNotEmpty())
+                if (onExport != null && playlist.tracks.isNotEmpty()) {
+                    SoftButton(
+                        if (proUnlocked) "导出歌单" else "导出歌单 · 专业版",
+                        onClick = onExport,
+                    )
+                }
                 when (playlist.kind) {
                     PlaylistKind.USER -> {
                         if (onEditTracks != null) SoftButton("选择歌曲", onClick = onEditTracks)

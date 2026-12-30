@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.amber.car.StorageAccess
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
+import app.amber.car.license.LicenseStore
 import app.amber.car.playback.PlayerViewModel
 import app.amber.car.playback.SoundEffects
 import kotlinx.coroutines.launch
@@ -134,9 +135,21 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var narrowDetail by rememberSaveable { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showLicense by rememberSaveable { mutableStateOf(false) }
+    var licenseNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val licenseStore = remember { LicenseStore(context) }
+    var license by remember { mutableStateOf(licenseStore.status()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) license = licenseStore.status()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val prefs = remember {
         context.getSharedPreferences(SoundEffects.PREFS, android.content.Context.MODE_PRIVATE)
     }
@@ -147,6 +160,14 @@ private fun LibraryContent(vm: PlayerViewModel) {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) vm.importPlaylist(uri)
+    }
+    var pendingExport by remember { mutableStateOf<Playlist?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
+    ) { uri ->
+        val target = pendingExport
+        pendingExport = null
+        if (uri != null && target != null) vm.exportPlaylist(uri, target)
     }
     val scope = rememberCoroutineScope()
     // Some Android TV / projector images ship without a system file picker (DocumentsUI). Android
@@ -162,17 +183,38 @@ private fun LibraryContent(vm: PlayerViewModel) {
             }
         }.getOrDefault(false)
     }
-    val onImport: (() -> Unit)? = if (lib.restricted) {
-        {
-            if (canPickDocument) {
-                importLauncher.launch(arrayOf("*/*"))
-            } else {
-                scope.launch {
-                    snackbar.showSnackbar("此电视系统没有文件选择器，无法导入 M3U 歌单")
-                }
+    // 歌单导入 / 导出 is a Pro feature (or available during the 7-day trial), like on desktop.
+    val lockFeature: (String) -> Unit = { feature ->
+        license = licenseStore.status()
+        licenseNotice = "「$feature」是专业版功能。当前 7 天免费试用已结束，输入激活码即可继续使用；" +
+            "本地播放、自建歌单、音效与皮肤等免费功能不受影响。"
+        showLicense = true
+    }
+    val onImport: () -> Unit = onImport@{
+        if (!license.pro) {
+            lockFeature("歌单导入")
+            return@onImport
+        }
+        if (canPickDocument) {
+            importLauncher.launch(arrayOf("*/*"))
+        } else {
+            scope.launch {
+                snackbar.showSnackbar("此系统没有文件选择器，无法导入 M3U 歌单")
             }
         }
-    } else null
+    }
+    val onExport: (Playlist) -> Unit = onExport@{ playlist ->
+        if (!license.pro) {
+            lockFeature("歌单导出")
+            return@onExport
+        }
+        if (!canPickDocument) {
+            scope.launch { snackbar.showSnackbar("此系统没有文件保存界面，无法导出歌单") }
+            return@onExport
+        }
+        pendingExport = playlist
+        exportLauncher.launch(safeFileName(playlist.name) + ".m3u8")
+    }
 
     val playlists = lib.playlists
     val selected = playlists.firstOrNull { it.id == selectedId } ?: playlists.firstOrNull()
@@ -190,6 +232,32 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
 
     // Remote / phone back key: close the picker first, then settings, then the narrow detail page.
+    if (showLicense) {
+        BackHandler {
+            showLicense = false
+            licenseNotice = null
+        }
+        LicenseScreen(
+            state = license,
+            notice = licenseNotice,
+            onActivate = { raw ->
+                val err = licenseStore.activate(raw)
+                license = licenseStore.status()
+                if (err == null) licenseNotice = null
+                err
+            },
+            onRemove = {
+                licenseStore.remove()
+                license = licenseStore.status()
+            },
+            onBack = {
+                showLicense = false
+                licenseNotice = null
+            },
+        )
+        return
+    }
+
     BackHandler(enabled = showPickerId != null) { showPickerId = null }
     BackHandler(enabled = showPickerId == null && showSettings) { showSettings = false }
     BackHandler(enabled = showPickerId == null && !showSettings && narrowDetail) { narrowDetail = false }
@@ -268,6 +336,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onDelete = if (selected.kind == PlaylistKind.USER || selected.imported) {
                                 { deleteId = selected.id }
                             } else null,
+                            onExport = { onExport(selected) },
+                            proUnlocked = license.pro,
                             restricted = lib.restricted,
                             scannedRoots = lib.scannedRoots,
                             modifier = modifier,
@@ -285,6 +355,13 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onRescan = { vm.scanLibrary() },
                                 onOpenSettings = openSettings,
                                 onImport = onImport,
+                                proUnlocked = license.pro,
+                                onOpenLicense = {
+                                    licenseNotice = null
+                                    license = licenseStore.status()
+                                    showLicense = true
+                                },
+                                licenseLabel = "授权激活 · ${license.shortLabel}",
                                 modifier = Modifier.width(300.dp).fillMaxHeight(),
                             )
                             VerticalDivider(color = Hairline)
@@ -304,6 +381,13 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onRescan = { vm.scanLibrary() },
                             onOpenSettings = openSettings,
                             onImport = onImport,
+                            proUnlocked = license.pro,
+                            onOpenLicense = {
+                                licenseNotice = null
+                                license = licenseStore.status()
+                                showLicense = true
+                            },
+                            licenseLabel = "授权激活 · ${license.shortLabel}",
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -362,3 +446,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
 }
 
 private const val KEY_SKIN = "skin"
+
+private fun safeFileName(raw: String): String =
+    raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(60).ifBlank { "歌单" }

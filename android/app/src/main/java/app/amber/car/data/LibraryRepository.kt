@@ -119,6 +119,28 @@ class LibraryRepository(context: Context) {
         publish()
     }
 
+    /** Writes [playlist] as a desktop-compatible M3U8 document to the SAF [uri]. */
+    @Synchronized
+    fun exportPlaylist(uri: Uri, playlist: Playlist): Boolean {
+        val bytes = M3u.format(playlist.name, playlist.tracks).toByteArray(Charsets.UTF_8)
+        val resolver = appContext.contentResolver
+        val written = runCatching {
+            resolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+                true
+            }
+        }.getOrNull()
+        if (written == true) return true
+        return runCatching {
+            resolver.openOutputStream(uri, "w")?.use { out ->
+                out.write(bytes)
+                out.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
     @Synchronized
     fun setPlaylistTracks(id: Long, tracks: List<Track>) {
         store.setTracks(id, tracks)

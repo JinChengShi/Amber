@@ -125,6 +125,24 @@ object M3u {
         return ResolvedM3u(out, missing)
     }
 
+    /**
+     * Serialises a playlist as desktop-compatible M3U8 (`#EXTM3U`, `#PLAYLIST:name`, one `#EXTINF`
+     * before each absolute track path). Round-trips through [parse].
+     */
+    fun format(name: String, tracks: List<Track>): String {
+        val sb = StringBuilder()
+        sb.append("#EXTM3U\n")
+        sb.append("#PLAYLIST:").append(name.replace('\n', ' ').replace('\r', ' ').trim()).append('\n')
+        sb.append("# 琥珀 Amber 歌单导出\n")
+        for (t in tracks) {
+            val seconds = if (t.durationMs > 0) t.durationMs / 1000 else -1
+            val display = if (t.artist.isNotBlank()) "${t.artist} - ${t.title}" else t.title
+            sb.append("#EXTINF:").append(seconds).append(", ").append(display).append('\n')
+            sb.append(t.path).append('\n')
+        }
+        return sb.toString()
+    }
+
     /** Uses `#EXTINF` text when the library has no tags for the file (e.g. USB not indexed yet). */
     private fun applyExtinfFallback(track: Track, entry: M3uEntry): Track {
         val base = track.path.substringAfterLast('/').substringBeforeLast('.')
