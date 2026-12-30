@@ -65,6 +65,8 @@ data class LibraryState(
     val walkFound: Int = 0,
     val mediaStoreFound: Int = 0,
     val safFound: Int = 0,
+    /** True when folders were picked manually: only their songs are in the library. */
+    val manualFolders: Boolean = false,
 )
 
 /** Stored user playlist row, before resolving its tracks against the live library. */

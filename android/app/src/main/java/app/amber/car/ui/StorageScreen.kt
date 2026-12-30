@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -50,7 +51,8 @@ import kotlinx.coroutines.delay
 
 /**
  * 「存储与扫描」: explains why a TV / projector might not see the USB drive, lets the user grant a
- * folder through the system picker (SAF), and shows copyable scan diagnostics.
+ * folder through the system picker (SAF) — after which only picked folders are scanned — and shows
+ * copyable scan diagnostics.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -62,6 +64,7 @@ fun StorageScreen(
     onRescan: () -> Unit,
     onPickUsbFolder: () -> Unit,
     onRemoveTree: (Uri) -> Unit,
+    onClearTrees: () -> Unit,
     onGrantAllFiles: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -86,46 +89,70 @@ fun StorageScreen(
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRing(CircleShape)) {
-                Text("←", color = TextMain, fontSize = 26.sp)
-            }
-            Spacer(Modifier.width(4.dp))
-            Column(Modifier.weight(1f)) {
-                Text("存储与扫描", style = MaterialTheme.typography.titleLarge, color = TextMain)
-                Text(
-                    "U 盘 / 存储卡扫描设置与诊断",
-                    color = TextDim,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        // Solid header: keeps its own height and never lets scrolled content bleed into it.
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = onBack,
+                    shape = CircleShape,
+                    color = Surface2,
+                    modifier = Modifier.size(52.dp).focusRing(CircleShape),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("←", color = TextMain, fontSize = 26.sp, lineHeight = 30.sp)
+                    }
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "存储与扫描",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextMain,
+                        lineHeight = 30.sp,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "U 盘 / 存储卡扫描设置与诊断",
+                        color = TextDim,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         HorizontalDivider(color = Hairline)
 
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollState).tvDpadScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+            Modifier.weight(1f).fillMaxWidth().clipToBounds()
+                .verticalScroll(scrollState).tvDpadScroll(scrollState)
+                .padding(horizontal = 24.dp, vertical = 18.dp),
         ) {
-            Text("让投影 / 电视找到 U 盘里的音乐", style = MaterialTheme.typography.titleMedium, color = Amber)
-            Spacer(Modifier.height(6.dp))
+            Text(
+                "让投影 / 电视找到 U 盘里的音乐",
+                style = MaterialTheme.typography.titleMedium,
+                color = Amber,
+                lineHeight = 26.sp,
+            )
+            Spacer(Modifier.height(8.dp))
             Text(
                 "如果自动扫描没有发现 U 盘歌曲，可以依次尝试：\n" +
                     "① 点「选择 U 盘文件夹」，在系统文件选择器里选中 U 盘根目录并确认；\n" +
                     "② 点「授予全部文件权限」，允许直接读取全部存储；\n" +
                     "③ 仍不行就点「复制诊断信息」，把内容发给客服定位原因。",
                 color = TextMain,
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
+                fontSize = 15.sp,
+                lineHeight = 24.sp,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(16.dp))
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 StorageAction(
                     "重新扫描",
@@ -135,7 +162,7 @@ fun StorageScreen(
                 )
                 if (!fullAccess) StorageAction("授予全部文件权限", onClick = onGrantAllFiles)
                 StorageAction(
-                    if (canPickTree) "选择 U 盘文件夹" else "选择 U 盘文件夹（本机无选择器）",
+                    "选择 U 盘文件夹",
                     enabled = canPickTree,
                     onClick = onPickUsbFolder,
                 )
@@ -150,16 +177,44 @@ fun StorageScreen(
                 )
             }
             if (!canPickTree) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "当前系统没有可用的文件夹选择器。可尝试「授予全部文件权限」，或把下方诊断信息发给客服。",
+                    "当前系统没有可用的文件夹选择器，无法手动选择 U 盘。可尝试「授予全部文件权限」，或复制下方诊断信息发给客服。",
                     color = TextDim,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            if (state.manualFolders) {
+                Spacer(Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AmberSoft,
+                    border = BorderStroke(1.dp, Amber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            "已手动选择文件夹",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Amber,
+                            lineHeight = 26.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "现在只显示所选文件夹里的歌曲，其他目录自动扫描到的歌曲已全部移除；移除全部已选文件夹后会恢复自动扫描整个存储。",
+                            color = TextMain,
+                            fontSize = 14.sp,
+                            lineHeight = 22.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        StorageAction("恢复自动扫描（清除已选文件夹）", onClick = onClearTrees)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Surface1,
@@ -167,40 +222,55 @@ fun StorageScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("本次扫描", style = MaterialTheme.typography.titleMedium, color = TextMain)
+                    Text(
+                        "本次扫描",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextMain,
+                        lineHeight = 26.sp,
+                    )
                     if (state.loading) {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             state.scanMessage.ifBlank { "正在扫描存储…" },
                             color = Amber,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "目录遍历 ${state.walkFound} 首 · 系统媒体库补充 ${state.mediaStoreFound} 首 · " +
-                            "已选文件夹 ${state.safFound} 首",
+                        if (state.manualFolders) {
+                            "已选文件夹 ${state.safFound} 首（手动模式，其他目录不参与）"
+                        } else {
+                            "目录遍历 ${state.walkFound} 首 · 系统媒体库补充 ${state.mediaStoreFound} 首 · " +
+                                "已选文件夹 ${state.safFound} 首"
+                        },
                         color = TextMain,
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp,
+                        fontSize = 15.sp,
+                        lineHeight = 24.sp,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "当前模式：" + when {
+                            state.manualFolders -> "仅已选文件夹（手动选择）"
                             fullAccess -> "全部文件访问（可直接遍历存储）"
                             restrictedMode -> "受限模式（没有全部文件访问权限，仍会遍历存储目录并读取系统媒体库）"
                             else -> "媒体权限模式"
                         },
                         color = TextDim,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
                     )
                 }
             }
 
             if (state.safTrees.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                Text("已授权的文件夹", style = MaterialTheme.typography.titleMedium, color = TextMain)
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "已授权的文件夹",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextMain,
+                    lineHeight = 26.sp,
+                )
                 Spacer(Modifier.height(8.dp))
                 for (raw in state.safTrees) {
                     val uri = Uri.parse(raw)
@@ -212,7 +282,7 @@ fun StorageScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -220,6 +290,7 @@ fun StorageScreen(
                                     safLabels[raw] ?: raw,
                                     color = TextMain,
                                     fontSize = 15.sp,
+                                    lineHeight = 22.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -227,7 +298,8 @@ fun StorageScreen(
                                 Text(
                                     raw,
                                     color = TextDim,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -243,14 +315,19 @@ fun StorageScreen(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-            Text("诊断信息", style = MaterialTheme.typography.titleMedium, color = TextMain)
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "诊断信息",
+                style = MaterialTheme.typography.titleMedium,
+                color = TextMain,
+                lineHeight = 26.sp,
+            )
             Spacer(Modifier.height(4.dp))
             Text(
                 "内容包含设备型号、权限状态、存储根目录、系统媒体库与挂载表；每次扫描后自动更新。",
                 color = TextDim,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
             )
             Spacer(Modifier.height(8.dp))
             Surface(
@@ -262,13 +339,13 @@ fun StorageScreen(
                 Text(
                     state.diagnostics.ifBlank { "暂无诊断信息，点「重新扫描」生成" },
                     color = TextMain,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
                     fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(16.dp),
                 )
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(28.dp))
         }
     }
 }
@@ -302,15 +379,16 @@ private fun StorageAction(
             primary -> null
             else -> BorderStroke(1.dp, Hairline)
         },
-        modifier = modifier.height(46.dp).onFocusChanged { focused = it.isFocused }.focusRing(shape),
+        modifier = modifier.height(50.dp).onFocusChanged { focused = it.isFocused }.focusRing(shape),
     ) {
-        Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
             Text(
                 label,
                 fontSize = 15.sp,
+                lineHeight = 20.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = when {
-                    !enabled -> TextDim.copy(alpha = 0.5f)
+                    !enabled -> TextDim.copy(alpha = 0.6f)
                     primary -> OnAccent
                     danger -> Color(0xFFFF8A8A)
                     else -> TextMain

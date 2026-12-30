@@ -1,11 +1,13 @@
 package app.amber.car.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,7 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,46 +48,87 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
+import app.amber.car.data.CoverArt
 import app.amber.car.data.formatTime
 import app.amber.car.playback.PlayerUiState
 import app.amber.car.playback.PlayerViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Persistent bottom transport bar: now playing info, shuffle/repeat, transport keys, seek bar. */
+/**
+ * Persistent bottom transport bar: now playing info, shuffle/repeat, transport keys, seek bar.
+ * Clicking the cover / title area opens the expanded now-playing page with cover art and lyrics.
+ */
 @Composable
-fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel) {
+fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit = {}) {
     val hasTrack = player.hasQueue && player.title.isNotBlank()
     var dragMs by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(player.currentPath) { dragMs = null }
+    val context = LocalContext.current
+    val tv = LocalTvMode.current
+    val cover by produceState<ImageBitmap?>(initialValue = null, player.currentPath) {
+        val path = player.currentPath
+        value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+            CoverArt.load(context, path)?.asImageBitmap()
+        }
+    }
 
     Surface(color = Surface2) {
         Column(Modifier.fillMaxWidth().background(Surface2)) {
             HorizontalDivider(color = Hairline)
             Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(AmberSoft),
-                        contentAlignment = Alignment.Center,
+                    Surface(
+                        onClick = onExpand,
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier.weight(1f).height(68.dp)
+                            .focusRing(RoundedCornerShape(14.dp)),
                     ) {
-                        Text("♪", color = Amber, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (hasTrack) player.title else "未在播放",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (hasTrack) TextMain else TextDim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            if (hasTrack) player.artist.ifBlank { "未知艺人" } else "选择一个歌单，开始播放",
-                            fontSize = 13.sp,
-                            color = TextDim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(AmberSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (cover != null) {
+                                    Image(
+                                        bitmap = cover!!,
+                                        contentDescription = "专辑封面",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
+                                    )
+                                } else {
+                                    Text("♪", color = Amber, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (hasTrack) player.title else "未在播放",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasTrack) TextMain else TextDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    if (hasTrack) {
+                                        player.artist.ifBlank { "未知艺人" } +
+                                            if (tv) " · 确定键展开歌词" else " · 点击展开封面与歌词"
+                                    } else {
+                                        "选择一个歌单，开始播放"
+                                    },
+                                    fontSize = 13.sp,
+                                    color = TextDim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     val modeLabel = when {

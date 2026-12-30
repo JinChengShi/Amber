@@ -43,6 +43,7 @@ class LibraryRepository(context: Context) {
             walkFound = result.walkFound,
             mediaStoreFound = result.mediaStoreFound,
             safFound = result.safFound,
+            manualFolders = result.manualFolders,
         )
     }
 
@@ -188,6 +189,7 @@ class LibraryRepository(context: Context) {
         walkFound: Int = _state.value.walkFound,
         mediaStoreFound: Int = _state.value.mediaStoreFound,
         safFound: Int = _state.value.safFound,
+        manualFolders: Boolean = _state.value.manualFolders,
     ) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
@@ -195,7 +197,11 @@ class LibraryRepository(context: Context) {
                 id = Playlist.ID_ALL,
                 name = "全部歌曲",
                 kind = PlaylistKind.ALL,
-                subtitle = if (restricted) "本机与 U 盘（受限模式）" else "本机与 U 盘",
+                subtitle = when {
+                    manualFolders -> "已选文件夹"
+                    restricted -> "本机与 U 盘（受限模式）"
+                    else -> "本机与 U 盘"
+                },
                 tracks = allTracks,
             ),
         )
@@ -261,6 +267,7 @@ class LibraryRepository(context: Context) {
             walkFound = walkFound,
             mediaStoreFound = mediaStoreFound,
             safFound = safFound,
+            manualFolders = manualFolders,
         )
     }
 

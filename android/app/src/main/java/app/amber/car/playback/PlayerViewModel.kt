@@ -47,6 +47,7 @@ data class PlayerUiState(
     val durationMs: Long = 0L,
     val title: String = "",
     val artist: String = "",
+    val album: String = "",
     val shuffle: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_ALL,
     val queuePlaylistId: String? = null,
@@ -240,6 +241,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             }
             restoreSessionIfNeeded()
             _messages.tryEmit("已移除文件夹授权")
+        }
+    }
+
+    /** Drops every manually picked folder so automatic scanning of all storage resumes. */
+    fun clearSafTrees() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                SafStorage.trees(app).forEach { SafStorage.removeTree(app, it) }
+                repo.scan()
+            }
+            restoreSessionIfNeeded()
+            _messages.tryEmit("已清除已选文件夹，恢复自动扫描")
         }
     }
 
@@ -455,6 +469,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 durationMs = if (d > 0 && d != C.TIME_UNSET) d else state.durationMs,
                 title = media?.mediaMetadata?.title?.toString().orEmpty(),
                 artist = media?.mediaMetadata?.artist?.toString().orEmpty(),
+                album = media?.mediaMetadata?.albumTitle?.toString().orEmpty(),
                 shuffle = c.shuffleModeEnabled,
                 repeatMode = c.repeatMode,
                 queuePlaylistId = queuePlaylistId,

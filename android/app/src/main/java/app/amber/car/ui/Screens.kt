@@ -124,9 +124,9 @@ fun PermissionScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         if (tvFirst) {
-                            "读取本机与 U 盘里的音乐。完全离线，不联网、不上传，也不会修改或删除你的音乐。"
+                            "读取本机与 U 盘里的音乐。许可证完全离线校验；只有在线歌词需要联网，不上传本地文件。"
                         } else {
-                            "读取本机、U 盘与存储卡里的音频和歌单（.m3u / .m3u8）。完全离线，不联网、不上传，也不会修改或删除你的音乐。"
+                            "读取本机、U 盘与存储卡里的音频和歌单（.m3u / .m3u8）。许可证完全离线校验；只有在线歌词需要联网，不上传本地文件。"
                         },
                         color = TextMain,
                         fontSize = 16.sp,
@@ -470,6 +470,7 @@ fun DetailPane(
     onExport: (() -> Unit)? = null,
     proUnlocked: Boolean = false,
     restricted: Boolean = false,
+    manualFolders: Boolean = false,
     scannedRoots: List<String> = emptyList(),
     onPickUsbFolder: (() -> Unit)? = null,
     onOpenStorage: (() -> Unit)? = null,
@@ -565,7 +566,9 @@ fun DetailPane(
                         playlist.missingCount > 0 -> "歌单里有 ${playlist.missingCount} 首歌曲的文件在存储中找不到，可能已被移动或 U 盘未插入。"
                         restricted -> "把歌曲拷入本机或 U 盘的 Music 等文件夹后点「重新扫描」；如果还是找不到 U 盘，点「选择 U 盘文件夹」授权 U 盘目录，或到「存储与扫描」查看诊断。"
                         else -> "把音乐文件和 playlist.m3u8 歌单放到 U 盘或本机，然后点「重新扫描」；U 盘没被识别时可点「选择 U 盘文件夹」手动授权 U 盘目录。"
-                    },
+                    } + if (manualFolders && playlist.kind == PlaylistKind.ALL) {
+                        " 当前只扫描手动选择的文件夹，其他目录的歌曲不会显示；可在「存储与扫描」里清除已选文件夹恢复自动扫描。"
+                    } else "",
                     color = TextDim,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
@@ -574,7 +577,9 @@ fun DetailPane(
                     Spacer(Modifier.height(10.dp))
                     Text(
                         if (scannedRoots.isEmpty()) {
-                            if (restricted) {
+                            if (manualFolders) {
+                                "已手动选择文件夹，当前只显示所选文件夹里的歌曲；可在「存储与扫描」继续选择或清除已选文件夹。"
+                            } else if (restricted) {
                                 "当前是受限模式，未能列出存储目录；可点「扫描诊断」查看权限与挂载情况。"
                             } else {
                                 "未找到可读取的存储位置，请在系统设置中授予「全部文件访问权限」后重新扫描。"

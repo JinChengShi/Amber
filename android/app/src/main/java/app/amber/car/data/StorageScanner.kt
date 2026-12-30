@@ -29,6 +29,8 @@ data class ScanResult(
     val mediaStoreFound: Int = 0,
     val safFound: Int = 0,
     val safTreeCount: Int = 0,
+    /** True when the user picked folders manually: only those folders are scanned / listed. */
+    val manualFolders: Boolean = false,
 )
 
 /**
@@ -71,9 +73,14 @@ class StorageScanner(private val context: Context) {
         diag += "受限模式：${yesNo(restricted && StorageAccess.isRestrictedMode(context))}"
         diag += "媒体权限（${StorageAccess.mediaPermission().substringAfterLast('.')}）：${yesNo(StorageAccess.hasMediaPermission(context))}"
         diag += "系统文件夹选择器：${yesNo(StorageAccess.hasDocumentTreePicker(context))}"
+        // Once the user picks scan folders by hand (SAF tree grants), only those folders are used:
+        // automatic walks / MediaStore results from other directories are dropped, so the library
+        // contains exactly what the user chose.
+        val manual = SafStorage.trees(context).isNotEmpty()
+        diag += "扫描模式：${if (manual) "仅已选文件夹（手动选择，忽略自动扫描）" else "自动扫描全部存储"}"
         diag += ""
 
-        val roots = storageRoots()
+        val roots = if (manual) emptyList() else storageRoots()
         Log.i(TAG, "scan roots (${roots.size}): " + roots.joinToString { it.absolutePath })
         val audioFiles = LinkedHashMap<String, File>()
         val m3uFiles = LinkedHashMap<String, File>()
@@ -150,7 +157,12 @@ class StorageScanner(private val context: Context) {
 
         onProgress("正在读取歌曲信息…")
         val msNotes = ArrayList<String>()
-        val msItems = mediaStoreItems(preferContentUri = restricted, notes = msNotes)
+        val msItems = if (manual) {
+            msNotes.add("（已手动选择文件夹，跳过系统媒体库）")
+            emptyList()
+        } else {
+            mediaStoreItems(preferContentUri = restricted, notes = msNotes)
+        }
         val metaByPath = HashMap<String, MediaMeta>()
         for (item in msItems) {
             val data = item.dataPath ?: item.track.path.takeIf { it.startsWith("/") } ?: continue
@@ -236,12 +248,17 @@ class StorageScanner(private val context: Context) {
 
         diag += ""
         diag += "=== 扫描结果 ==="
+        if (manual) {
+            diag += "手动选择文件夹：仅保留已选文件夹内的歌曲（其他目录不参与）"
+        }
         diag += "目录遍历：$walkFound 首（访问 $visited 个文件）"
         diag += "系统媒体库补充：$mediaStoreAdded 首"
         diag += "已选文件夹：$safAdded 首"
         diag += ""
         diag += "=== 存储根目录（${roots.size}）==="
-        diag.addAll(rootStats.ifEmpty { listOf("（未找到任何候选存储目录）") })
+        diag.addAll(rootStats.ifEmpty {
+            listOf(if (manual) "（已手动选择文件夹，未遍历自动根目录）" else "（未找到任何候选存储目录）")
+        })
         diag += ""
         diag += "=== 系统媒体库（MediaStore）==="
         diag.addAll(msNotes.ifEmpty { listOf("（无记录）") })
@@ -263,6 +280,7 @@ class StorageScanner(private val context: Context) {
             mediaStoreFound = mediaStoreAdded,
             safFound = safAdded,
             safTreeCount = safResult.treeCount,
+            manualFolders = manual,
         )
     }
 

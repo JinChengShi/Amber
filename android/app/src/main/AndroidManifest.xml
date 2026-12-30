@@ -13,6 +13,10 @@
     <!-- Attach system audio effects (equalizer / bass boost / virtualizer / reverb) to playback. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- Online lyrics lookup (LRCLIB). The app itself works offline; only lyrics need the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- Background playlist playback with a media session. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />

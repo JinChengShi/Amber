@@ -137,6 +137,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
+    var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var licenseNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
@@ -278,6 +279,16 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
+    if (showNowPlaying) {
+        BackHandler { showNowPlaying = false }
+        NowPlayingScreen(
+            player = player,
+            vm = vm,
+            onBack = { showNowPlaying = false },
+        )
+        return
+    }
+
     if (showStorage) {
         BackHandler { showStorage = false }
         StorageScreen(
@@ -288,6 +299,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onRescan = { vm.scanLibrary() },
             onPickUsbFolder = onPickUsbFolder,
             onRemoveTree = { uri -> vm.removeSafTree(uri) },
+            onClearTrees = { vm.clearSafTrees() },
             onGrantAllFiles = { StorageAccess.openAllFilesSettings(context) },
             onBack = { showStorage = false },
         )
@@ -375,6 +387,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onExport = { onExport(selected) },
                             proUnlocked = license.pro,
                             restricted = lib.restricted,
+                            manualFolders = lib.manualFolders,
                             scannedRoots = lib.scannedRoots,
                             onPickUsbFolder = onPickUsbFolder,
                             onOpenStorage = openStorage,
@@ -434,7 +447,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                         detail(true, Modifier.fillMaxSize())
                     }
                 }
-                PlayerBar(player, vm)
+                PlayerBar(player, vm, onExpand = { showNowPlaying = true })
             }
         }
     }

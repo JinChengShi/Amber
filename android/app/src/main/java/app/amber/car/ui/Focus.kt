@@ -3,6 +3,7 @@ package app.amber.car.ui
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -43,25 +44,48 @@ fun Modifier.focusRing(
 }
 
 /**
- * Lets a D-pad / remote scroll a `verticalScroll` column on TV and projectors.
+ * Lets a D-pad / remote (or keyboard) scroll a `verticalScroll` column even when the focusable
+ * controls are all at the top and the rest of the page is plain text (feature lists, diagnostics).
  *
- * Plain text sections (feature lists, diagnostics) contain no focusable children, so pressing
- * DOWN would otherwise do nothing and the lower half of the page could never be reached. When a
- * focus move in the pressed direction succeeds we let it happen; only when focus is already at
- * the edge do we scroll the container by one step.
+ * Pressing DOWN moves focus when there is another focusable control in that direction; when focus
+ * is already at the edge the container scrolls by one step instead. Deliberately NOT gated on
+ * [LocalTvMode]: some TV / projector firmware does not report itself as a TV (or ships a fake
+ * touchscreen feature), yet the remote still sends hardware arrow keys. On touch phones these key
+ * events never arrive, so leaving it always on is harmless.
  */
 @Composable
-fun Modifier.tvDpadScroll(state: ScrollState, step: Dp = 140.dp): Modifier {
-    val tv = LocalTvMode.current
+fun Modifier.tvDpadScroll(state: ScrollState, step: Dp = 160.dp): Modifier {
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val stepPx = with(LocalDensity.current) { step.toPx() }
-    if (!tv) return this
     return this.onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         val down = when (event.key) {
-            Key.DirectionDown -> true
-            Key.DirectionUp -> false
+            Key.DirectionDown, Key.PageDown -> true
+            Key.DirectionUp, Key.PageUp -> false
+            else -> return@onPreviewKeyEvent false
+        }
+        val direction = if (down) FocusDirection.Down else FocusDirection.Up
+        val moved = runCatching { focusManager.moveFocus(direction) }.getOrDefault(false)
+        if (moved) return@onPreviewKeyEvent true
+        val canScroll = if (down) state.canScrollForward else state.canScrollBackward
+        if (!canScroll) return@onPreviewKeyEvent false
+        scope.launch { state.animateScrollBy(if (down) stepPx else -stepPx) }
+        true
+    }
+}
+
+/** Same D-pad fallback scroll for a `LazyColumn` (lyrics panel, lists without focusable rows). */
+@Composable
+fun Modifier.tvDpadLazyScroll(state: LazyListState, step: Dp = 180.dp): Modifier {
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val stepPx = with(LocalDensity.current) { step.toPx() }
+    return this.onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        val down = when (event.key) {
+            Key.DirectionDown, Key.PageDown -> true
+            Key.DirectionUp, Key.PageUp -> false
             else -> return@onPreviewKeyEvent false
         }
         val direction = if (down) FocusDirection.Down else FocusDirection.Up
