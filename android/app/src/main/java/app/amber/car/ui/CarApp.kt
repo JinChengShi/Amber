@@ -40,12 +40,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.amber.car.StorageAccess
+import app.amber.car.data.MediaIndex
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
 import app.amber.car.license.LicenseStore
 import app.amber.car.playback.PlayerViewModel
 import app.amber.car.playback.SoundEffects
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CarApp(vm: PlayerViewModel) {
@@ -313,6 +316,13 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onRemoveManualDir = { path -> vm.removeManualDir(path) },
             onClearTrees = { vm.clearSafTrees() },
             onGrantAllFiles = { StorageAccess.openAllFilesSettings(context) },
+            onScanSystemMedia = {
+                scope.launch {
+                    snackbar.showSnackbar("正在请系统媒体库扫描 U 盘，可能需要十几秒…")
+                    withContext(Dispatchers.IO) { MediaIndex.scanRoots(context) }
+                    vm.scanLibrary()
+                }
+            },
             onBack = { showStorage = false },
         )
         return

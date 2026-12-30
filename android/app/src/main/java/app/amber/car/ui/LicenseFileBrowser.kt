@@ -53,7 +53,12 @@ import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 
-private data class BrowserEntry(val file: File, val isDir: Boolean)
+private data class BrowserEntry(
+    val file: File,
+    val isDir: Boolean,
+    val size: Long = -1L,
+    val readable: Boolean = true,
+)
 
 private const val LICENSE_FILE_MAX_BYTES = 64 * 1024
 private const val MAX_BROWSER_ENTRIES = 400
@@ -92,6 +97,11 @@ fun LicenseFileBrowser(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val listing = remember(dir, fullAccess) { dir?.let { listEntries(it) } }
+    val grantAllFiles: () -> Unit = {
+        if (!StorageAccess.openAllFilesSettings(context)) {
+            hint = "系统没有提供「所有文件访问权限」设置页，已尝试打开应用详情；请到电视/投影的 系统设置 → 应用 → 权限 里手动为 Amber 开启。"
+        }
+    }
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
 
@@ -212,14 +222,17 @@ fun LicenseFileBrowser(
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Text(
-                            "当前没有「全部文件权限」：部分系统会限制读取 U 盘目录。若下面的目录打不开或看不到许可文件，可先点「授予全部文件权限」后返回重试；也可以把 .lic 放到 App 目录（/sdcard/Android/data/app.amber.car/files/）后点上方「App 目录」，或返回授权页直接粘贴激活码。",
+                            "当前是受限模式：Android 11 以上会隐藏 U 盘里的 .lic 等非媒体文件（不是文件不存在）。\n" +
+                                "① 点下面「授予全部文件权限」并在系统设置里打开开关后返回重试；\n" +
+                                "② 或者把 .lic 改名为 .mp3（例如 license.mp3）再拷贝到 U 盘或本机，应用会按文件内容识别；\n" +
+                                "③ 也可以把 .lic 复制到 App 目录（/sdcard/Android/data/app.amber.car/files/）后点上方「App 目录」，或返回授权页直接粘贴激活码。",
                             color = TextMain,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                         )
                         Spacer(Modifier.height(10.dp))
                         Surface(
-                            onClick = { StorageAccess.openAllFilesSettings(context) },
+                            onClick = grantAllFiles,
                             shape = RoundedCornerShape(12.dp),
                             color = Amber,
                             modifier = Modifier.height(44.dp).focusRing(RoundedCornerShape(12.dp)),
@@ -245,17 +258,17 @@ fun LicenseFileBrowser(
             if (dir == null) {
                 EmptyBrowserNotice(
                     text = "没有找到可读取的存储目录。请插入装有 .lic 文件的 U 盘后重新打开，或授予全部文件权限。",
-                    onGrant = { StorageAccess.openAllFilesSettings(context) },
+                    onGrant = grantAllFiles,
                 )
             } else if (listing == null) {
                 EmptyBrowserNotice(
                     text = "无法读取该目录（可能没有「全部文件权限」）。请点下方按钮授权后返回重试，或进入 U 盘目录查找 .lic 文件。",
-                    onGrant = { StorageAccess.openAllFilesSettings(context) },
+                    onGrant = grantAllFiles,
                 )
             } else if (listing.isEmpty()) {
                 EmptyBrowserNotice(
                     text = if (!fullAccess) {
-                        "当前受限模式下此文件夹里没有可选的许可文件（.lic / .txt 或 64KB 内的小文件）。若 U 盘里明明有 .lic 却看不到，可点上方「授予全部文件权限」后返回重试，或换一个目录（上方 U 盘标签 / 本机存储 / Download）；也可返回授权页直接粘贴激活码。"
+                        "这个文件夹里没有列出任何可选文件。受限模式下 Android 可能隐藏了 U 盘里的 .lic 等非媒体文件（并不代表文件不存在）：请点下面按钮打开「全部文件权限」开关后返回重试；也可以把 .lic 改名为 .mp3（如 license.mp3）再拷入 U 盘；或把 .lic 复制到「App 目录」；也可返回授权页直接粘贴激活码。"
                     } else {
                         "此文件夹里没有可选的许可文件（列出所有 .lic / .txt 及 64KB 内的小文件）。可点上方目录按钮或「上一级」进入其他文件夹查找。"
                     },
@@ -321,9 +334,14 @@ private fun BrowserRow(entry: BrowserEntry, modifier: Modifier = Modifier, onCli
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!entry.isDir) {
+                    val sizeLabel = when {
+                        entry.size > 0 -> formatSize(entry.size)
+                        entry.size == 0L -> "0 B"
+                        else -> "大小未知"
+                    }
                     Text(
-                        formatSize(entry.file.length()),
-                        color = TextDim,
+                        if (entry.readable) sizeLabel else "$sizeLabel · 受系统限制，可能无法读取",
+                        color = if (entry.readable) TextDim else Amber,
                         fontSize = 11.sp,
                     )
                 }
@@ -401,17 +419,20 @@ private fun listEntries(dir: File): List<BrowserEntry>? {
     for (f in files) {
         val name = f.name
         if (name.startsWith(".")) continue
-        if (f.isDirectory) {
+        if (runCatching { f.isDirectory }.getOrDefault(false)) {
             if (name.equals("Android", ignoreCase = true)) continue
             if (name.equals("lost.dir", ignoreCase = true)) continue
             out.add(BrowserEntry(f, true))
-        } else if (f.isFile) {
+        } else {
             // Show every small file, not only .lic/.txt: sellers sometimes name the file
             // differently (or Windows hides the extension), and the activation step parses the
-            // content anyway. Large media files are hidden to keep the list usable.
+            // content anyway. Large media files are hidden to keep the list usable. Do not gate
+            // on File.isFile: Android 11+ restricted mode may deny stat on USB files while still
+            // returning their names from readdir, in which case they are listed as unreadable.
             val len = runCatching { f.length() }.getOrDefault(-1L)
-            if (len <= 0L || len > LICENSE_FILE_MAX_BYTES) continue
-            out.add(BrowserEntry(f, false))
+            if (len > LICENSE_FILE_MAX_BYTES) continue
+            val readable = runCatching { f.canRead() }.getOrDefault(false)
+            out.add(BrowserEntry(f, false, len, readable))
         }
         if (out.size >= MAX_BROWSER_ENTRIES) break
     }
@@ -444,7 +465,7 @@ private fun findLicenseDir(roots: List<File>): File? {
                 if (++visited >= 2500) break
                 val name = f.name
                 if (name.startsWith(".")) continue
-                if (f.isDirectory) {
+                if (runCatching { f.isDirectory }.getOrDefault(false)) {
                     if (depth < 3 && !name.equals("Android", ignoreCase = true) &&
                         !name.equals("lost.dir", ignoreCase = true)
                     ) {
@@ -452,11 +473,10 @@ private fun findLicenseDir(roots: List<File>): File? {
                     }
                     continue
                 }
-                if (!f.isFile) continue
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
                 if (ext != "lic" && ext != "txt") continue
                 val len = runCatching { f.length() }.getOrDefault(-1L)
-                if (len !in 1..LICENSE_FILE_MAX_BYTES) continue
+                if (len > LICENSE_FILE_MAX_BYTES) continue
                 return dir
             }
         }
@@ -467,6 +487,7 @@ private fun findLicenseDir(roots: List<File>): File? {
 private fun rootLabel(root: File): String {
     val primary = Environment.getExternalStorageDirectory()?.absolutePath
     return when {
+        root.absolutePath.contains("/Android/media/") -> "App 媒体目录"
         root.absolutePath.contains("/Android/data/") -> "App 目录"
         primary != null && root.absolutePath == primary -> "本机存储"
         root.absolutePath.startsWith("/storage/emulated/") -> "本机存储"

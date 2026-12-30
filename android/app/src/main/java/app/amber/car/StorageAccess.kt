@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import java.io.File
 
 /**
  * Storage permission helpers.
@@ -85,39 +86,96 @@ object StorageAccess {
         return isRestrictedMode(context) && hasMediaPermission(context)
     }
 
-    /** True when a real system folder picker (not the Android TV stub) handles tree selection. */
-    fun hasDocumentTreePicker(context: Context): Boolean = runCatching {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+    enum class PickerKind { OPEN_DOCUMENT, GET_CONTENT, NONE }
+
+    /**
+     * Which system file picker is actually usable. Many Chinese TV / projector firmwares ship the
+     * AOSP DocumentsUI stub (which only shows a "no app can do this" toast) but keep an OEM file
+     * manager that handles ACTION_GET_CONTENT. Checking both avoids falling back to the in-app
+     * browser when a real picker exists.
+     */
+    fun documentPickerKind(context: Context): PickerKind {
+        if (hasActivityFor(context, Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))) {
+            return PickerKind.OPEN_DOCUMENT
+        }
+        if (hasActivityFor(context, Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))) {
+            return PickerKind.GET_CONTENT
+        }
+        return PickerKind.NONE
+    }
+
+    private fun hasActivityFor(context: Context, intent: Intent): Boolean = runCatching {
         context.packageManager.queryIntentActivities(intent, 0).any {
             !it.activityInfo.packageName.contains("frameworkpackagestubs")
         }
     }.getOrDefault(false)
+
+    /** True when a real system folder picker (not the Android TV stub) handles tree selection. */
+    fun hasDocumentTreePicker(context: Context): Boolean = hasActivityFor(
+        context,
+        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
+    )
 
     /** True when a real system document picker (not the Android TV stub) can open files. */
-    fun hasDocumentPicker(context: Context): Boolean = runCatching {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*")
-        context.packageManager.queryIntentActivities(intent, 0).any {
-            !it.activityInfo.packageName.contains("frameworkpackagestubs")
-        }
-    }.getOrDefault(false)
+    fun hasDocumentPicker(context: Context): Boolean = documentPickerKind(context) != PickerKind.NONE
 
-    fun openAllFilesSettings(context: Context) {
-        // Some TV / projector firmwares only expose the generic list, or neither screen at all.
-        val candidates = listOf(
+    /** Human readable picker availability for the scan diagnostics. */
+    fun pickerDiagnostics(context: Context): String {
+        val openDoc = resolvedPackages(context, Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+        val getContent = resolvedPackages(context, Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+        val tree = resolvedPackages(context, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE))
+        fun fmt(label: String, pkgs: List<String>) =
+            "$label=" + (pkgs.joinToString("、").ifBlank { "无" })
+        return listOf(fmt("选择文件", openDoc), fmt("选择内容", getContent), fmt("选择文件夹", tree)).joinToString("；")
+    }
+
+    private fun resolvedPackages(context: Context, intent: Intent): List<String> = runCatching {
+        context.packageManager.queryIntentActivities(intent, 0)
+            .filter { !it.activityInfo.packageName.contains("frameworkpackagestubs") }
+            .map { "${it.activityInfo.packageName}/${it.activityInfo.name}" }
+            .distinct()
+    }.getOrDefault(emptyList())
+
+    /**
+     * App-specific directories that can be read / written without any storage permission and are
+     * visible to file managers and MTP: the external files dir and the external media dir
+     * (`/storage/emulated/0/Android/media/<pkg>/`). Used as a fallback drop folder for `.lic`
+     * files on devices where USB storage is hidden from third-party apps.
+     */
+    fun appDirs(context: Context): List<File> {
+        val out = LinkedHashMap<String, File>()
+        fun add(dir: File?) {
+            if (dir == null) return
+            runCatching { if (!dir.exists()) dir.mkdirs() }
+            out.putIfAbsent(dir.absolutePath, dir)
+        }
+        add(runCatching { context.getExternalFilesDir(null) }.getOrNull())
+        add(runCatching { context.getExternalMediaDirs()?.firstOrNull() }.getOrNull())
+        return out.values.toList()
+    }
+
+    /**
+     * Opens the "all files access" screen. Returns true when a dedicated all-files settings screen
+     * was opened; when only the generic app-details page exists it is still opened as a fallback
+     * but false is returned so the UI can tell the user where to look manually.
+     */
+    fun openAllFilesSettings(context: Context): Boolean {
+        val allFiles = listOf(
             Intent(
                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                 Uri.parse("package:${context.packageName}"),
             ),
             Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:${context.packageName}"),
-            ),
         )
-        for (intent in candidates) {
-            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        for (intent in allFiles) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
         }
+        // Some TV / projector firmwares expose neither screen; at least try the app details page.
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+            )
+        }
+        return false
     }
 }

@@ -75,7 +75,9 @@ class StorageScanner(private val context: Context) {
         val safTreeCount = SafStorage.trees(context).size
         val manualDirs = StorageAccess.manualDirs(context)
         val manual = safTreeCount > 0 || manualDirs.isNotEmpty()
-        diag += "系统文件夹选择器：${yesNo(StorageAccess.hasDocumentTreePicker(context))}"
+        diag += "系统文件选择器：${yesNo(StorageAccess.hasDocumentTreePicker(context))}"
+        diag += "文件选择器：${StorageAccess.pickerDiagnostics(context)}"
+        diag += "应用专属目录：${StorageAccess.appDirs(context).joinToString("、") { it.absolutePath }}"
         diag += "扫描模式：${if (manual) "仅已选文件夹（手动选择，忽略自动扫描）" else "自动扫描全部存储"}"
         if (manualDirs.isNotEmpty()) {
             diag += "手动选择的文件夹（目录）：${manualDirs.joinToString("、")}"
@@ -103,8 +105,14 @@ class StorageScanner(private val context: Context) {
                 rootStats += "· ${root.absolutePath}（不可读）"
                 continue
             }
-            val listed = runCatching { root.list()?.size }.getOrNull() ?: 0
+            val rootChildren = runCatching { root.list() }.getOrNull()
+            if (rootChildren == null) {
+                rootStats += "· ${root.absolutePath}（无法列出目录）"
+                continue
+            }
             var rootAudio = 0
+            var filesSeen = 0
+            var dirsSeen = 0
             onProgress("正在扫描 ${root.displayName()}…")
             var walkError: String? = null
             // Plain java.io traversal instead of Files.walkFileTree: some TV / projector firmware
@@ -123,45 +131,62 @@ class StorageScanner(private val context: Context) {
                     if (visited >= MAX_VISITED) break
                     val name = f.name
                     if (name.startsWith(".")) continue
-                    if (f.isDirectory) {
+                    if (runCatching { f.isDirectory }.getOrDefault(false)) {
+                        dirsSeen++
                         if (depth < MAX_DEPTH && !shouldSkipDir(name)) {
                             stack.add(f to (depth + 1))
                         }
                         continue
                     }
-                    if (!f.isFile) continue
+                    // Do not gate on File.isFile / length(): on Android 11+ restricted mode the
+                    // FUSE layer may deny stat on files the app is not allowed to open (returning
+                    // false / 0), even though their names are still listed. Classifying by file
+                    // name keeps such tracks visible; playback or MediaStore decides what is usable.
                     visited++
+                    filesSeen++
                     if (visited % 400 == 0) {
                         onProgress("正在扫描存储…已发现 $discovered 首歌曲")
                     }
                     val ext = name.substringAfterLast('.', "").lowercase()
                     when (ext) {
                         in AUDIO_EXTENSIONS -> {
-                            if (f.length() > 0) {
-                                val key = pathKey(f.absolutePath)
-                                if (audioFiles.putIfAbsent(key, f) == null) {
-                                    discovered++
-                                    rootAudio++
-                                }
+                            val key = pathKey(f.absolutePath)
+                            if (audioFiles.putIfAbsent(key, f) == null) {
+                                discovered++
+                                rootAudio++
                             }
                         }
-                        "m3u", "m3u8" -> if (f.length() in 1..MAX_M3U_BYTES) {
-                            m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
+                        "m3u", "m3u8" -> {
+                            val len = runCatching { f.length() }.getOrDefault(0L)
+                            if (len <= MAX_M3U_BYTES) m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
                         }
                     }
                 }
             }
-            rootStats += "· ${root.absolutePath} · 列出 $listed 项 · 音频 $rootAudio 首" +
+            rootStats += "· ${root.absolutePath} · 列出 ${rootChildren.size} 项（目录 $dirsSeen · 文件 $filesSeen）· 音频 $rootAudio 首" +
                 (walkError?.let { " · 中断：$it" } ?: "")
         }
 
         onProgress("正在读取歌曲信息…")
         val msNotes = ArrayList<String>()
-        val msItems = if (manual) {
+        val msAll = if (manual && manualDirs.isEmpty()) {
             msNotes.add("（已手动选择文件夹，跳过系统媒体库）")
             emptyList()
         } else {
             mediaStoreItems(preferContentUri = restricted, notes = msNotes)
+        }
+        // With raw folders picked in-app (projectors without SAF) MediaStore can still be the only
+        // source of playable content:// URIs, but only records inside the picked folders are kept.
+        val msItems = if (manualDirs.isNotEmpty()) {
+            val prefixes = manualDirs.map { it.trimEnd('/') }
+            val kept = msAll.filter { item ->
+                val data = item.dataPath ?: return@filter false
+                prefixes.any { p -> data == p || data.startsWith("$p/") }
+            }
+            msNotes.add("（仅保留已选文件夹内的系统媒体库记录：${kept.size} 首）")
+            kept
+        } else {
+            msAll
         }
         val metaByPath = HashMap<String, MediaMeta>()
         for (item in msItems) {
@@ -174,17 +199,34 @@ class StorageScanner(private val context: Context) {
             )
         }
 
+        // In restricted mode prefer the playable MediaStore content:// entry when a walked file has
+        // the same file name: raw file paths on USB drives may be listed but not readable.
+        val msByName = HashMap<String, MediaStoreItem>()
+        if (restricted) {
+            for (item in msItems) {
+                if (!item.isMusic && isSystemSoundPath(item.dataPath)) continue
+                msByName.putIfAbsent(item.track.fileName.lowercase(), item)
+            }
+        }
+        var msPreferred = 0
         val tracksByPath = LinkedHashMap<String, Track>()
         for ((key, file) in audioFiles) {
             val m = metaByPath[key]
-            tracksByPath[key] = Track(
-                path = file.absolutePath,
-                title = m?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension,
-                artist = m?.artist.orEmpty(),
-                album = m?.album.orEmpty(),
-                durationMs = m?.durationMs ?: 0L,
-                fileName = file.name,
-            )
+            val ms = if (restricted) msByName[file.name.lowercase()] else null
+            if (ms != null) {
+                val t = if (ms.track.fileName.isBlank()) ms.track.copy(fileName = file.name) else ms.track
+                tracksByPath[pathKey(t.path)] = t
+                msPreferred++
+            } else {
+                tracksByPath[key] = Track(
+                    path = file.absolutePath,
+                    title = m?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension,
+                    artist = m?.artist.orEmpty(),
+                    album = m?.album.orEmpty(),
+                    durationMs = m?.durationMs ?: 0L,
+                    fileName = file.name,
+                )
+            }
         }
         val walkFound = tracksByPath.size
 
@@ -203,7 +245,9 @@ class StorageScanner(private val context: Context) {
         // content:// URI (direct file paths may be blocked); elsewhere keep the real path.
         var mediaStoreAdded = 0
         for (item in msItems) {
-            if (!item.isMusic) continue
+            // Some TV firmwares mark ordinary audio files with IS_MUSIC = 0; keep them unless they
+            // are system notification / ringtone sounds.
+            if (!item.isMusic && isSystemSoundPath(item.dataPath)) continue
             val t = item.track
             val key = pathKey(t.path)
             if (key in tracksByPath) continue
@@ -253,6 +297,7 @@ class StorageScanner(private val context: Context) {
         }
         diag += "目录遍历：$walkFound 首（访问 $visited 个文件）"
         diag += "系统媒体库补充：$mediaStoreAdded 首"
+        if (msPreferred > 0) diag += "媒体库地址替换（受限模式）：$msPreferred 首"
         diag += "已选文件夹：$safAdded 首"
         diag += ""
         diag += "=== 存储根目录（${roots.size}）==="
@@ -549,6 +594,12 @@ class StorageScanner(private val context: Context) {
     private fun shouldSkipDir(name: String): Boolean {
         if (name.startsWith(".")) return true
         return name.lowercase() in SKIP_DIRS
+    }
+
+    private fun isSystemSoundPath(path: String?): Boolean {
+        val p = path?.lowercase() ?: return false
+        return p.contains("/ringtones/") || p.contains("/alarms/") ||
+            p.contains("/notifications/") || p.contains("/ui/")
     }
 
     private fun File.displayName(): String {

@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.amber.car.StorageAccess
 import app.amber.car.data.StorageScanner
 import kotlinx.coroutines.Dispatchers
@@ -71,8 +75,18 @@ fun FolderPickerScreen(
             ?: roots.firstOrNull()
     }
     var dir by remember { mutableStateOf(initial) }
-    val fullAccess = remember { StorageAccess.hasFullAccess(context) }
-    val listing = remember(dir) { dir?.let { subDirs(it) } }
+    var fullAccess by remember { mutableStateOf(StorageAccess.hasFullAccess(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                fullAccess = StorageAccess.hasFullAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val listing = remember(dir, fullAccess) { dir?.let { subDirs(it) } }
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
 
@@ -143,10 +157,16 @@ fun FolderPickerScreen(
             if (!fullAccess) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "当前是受限模式：若下面的目录打不开或看不到歌曲，请先在「存储与扫描」里授予全部文件权限。",
+                    "当前是受限模式：有些系统会隐藏 U 盘里的歌曲文件（进得了文件夹却看不到歌）。请先点下面的「授予全部文件权限」，打开开关后返回即可。",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                PickerAction(
+                    label = "授予全部文件权限",
+                    primary = true,
+                    onClick = { StorageAccess.openAllFilesSettings(context) },
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -238,16 +258,19 @@ private fun PickerDirRow(dir: File, modifier: Modifier = Modifier, onClick: () -
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val audio by produceState(initialValue = -1, dir) {
-                    value = withContext(Dispatchers.IO) { countAudioShallow(dir) }
+                val summary by produceState<FolderSummary?>(initialValue = null, dir) {
+                    value = withContext(Dispatchers.IO) { summarizeFolder(dir) }
                 }
+                val s = summary
                 Text(
                     when {
-                        audio > 0 -> "包含 $audio 首歌曲（含子文件夹）"
-                        audio == 0 -> "文件夹 · 未发现歌曲"
-                        else -> "文件夹"
+                        s == null -> "文件夹"
+                        s.unreadable -> "文件夹 · 无法读取（受系统限制）"
+                        s.audio > 0 -> "包含 ${s.audio} 首歌曲（含子文件夹）"
+                        s.otherFiles > 0 -> "未发现支持的歌曲（另有 ${s.otherFiles} 个文件）"
+                        else -> "文件夹 · 未发现歌曲"
                     },
-                    color = if (audio > 0) Amber else TextDim,
+                    color = if ((s?.audio ?: 0) > 0) Amber else TextDim,
                     fontSize = 11.sp,
                 )
             }
@@ -320,31 +343,45 @@ private fun rootLabel(root: File): String {
     }
 }
 
-/** Shallow bounded audio count shown under each folder name to help pick the USB music folder. */
-private fun countAudioShallow(root: File): Int {
+private data class FolderSummary(val audio: Int, val otherFiles: Int, val unreadable: Boolean)
+
+/**
+ * Shallow bounded audio count shown under each folder name to help pick the USB music folder.
+ * Does not rely on File.isFile: in Android 11 restricted mode stat on USB files can fail while
+ * readdir still returns the names, so non-directory entries are classified by extension.
+ */
+private fun summarizeFolder(root: File): FolderSummary {
     val audioExt = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
-    var count = 0
+    var audio = 0
+    var other = 0
     var visited = 0
     val stack = ArrayDeque<Pair<File, Int>>()
     stack.add(root to 0)
+    var rootListed = false
     while (stack.isNotEmpty() && visited < 800) {
         val (dir, depth) = stack.removeLast()
-        val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+        val children = runCatching { dir.listFiles() }.getOrNull()
+        if (children == null) {
+            if (dir == root) return FolderSummary(0, 0, true)
+            continue
+        }
+        if (dir == root) rootListed = true
         for (f in children) {
             if (++visited >= 800) break
             val name = f.name
             if (name.startsWith(".")) continue
-            if (f.isDirectory) {
+            if (runCatching { f.isDirectory }.getOrDefault(false)) {
                 if (depth < 4 && !name.equals("Android", ignoreCase = true) &&
                     !name.equals("lost.dir", ignoreCase = true)
                 ) {
                     stack.add(f to (depth + 1))
                 }
-            } else if (f.isFile) {
+            } else {
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-                if (ext in audioExt) count++
+                if (ext in audioExt) audio++ else other++
             }
         }
     }
-    return count
+    if (!rootListed) return FolderSummary(0, 0, true)
+    return FolderSummary(audio, other, false)
 }

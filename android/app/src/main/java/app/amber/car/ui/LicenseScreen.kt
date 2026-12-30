@@ -81,15 +81,14 @@ fun LicenseScreen(
     val importFocus = remember { FocusRequester() }
     val scanner = remember(context) { StorageScanner(context) }
     val roots = remember(scanner) {
-        val appDir = runCatching { context.getExternalFilesDir(null) }.getOrNull()
-        (scanner.storageRoots() + listOfNotNull(appDir)).distinctBy { it.absolutePath }
+        (scanner.storageRoots() + StorageAccess.appDirs(context)).distinctBy { it.absolutePath }
     }
-    val canPickDocument = remember(context) { StorageAccess.hasDocumentPicker(context) }
+    val pickerKind = remember(context) { StorageAccess.documentPickerKind(context) }
     val scrollState = rememberScrollState()
     val activateFromText: (String?) -> Unit = { text ->
         when {
             text == null -> {
-                error = "读取许可文件失败，请重新选择文件，或手动粘贴激活码"
+                error = "读取许可文件失败：当前系统可能限制读取该位置（受限模式）。请先点「从文件导入」后授予全部文件权限再试，或把 .lic 放到 App 目录，也可以直接粘贴激活码。"
                 info = null
             }
             text.isBlank() -> {
@@ -116,6 +115,13 @@ fun LicenseScreen(
     // 「从文件导入」: pick the `.lic` license file sent by the seller and activate its key.
     val licenseFilePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        activateFromText(readLicenseUri(context, uri))
+    }
+    // OEM file managers on some TVs / projectors only register ACTION_GET_CONTENT.
+    val licenseGetContentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         activateFromText(readLicenseUri(context, uri))
@@ -283,8 +289,13 @@ fun LicenseScreen(
                     LicButton(label = "从文件导入", modifier = Modifier.focusRequester(importFocus), onClick = {
                         error = null
                         info = null
-                        val launched = canPickDocument &&
-                            runCatching { licenseFilePicker.launch(arrayOf("*/*")) }.isSuccess
+                        val launched = when (pickerKind) {
+                            StorageAccess.PickerKind.OPEN_DOCUMENT ->
+                                runCatching { licenseFilePicker.launch(arrayOf("*/*")) }.isSuccess
+                            StorageAccess.PickerKind.GET_CONTENT ->
+                                runCatching { licenseGetContentPicker.launch("*/*") }.isSuccess
+                            StorageAccess.PickerKind.NONE -> false
+                        }
                         if (!launched) showBrowser = true
                     })
                 }

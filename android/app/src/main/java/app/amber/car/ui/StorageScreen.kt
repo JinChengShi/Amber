@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.amber.car.StorageAccess
 import app.amber.car.data.LibraryState
 import app.amber.car.data.SafStorage
 import kotlinx.coroutines.delay
@@ -66,7 +71,8 @@ fun StorageScreen(
     onRemoveTree: (Uri) -> Unit,
     onRemoveManualDir: (String) -> Unit,
     onClearTrees: () -> Unit,
-    onGrantAllFiles: () -> Unit,
+    onGrantAllFiles: () -> Boolean,
+    onScanSystemMedia: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -74,6 +80,26 @@ fun StorageScreen(
         context.getSystemService(android.content.ClipboardManager::class.java)
     }
     var copied by remember { mutableStateOf(false) }
+    var full by remember { mutableStateOf(fullAccess) }
+    var grantFailed by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val now = StorageAccess.hasFullAccess(context)
+                if (now != full) {
+                    full = now
+                    if (now) {
+                        grantFailed = false
+                        onRescan()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(fullAccess) { full = fullAccess }
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
     // Always grab focus on entry: on some TV / projector firmwares LocalTvMode is false and the
@@ -141,10 +167,12 @@ fun StorageScreen(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "如果自动扫描没有发现 U 盘歌曲，可以依次尝试：\n" +
-                    "① 点「选择 U 盘文件夹」，在系统文件选择器里选中 U 盘根目录并确认；\n" +
-                    "② 点「授予全部文件权限」，允许直接读取全部存储；\n" +
-                    "③ 仍不行就点「复制诊断信息」，把内容发给客服定位原因。",
+                "如果自动扫描没有发现 U 盘歌曲，请按顺序尝试：\n" +
+                    "① 点「授予全部文件权限」，在系统设置里打开 Amber 的开关（U 盘歌曲和 .lic 许可文件都需要它）；\n" +
+                    "② 系统设置里没有这个开关时，点「用系统媒体库扫描 U 盘」，让系统把 U 盘歌曲登记进媒体库；\n" +
+                    "③ 仍不行可点「选择 U 盘文件夹」手动选目录，或把歌曲复制到本机存储的 Music 文件夹；\n" +
+                    "④ 点「复制诊断信息」把内容发给客服定位。\n" +
+                    "提示：如果 U 盘文件夹能进去却显示没有歌曲/许可文件，通常是受限模式隐藏了文件，并不是文件不存在。",
                 color = TextMain,
                 fontSize = 15.sp,
                 lineHeight = 24.sp,
@@ -161,7 +189,14 @@ fun StorageScreen(
                     onClick = onRescan,
                     modifier = Modifier.focusRequester(firstFocus),
                 )
-                if (!fullAccess) StorageAction("授予全部文件权限", onClick = onGrantAllFiles)
+                if (!full) StorageAction("授予全部文件权限", onClick = {
+                    val ok = onGrantAllFiles()
+                    grantFailed = !ok
+                })
+                StorageAction(
+                    "用系统媒体库扫描 U 盘",
+                    onClick = onScanSystemMedia,
+                )
                 StorageAction(
                     "选择 U 盘文件夹",
                     onClick = onPickUsbFolder,
@@ -174,6 +209,15 @@ fun StorageScreen(
                         )
                         copied = true
                     },
+                )
+            }
+            if (grantFailed) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "没有找到可打开的系统设置页面。请到电视/投影的系统设置 → 应用 → 权限（或「所有文件访问权限」）里手动给 Amber 开启「所有文件访问权限」。",
+                    color = Amber,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -254,7 +298,7 @@ fun StorageScreen(
                     Text(
                         "当前模式：" + when {
                             state.manualFolders -> "仅已选文件夹（手动选择）"
-                            fullAccess -> "全部文件访问（可直接遍历存储）"
+                            full -> "全部文件访问（可直接遍历存储）"
                             restrictedMode -> "受限模式（没有全部文件访问权限，仍会遍历存储目录并读取系统媒体库）"
                             else -> "媒体权限模式"
                         },
