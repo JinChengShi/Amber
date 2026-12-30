@@ -135,6 +135,43 @@ class M3uTest {
     }
 
     @Test
+    fun resolvesPlaylistEntriesAgainstMediaStoreContentUris() {
+        val dir = Files.createTempDirectory("amber-m3u").toFile()
+        val index = TrackIndex(
+            listOf(
+                Track(
+                    path = "content://media/external_audio/media/101",
+                    title = "七里香",
+                    artist = "周杰伦",
+                    fileName = "01-七里香.mp3",
+                ),
+                Track(
+                    path = "content://media/external_audio/media/102",
+                    title = "十年",
+                    artist = "陈奕迅",
+                    fileName = "02-十年.flac",
+                ),
+            ),
+        )
+        val text = """
+            #EXTM3U
+            #PLAYLIST:电视测试歌单
+            #EXTINF:30, 周杰伦 - 七里香
+            Music/TVTest/01-七里香.mp3
+            #EXTINF:36, 陈奕迅 - 十年
+            /storage/emulated/0/Music/TVTest/02-十年.flac
+            #EXTINF:10, 不存在的歌手 - 消失的歌
+            Music/TVTest/04-不存在.mp3
+        """.trimIndent()
+        val resolved = M3u.resolve(dir, M3u.parse(text), index)
+        assertEquals(
+            listOf("content://media/external_audio/media/101", "content://media/external_audio/media/102"),
+            resolved.tracks.map { it.path },
+        )
+        assertEquals(1, resolved.missingCount)
+    }
+
+    @Test
     fun formatsTimesAndDurations() {
         assertEquals("0:00", formatTime(0))
         assertEquals("4:05", formatTime(245_000))

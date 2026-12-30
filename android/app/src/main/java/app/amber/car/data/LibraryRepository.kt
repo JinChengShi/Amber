@@ -1,6 +1,10 @@
 package app.amber.car.data
 
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import app.amber.car.StorageAccess
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,14 +26,78 @@ class LibraryRepository(context: Context) {
 
     private var index = TrackIndex()
     private var m3uImports: List<M3uImport> = emptyList()
+    private var restricted = false
 
     @Synchronized
     fun scan() {
         _state.update { it.copy(loading = true, scanMessage = "准备扫描存储…") }
         val result = scanner.scan { msg -> _state.update { it.copy(scanMessage = msg) } }
         index = TrackIndex(result.allTracks)
-        m3uImports = result.m3uPlaylists
+        restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
+        m3uImports = result.m3uPlaylists + importedPlaylists()
         publish(result.allTracks)
+    }
+
+    /**
+     * Copies an M3U/M3U8 picked through the system file picker (SAF) into app storage so it can
+     * be listed and re-resolved on every scan. Returns the playlist display name, or null.
+     */
+    @Synchronized
+    fun importPlaylist(uri: Uri): String? {
+        val resolver = appContext.contentResolver
+        val displayName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull().orEmpty()
+
+        val bytes = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(MAX_M3U_BYTES + 1)
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n < 0) break
+                    total += n
+                }
+                if (total > MAX_M3U_BYTES) null else buf.copyOf(total)
+            }
+        }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        val parsed = M3u.parseBytes(bytes)
+        if (parsed.entries.isEmpty()) return null
+
+        val baseName = displayName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "歌单.m3u8" }
+        val stem = baseName.substringBeforeLast('.').ifBlank { baseName }
+        val ext = if (baseName.substringAfterLast('.', "").lowercase() == "m3u") "m3u" else "m3u8"
+        val safe = stem.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(60).ifBlank { "歌单" }
+
+        val dir = importedDir()
+        val target = File(dir, "$safe.$ext")
+        val tmp = File(dir, "$safe.$ext.tmp")
+        val written = runCatching {
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }.isSuccess
+        if (!written) {
+            tmp.delete()
+            return null
+        }
+        return parsed.name?.trim()?.takeIf { it.isNotEmpty() } ?: safe
+    }
+
+    /** Removes an imported playlist copy. Refuses paths outside the app's import folder. */
+    @Synchronized
+    fun deleteM3uPlaylist(path: String): Boolean {
+        val canonical = runCatching { File(path).canonicalFile }.getOrNull() ?: return false
+        if (canonical.parentFile != runCatching { importedDir().canonicalFile }.getOrNull()) return false
+        val removed = canonical.delete()
+        if (removed) scan()
+        return removed
     }
 
     @Synchronized
@@ -60,6 +128,28 @@ class LibraryRepository(context: Context) {
     @Synchronized
     fun playlist(id: String): Playlist? = _state.value.playlists.firstOrNull { it.id == id }
 
+    private fun importedDir(): File = File(appContext.filesDir, "imported_playlists").apply { mkdirs() }
+
+    private fun importedPlaylists(): List<M3uImport> {
+        val dir = importedDir()
+        val files = dir.listFiles { f ->
+            f.isFile && f.length() in 1..MAX_M3U_BYTES &&
+                f.extension.lowercase() in setOf("m3u", "m3u8")
+        } ?: return emptyList()
+        return files.sortedBy { it.name.lowercase() }.mapNotNull { file ->
+            val parsed = runCatching { M3u.parseBytes(file.readBytes()) }.getOrNull() ?: return@mapNotNull null
+            if (parsed.entries.isEmpty()) return@mapNotNull null
+            val resolved = M3u.resolve(file.parentFile ?: dir, parsed, index)
+            M3uImport(
+                path = file.absolutePath,
+                name = M3u.playlistName(file, parsed),
+                tracks = resolved.tracks,
+                missingCount = resolved.missingCount,
+                imported = true,
+            )
+        }
+    }
+
     private fun publish(allTracks: List<Track> = _state.value.allTracks) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
@@ -67,7 +157,7 @@ class LibraryRepository(context: Context) {
                 id = Playlist.ID_ALL,
                 name = "全部歌曲",
                 kind = PlaylistKind.ALL,
-                subtitle = "本机与 U 盘",
+                subtitle = if (restricted) "系统媒体库" else "本机与 U 盘",
                 tracks = allTracks,
             ),
         )
@@ -102,14 +192,21 @@ class LibraryRepository(context: Context) {
             )
         }
         for (imp in m3uImports) {
+            val subtitle = when {
+                imp.imported && imp.missingCount > 0 -> "已导入歌单 · 缺失 ${imp.missingCount} 首"
+                imp.imported -> "已导入歌单"
+                imp.missingCount > 0 -> "U 盘歌单 · 缺失 ${imp.missingCount} 首"
+                else -> "U 盘歌单"
+            }
             playlists.add(
                 Playlist(
                     id = Playlist.m3uId(imp.path),
                     name = imp.name,
                     kind = PlaylistKind.M3U,
-                    subtitle = if (imp.missingCount > 0) "U 盘歌单 · 缺失 ${imp.missingCount} 首" else "U 盘歌单",
+                    subtitle = subtitle,
                     tracks = imp.tracks,
                     missingCount = imp.missingCount,
+                    imported = imp.imported,
                 ),
             )
         }
@@ -119,6 +216,11 @@ class LibraryRepository(context: Context) {
             allTracks = allTracks,
             playlists = playlists,
             scannedAt = System.currentTimeMillis(),
+            restricted = restricted,
         )
+    }
+
+    private companion object {
+        const val MAX_M3U_BYTES = 4 * 1024 * 1024
     }
 }

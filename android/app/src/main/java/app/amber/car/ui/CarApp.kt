@@ -1,8 +1,10 @@
 package app.amber.car.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -64,6 +67,12 @@ fun CarApp(vm: PlayerViewModel) {
     ) { ok ->
         granted = ok || StorageAccess.hasAccess(context)
     }
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        if (ok) StorageAccess.setRestrictedMode(context, true)
+        granted = StorageAccess.hasAccess(context)
+    }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -85,11 +94,20 @@ fun CarApp(vm: PlayerViewModel) {
     AmberCarTheme {
         if (!granted) {
             PermissionScreen(
-                onRequest = {
+                supportsRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+                onRequestAllFiles = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         StorageAccess.openAllFilesSettings(context)
                     } else {
                         legacyPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
+                },
+                onRestricted = {
+                    if (StorageAccess.hasMediaPermission(context)) {
+                        StorageAccess.setRestrictedMode(context, true)
+                        granted = true
+                    } else {
+                        mediaPermissionLauncher.launch(StorageAccess.mediaPermission())
                     }
                 },
                 onRecheck = { granted = StorageAccess.hasAccess(context) },
@@ -116,6 +134,37 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var showCreate by remember { mutableStateOf(false) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.importPlaylist(uri)
+    }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Some Android TV / projector images ship without a system file picker (DocumentsUI). Android
+    // TV provides a stub "DocumentsStub" activity that only shows a "no app can do this" toast, so
+    // it must not count as a usable picker.
+    val canPickDocument = remember(context) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+            context.packageManager.queryIntentActivities(intent, 0).any {
+                !it.activityInfo.packageName.contains("frameworkpackagestubs")
+            }
+        }.getOrDefault(false)
+    }
+    val onImport: (() -> Unit)? = if (lib.restricted) {
+        {
+            if (canPickDocument) {
+                importLauncher.launch(arrayOf("*/*"))
+            } else {
+                scope.launch {
+                    snackbar.showSnackbar("此电视系统没有文件选择器，无法导入 M3U 歌单")
+                }
+            }
+        }
+    } else null
 
     val playlists = lib.playlists
     val selected = playlists.firstOrNull { it.id == selectedId } ?: playlists.firstOrNull()
@@ -131,6 +180,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
             restoredSelection = true
         }
     }
+
+    // Remote / phone back key: close the picker first, then the narrow detail page.
+    BackHandler(enabled = showPickerId != null) { showPickerId = null }
+    BackHandler(enabled = showPickerId == null && narrowDetail) { narrowDetail = false }
 
     // Full-screen picker for adding/removing songs of a user playlist.
     val pickerPlaylist = showPickerId?.let { id ->
@@ -185,9 +238,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onRename = if (selected.kind == PlaylistKind.USER) {
                                 { renameId = selected.id }
                             } else null,
-                            onDelete = if (selected.kind == PlaylistKind.USER) {
+                            onDelete = if (selected.kind == PlaylistKind.USER || selected.imported) {
                                 { deleteId = selected.id }
                             } else null,
+                            restricted = lib.restricted,
                             modifier = modifier,
                         )
                     }
@@ -201,6 +255,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onSelect = { selectedId = it },
                                 onCreate = { showCreate = true },
                                 onRescan = { vm.scanLibrary() },
+                                onImport = onImport,
                                 modifier = Modifier.width(300.dp).fillMaxHeight(),
                             )
                             VerticalDivider(color = Hairline)
@@ -218,6 +273,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             },
                             onCreate = { showCreate = true },
                             onRescan = { vm.scanLibrary() },
+                            onImport = onImport,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -257,7 +313,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
 
     val deleteTarget = deleteId?.let { id ->
-        playlists.firstOrNull { it.id == id && it.kind == PlaylistKind.USER }
+        playlists.firstOrNull { it.id == id && (it.kind == PlaylistKind.USER || it.imported) }
     }
     if (deleteTarget != null) {
         DeletePlaylistDialog(

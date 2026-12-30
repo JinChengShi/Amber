@@ -14,7 +14,7 @@
 > ⚠️ macOS 首次打开会提示「Apple 无法验证 Amber.app」——因为当前使用 ad-hoc 签名（无开发者证书）而非公证签名。放行方法：系统设置 → 隐私与安全性 → 「仍要打开」，或执行 `xattr -dr com.apple.quarantine /Applications/Amber.app`。详见 [docs/USAGE.md](docs/USAGE.md) 安装章节。
 > 📖 **使用说明（操作手顺）**：[docs/USAGE.md](docs/USAGE.md) —— 从安装、导入曲库，到播放、歌词、音效、EQ、独占输出、可视化、解锁与标签编辑，逐项说明。第一次用建议先读这份。
 >
-> 🚗 **Android 车机版**：`android/` 下是面向车机横屏的独立轻量实现（Kotlin + Compose + Media3），只保留曲库扫描、U 盘 M3U/M3U8 歌单导入、自建歌单、后台播放与熄火恢复会话，不含标签编辑与转码。构建与使用见 [android/README.md](android/README.md)。
+> 🚗 **Android 车机 / 电视版**：`android/` 下是面向车机横屏与 Android TV（海信电视、投影等）的独立轻量实现（Kotlin + Compose + Media3），只保留曲库扫描、U 盘 M3U/M3U8 歌单导入、自建歌单、后台播放与熄火恢复会话，不含标签编辑与转码。电视 / 投影支持遥控器方向键操作与电视桌面入口，没有「所有文件访问」开关时自动改用系统媒体库 + 歌单导入（受限模式）。构建与使用见 [android/README.md](android/README.md)。
 
 ## 为什么是「琥珀」
 
@@ -157,7 +157,7 @@ Amber/
 │   ├── icons/                    应用图标与 macOS icns
 │   └── tauri.conf.json           窗口、权限与打包配置
 ├── ui/                           零构建静态前端（HTML / CSS / ES Modules）
-├── android/                      Android 车机版（Kotlin + Compose + Media3，仅歌单播放）
+├── android/                      Android 车机 / 电视版（Kotlin + Compose + Media3，仅歌单播放）
 ├── scripts/                      图标生成、测试样本、E2E 与调试脚本
 ├── docs/USAGE.md                 使用说明（面向使用者）
 └── .github/workflows/release.yml Windows / macOS 发布构建与 Release 上传

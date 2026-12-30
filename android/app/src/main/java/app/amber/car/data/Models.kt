@@ -1,12 +1,17 @@
 package app.amber.car.data
 
-/** One playable audio file. `path` is the absolute filesystem path on Android storage. */
+/**
+ * One playable audio file. `path` is the absolute filesystem path on Android storage, or a
+ * `content://` MediaStore URI in restricted mode. `fileName` carries the original file name
+ * (e.g. `01-七里香.mp3`) so playlists can still match tracks stored as content URIs.
+ */
 data class Track(
     val path: String,
     val title: String,
     val artist: String = "",
     val album: String = "",
     val durationMs: Long = 0L,
+    val fileName: String = "",
 ) {
     val displayArtist: String get() = artist.ifBlank { "未知艺人" }
 }
@@ -21,13 +26,16 @@ data class Playlist(
     val subtitle: String = "",
     val tracks: List<Track> = emptyList(),
     val missingCount: Int = 0,
+    /** True for M3U playlists copied into app storage through the system file picker. */
+    val imported: Boolean = false,
 ) {
     val totalDurationMs: Long get() = tracks.sumOf { it.durationMs }
 
     companion object {
         const val ID_ALL = "all"
+        const val M3U_PREFIX = "m3u:"
         fun userId(id: Long): String = "user:$id"
-        fun m3uId(path: String): String = "m3u:$path"
+        fun m3uId(path: String): String = "$M3U_PREFIX$path"
     }
 }
 
@@ -36,6 +44,7 @@ data class M3uImport(
     val name: String,
     val tracks: List<Track>,
     val missingCount: Int,
+    val imported: Boolean = false,
 )
 
 data class LibraryState(
@@ -44,6 +53,8 @@ data class LibraryState(
     val allTracks: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val scannedAt: Long = 0L,
+    /** True when the library comes from MediaStore because all-files access is not available. */
+    val restricted: Boolean = false,
 )
 
 /** Stored user playlist row, before resolving its tracks against the live library. */

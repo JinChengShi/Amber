@@ -180,15 +180,37 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deletePlaylist(id: String) {
-        val numeric = id.removePrefix("user:").toLongOrNull() ?: return
+        val numeric = id.removePrefix("user:").toLongOrNull()
+        val m3uPath = id.takeIf { it.startsWith(Playlist.M3U_PREFIX) }?.removePrefix(Playlist.M3U_PREFIX)
+        if (numeric == null && m3uPath == null) return
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.deletePlaylist(numeric) }
-            if (queuePlaylistId == id) {
+            val removed = withContext(Dispatchers.IO) {
+                if (numeric != null) {
+                    repo.deletePlaylist(numeric)
+                    true
+                } else {
+                    repo.deleteM3uPlaylist(m3uPath!!)
+                }
+            }
+            if (removed && queuePlaylistId == id) {
                 // Keep playing the in-memory queue but stop highlighting a playlist that is gone.
                 queuePlaylistId = null
                 _player.update { it.copy(queuePlaylistId = null) }
                 prefs.edit().remove(KEY_PLAYLIST_ID).apply()
             }
+        }
+    }
+
+    fun importPlaylist(uri: Uri) {
+        viewModelScope.launch {
+            val name = withContext(Dispatchers.IO) { repo.importPlaylist(uri) }
+            if (name == null) {
+                _messages.tryEmit("导入歌单失败：所选文件不是有效的 M3U / M3U8 歌单")
+                return@launch
+            }
+            withContext(Dispatchers.IO) { repo.scan() }
+            restoreSessionIfNeeded()
+            _messages.tryEmit("已导入歌单「$name」")
         }
     }
 
@@ -387,7 +409,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun Track.toMediaItem(): MediaItem =
         MediaItem.Builder()
-            .setUri(Uri.fromFile(File(path)))
+            .setUri(
+                if (path.startsWith("content://")) Uri.parse(path) else Uri.fromFile(File(path)),
+            )
             .setMediaId(path)
             .setMediaMetadata(
                 MediaMetadata.Builder()

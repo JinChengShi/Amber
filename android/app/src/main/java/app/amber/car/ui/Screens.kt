@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +25,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -38,19 +42,31 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import app.amber.car.R
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
@@ -60,56 +76,130 @@ import app.amber.car.data.formatTotalDuration
 import app.amber.car.playback.PlayerUiState
 
 @Composable
-fun PermissionScreen(onRequest: () -> Unit, onRecheck: () -> Unit) {
-    Box(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
-        contentAlignment = Alignment.Center,
+fun PermissionScreen(
+    supportsRestricted: Boolean,
+    onRequestAllFiles: () -> Unit,
+    onRestricted: () -> Unit,
+    onRecheck: () -> Unit,
+) {
+    val tv = LocalTvMode.current
+    val primaryFocus = remember { FocusRequester() }
+    // On Android TV the all-files screen is usually missing, so restricted mode leads there.
+    val tvFirst = supportsRestricted && tv
+    LaunchedEffect(tv, supportsRestricted) {
+        if (tv) {
+            delay(200)
+            runCatching { primaryFocus.requestFocus() }
+        }
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
     ) {
+        val viewportHeight = maxHeight
         Column(
+            Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = viewportHeight)
+                .padding(horizontal = 32.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.widthIn(max = 640.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(84.dp))
-            Spacer(Modifier.height(22.dp))
-            Text("琥珀 Amber · 车机版", style = MaterialTheme.typography.headlineSmall, color = TextMain)
+            Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(56.dp))
             Spacer(Modifier.height(8.dp))
-            Text("只做一件事：把歌单放在车上，稳定地放歌", color = TextDim, fontSize = 16.sp)
-            Spacer(Modifier.height(28.dp))
+            Text("琥珀 Amber · 车机 / 电视版", style = MaterialTheme.typography.headlineSmall, color = TextMain)
+            Spacer(Modifier.height(2.dp))
+            Text("把歌单放进电视、投影或车上，稳定地放歌", color = TextDim, fontSize = 16.sp)
+            Spacer(Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = Surface1,
                 border = BorderStroke(1.dp, Hairline),
+                modifier = Modifier.widthIn(max = 680.dp),
             ) {
-                Column(Modifier.padding(24.dp)) {
+                Column(Modifier.padding(20.dp)) {
                     Text("需要文件访问权限", style = MaterialTheme.typography.titleMedium, color = Amber)
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "用于读取本机和 U 盘里的音频文件与歌单（.m3u / .m3u8）。\n" +
-                            "应用完全离线，不联网、不上传任何文件，也不会修改或删除你的音乐。",
+                        if (tvFirst) {
+                            "读取本机与 U 盘里的音乐。完全离线，不联网、不上传，也不会修改或删除你的音乐。"
+                        } else {
+                            "读取本机、U 盘与存储卡里的音频和歌单（.m3u / .m3u8）。完全离线，不联网、不上传，也不会修改或删除你的音乐。"
+                        },
                         color = TextMain,
                         fontSize = 16.sp,
-                        lineHeight = 24.sp,
+                        lineHeight = 23.sp,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "Android 11 及以上：在系统页面打开「允许管理所有文件」，返回后自动继续。",
+                        when {
+                            !supportsRestricted -> "在系统弹窗中允许访问存储即可开始。"
+                            tvFirst -> "电视 / 投影请选「使用电视模式继续」：读取系统媒体库里的歌曲，歌单点「导入歌单」选择 .m3u8 文件。"
+                            else -> "「授予全部文件权限」可自动发现本机与 U 盘里的歌曲和歌单；若系统没有这个开关（部分电视 / 投影），可选「受限模式」。"
+                        },
                         color = TextDim,
                         fontSize = 14.sp,
-                        lineHeight = 21.sp,
+                        lineHeight = 20.sp,
                     )
                 }
             }
-            Spacer(Modifier.height(28.dp))
-            Button(
-                onClick = onRequest,
-                modifier = Modifier.height(60.dp).widthIn(min = 280.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text("去授权 / 打开设置", fontSize = 18.sp)
-            }
-            Spacer(Modifier.height(10.dp))
-            TextButton(onClick = onRecheck, modifier = Modifier.height(52.dp)) {
-                Text("已完成授权，重新检查", fontSize = 16.sp, color = TextDim)
+            Spacer(Modifier.height(12.dp))
+            if (!supportsRestricted) {
+                Button(
+                    onClick = onRequestAllFiles,
+                    modifier = Modifier
+                        .height(56.dp)
+                        .widthIn(min = 280.dp)
+                        .focusRequester(primaryFocus)
+                        .focusRing(RoundedCornerShape(16.dp), color = TextMain),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text("授予文件访问权限", fontSize = 18.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = onRecheck,
+                    modifier = Modifier.height(44.dp).focusRing(RoundedCornerShape(12.dp)),
+                ) {
+                    Text("已完成授权，重新检查", fontSize = 16.sp, color = TextDim)
+                }
+            } else {
+                Button(
+                    onClick = if (tvFirst) onRestricted else onRequestAllFiles,
+                    modifier = Modifier
+                        .height(54.dp)
+                        .widthIn(min = 280.dp)
+                        .focusRequester(primaryFocus)
+                        .focusRing(RoundedCornerShape(16.dp), color = TextMain),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(
+                        if (tvFirst) "使用电视模式继续" else "授予全部文件权限",
+                        fontSize = 18.sp,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                val secondaryAction = if (tvFirst) onRequestAllFiles else onRestricted
+                val secondaryLabel = if (tvFirst) "尝试授予全部文件权限" else "使用受限模式（电视 / 投影）"
+                Surface(
+                    onClick = secondaryAction,
+                    shape = RoundedCornerShape(16.dp),
+                    color = Surface2,
+                    border = BorderStroke(1.dp, Hairline),
+                    modifier = Modifier.height(48.dp).focusRing(RoundedCornerShape(16.dp)),
+                ) {
+                    Box(Modifier.padding(horizontal = 22.dp), contentAlignment = Alignment.Center) {
+                        Text(secondaryLabel, fontSize = 16.sp, color = TextMain)
+                    }
+                }
+                if (!tv) {
+                    Spacer(Modifier.height(4.dp))
+                    TextButton(
+                        onClick = onRecheck,
+                        modifier = Modifier.height(44.dp).focusRing(RoundedCornerShape(12.dp)),
+                    ) {
+                        Text("已完成授权，重新检查", fontSize = 15.sp, color = TextDim)
+                    }
+                }
             }
         }
     }
@@ -144,15 +234,27 @@ fun Sidebar(
     onSelect: (String) -> Unit,
     onCreate: () -> Unit,
     onRescan: () -> Unit,
+    onImport: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val tv = LocalTvMode.current
+    val initialFocus = remember { FocusRequester() }
+    var initialFocusDone by rememberSaveable { mutableStateOf(false) }
+    // On TV / projectors, land D-pad focus on the selected playlist as soon as the list exists.
+    LaunchedEffect(tv, playlists.size, selectedId) {
+        if (tv && !initialFocusDone && playlists.any { it.id == selectedId }) {
+            delay(200)
+            runCatching { initialFocus.requestFocus() }
+            initialFocusDone = true
+        }
+    }
     Column(modifier.background(MaterialTheme.colorScheme.background).padding(top = 16.dp)) {
         Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(42.dp))
             Spacer(Modifier.width(12.dp))
             Column {
                 Text("琥珀 Amber", style = MaterialTheme.typography.titleLarge, color = TextMain)
-                Text("车机版 · 歌单播放", color = Amber, fontSize = 12.sp, letterSpacing = 1.sp)
+                Text("车机 · 电视 · 投影", color = Amber, fontSize = 12.sp, letterSpacing = 1.sp)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -171,6 +273,14 @@ fun Sidebar(
                 enabled = !loading,
                 onClick = onRescan,
                 modifier = Modifier.weight(1f),
+            )
+        }
+        if (onImport != null) {
+            Spacer(Modifier.height(8.dp))
+            SidebarAction(
+                label = "导入歌单 (.m3u8)",
+                onClick = onImport,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             )
         }
         Spacer(Modifier.height(16.dp))
@@ -194,6 +304,7 @@ fun Sidebar(
                     selected = p.id == selectedId,
                     playing = p.id == player.queuePlaylistId && player.isPlaying,
                     onClick = { onSelect(p.id) },
+                    focusRequester = if (p.id == selectedId) initialFocus else null,
                 )
             }
             if (loading) {
@@ -220,13 +331,23 @@ private fun SidebarAction(
     primary: Boolean = false,
     enabled: Boolean = true,
 ) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
-        color = if (primary) Amber else Surface2,
-        border = if (primary) null else BorderStroke(1.dp, Hairline),
-        modifier = modifier.height(46.dp),
+        shape = shape,
+        color = when {
+            focused -> if (primary) Color(0xFFFFC24D) else Surface2
+            primary -> Amber
+            else -> Surface2
+        },
+        border = when {
+            focused -> BorderStroke(2.dp, if (primary) TextMain else Amber)
+            primary -> null
+            else -> BorderStroke(1.dp, Hairline)
+        },
+        modifier = modifier.height(46.dp).onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -244,12 +365,29 @@ private fun SidebarAction(
 }
 
 @Composable
-private fun SidebarPlaylistRow(playlist: Playlist, selected: Boolean, playing: Boolean, onClick: () -> Unit) {
+private fun SidebarPlaylistRow(
+    playlist: Playlist,
+    selected: Boolean,
+    playing: Boolean,
+    onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) AmberSoft.copy(alpha = 0.55f) else Color.Transparent,
-        modifier = Modifier.fillMaxWidth().height(64.dp),
+        shape = shape,
+        color = when {
+            focused -> Color(0xFF2B2418)
+            selected -> AmberSoft.copy(alpha = 0.55f)
+            else -> Color.Transparent
+        },
+        border = if (focused) BorderStroke(2.dp, Amber) else null,
+        modifier = Modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .fillMaxWidth()
+            .height(64.dp)
+            .onFocusChanged { focused = it.isFocused },
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 10.dp),
@@ -299,13 +437,14 @@ fun DetailPane(
     onEditTracks: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    restricted: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 24.dp, top = 16.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showBack) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRing(CircleShape)) {
                         Text("←", color = TextMain, fontSize = 26.sp)
                     }
                     Spacer(Modifier.width(4.dp))
@@ -337,7 +476,7 @@ fun DetailPane(
                     onClick = onPlayAll,
                     enabled = playlist.tracks.isNotEmpty(),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(50.dp),
+                    modifier = Modifier.height(50.dp).focusRing(RoundedCornerShape(14.dp), color = TextMain),
                     contentPadding = PaddingValues(horizontal = 20.dp),
                 ) {
                     Icon(AppIcons.Play, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -349,6 +488,10 @@ fun DetailPane(
                     PlaylistKind.USER -> {
                         if (onEditTracks != null) SoftButton("选择歌曲", onClick = onEditTracks)
                         if (onRename != null) SoftButton("改名", onClick = onRename)
+                        if (onDelete != null) SoftButton("删除", onClick = onDelete, danger = true)
+                    }
+                    PlaylistKind.M3U -> {
+                        SoftButton("重新扫描", onClick = onRescan)
                         if (onDelete != null) SoftButton("删除", onClick = onDelete, danger = true)
                     }
                     else -> SoftButton("重新扫描", onClick = onRescan)
@@ -379,6 +522,7 @@ fun DetailPane(
                     when {
                         playlist.kind == PlaylistKind.USER -> "点「选择歌曲」把喜欢的歌加进来。"
                         playlist.missingCount > 0 -> "歌单里有 ${playlist.missingCount} 首歌曲的文件在存储中找不到，可能已被移动或 U 盘未插入。"
+                        restricted -> "把歌曲拷入本机或 U 盘的 Music 等文件夹后点「重新扫描」，歌单点左侧「导入歌单」选择 .m3u8 文件。"
                         else -> "把音乐文件和 playlist.m3u8 歌单放到 U 盘或本机，然后点「重新扫描」。"
                     },
                     color = TextDim,
@@ -429,13 +573,22 @@ private fun SoftButton(
     enabled: Boolean = true,
     danger: Boolean = false,
 ) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(14.dp),
-        color = Surface2,
-        border = BorderStroke(1.dp, if (danger) Color(0xFF5B2A2A) else Hairline),
-        modifier = Modifier.height(50.dp),
+        shape = shape,
+        color = if (focused) Color(0xFF272730) else Surface2,
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            when {
+                focused -> if (danger) Color(0xFFFF8A8A) else Amber
+                danger -> Color(0xFF5B2A2A)
+                else -> Hairline
+            },
+        ),
+        modifier = Modifier.height(50.dp).onFocusChanged { focused = it.isFocused },
     ) {
         Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -454,9 +607,16 @@ private fun SoftButton(
 
 @Composable
 private fun TrackRow(index: Int, track: Track, current: Boolean, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(if (current) Amber.copy(alpha = 0.09f) else Color.Transparent)) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    Column(Modifier.fillMaxWidth().background(if (focused) Color(0xFF211E19) else Color.Transparent)) {
         Row(
-            Modifier.fillMaxWidth().height(64.dp).clickable(onClick = onClick).padding(horizontal = 24.dp),
+            Modifier.fillMaxWidth().height(64.dp)
+                .onFocusChanged { focused = it.isFocused }
+                .then(if (focused) Modifier.border(2.dp, Amber, shape) else Modifier)
+                .background(if (current) Amber.copy(alpha = 0.09f) else Color.Transparent)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(40.dp), contentAlignment = Alignment.CenterStart) {
@@ -501,10 +661,12 @@ private fun TrackRow(index: Int, track: Track, current: Boolean, onClick: () -> 
 private fun playlistMeta(p: Playlist): String {
     val parts = ArrayList<String>()
     parts.add(
-        when (p.kind) {
-            PlaylistKind.ALL -> "本机与 U 盘"
-            PlaylistKind.USER -> "自建歌单"
-            PlaylistKind.M3U -> "U 盘歌单"
+        p.subtitle.ifBlank {
+            when (p.kind) {
+                PlaylistKind.ALL -> "本机与 U 盘"
+                PlaylistKind.USER -> "自建歌单"
+                PlaylistKind.M3U -> "U 盘歌单"
+            }
         },
     )
     parts.add("${p.tracks.size} 首")
@@ -525,6 +687,12 @@ fun TrackPickerScreen(
         mutableStateOf(playlist.tracks.map { it.path }.toSet())
     }
     var query by remember { mutableStateOf("") }
+    val tv = LocalTvMode.current
+    var searchActive by remember { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
+    val searchBtnFocus = remember { FocusRequester() }
+    val firstTrackFocus = remember { FocusRequester() }
+    val doneFocus = remember { FocusRequester() }
     val filtered = remember(query, allTracks) {
         val q = query.trim()
         if (q.isEmpty()) allTracks
@@ -532,13 +700,40 @@ fun TrackPickerScreen(
             it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
         }
     }
+    // On a remote, D-pad down from the header/search box should land in the song list. The search
+    // field is only focusable (and thus only opens the TV keyboard) after tapping 「搜索」.
+    val focusList: () -> Unit = {
+        runCatching { if (filtered.isNotEmpty()) firstTrackFocus.requestFocus() else doneFocus.requestFocus() }
+    }
+    LaunchedEffect(tv, playlist.id) {
+        if (tv) {
+            delay(220)
+            focusList()
+        }
+    }
+    LaunchedEffect(tv, searchActive) {
+        if (tv && searchActive) {
+            delay(60)
+            runCatching { searchFocus.requestFocus() }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 12.dp, bottom = 10.dp)
+                .then(
+                    if (tv) Modifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                            focusList()
+                            true
+                        } else {
+                            false
+                        }
+                    } else Modifier,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRing(CircleShape)) {
                 Text("←", color = TextMain, fontSize = 26.sp)
             }
             Spacer(Modifier.width(4.dp))
@@ -546,10 +741,25 @@ fun TrackPickerScreen(
                 Text("选择歌曲", style = MaterialTheme.typography.titleLarge, color = TextMain)
                 Text("加入歌单「${playlist.name}」", color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (tv) {
+                val clearable = !searchActive && query.isNotBlank()
+                TextButton(
+                    onClick = {
+                        if (clearable) {
+                            query = ""
+                        } else {
+                            searchActive = true
+                        }
+                    },
+                    modifier = Modifier.focusRequester(searchBtnFocus).padding(end = 4.dp).focusRing(RoundedCornerShape(12.dp)),
+                ) {
+                    Text(if (clearable) "清除搜索" else "搜索", color = TextMain, fontSize = 15.sp)
+                }
+            }
             Button(
                 onClick = { onSave(allTracks.filter { it.path in selected }) },
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.height(48.dp),
+                modifier = Modifier.height(48.dp).focusRequester(doneFocus).focusRing(RoundedCornerShape(14.dp), color = TextMain),
                 contentPadding = PaddingValues(horizontal = 22.dp),
             ) {
                 Text("完成 (${selected.size})", fontSize = 15.sp)
@@ -558,10 +768,14 @@ fun TrackPickerScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索歌名或艺人") },
+            placeholder = { Text(if (tv) "搜索歌名或艺人（选择「搜索」后输入）" else "搜索歌名或艺人") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(54.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(54.dp)
+                .focusProperties { canFocus = !tv || searchActive }
+                .focusRequester(searchFocus)
+                .onFocusChanged { if (tv && !it.isFocused && searchActive) searchActive = false }
+                .tvLeaveFieldOnDown(tv) { focusList() },
         )
         Spacer(Modifier.height(8.dp))
         if (filtered.isEmpty()) {
@@ -574,10 +788,25 @@ fun TrackPickerScreen(
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(filtered, key = { it.path }) { track ->
+                itemsIndexed(filtered, key = { _, it -> it.path }) { index, track ->
                     val checked = track.path in selected
+                    var rowFocused by remember { mutableStateOf(false) }
                     Row(
                         Modifier.fillMaxWidth().height(58.dp)
+                            .then(if (index == 0) Modifier.focusRequester(firstTrackFocus) else Modifier)
+                            .then(
+                                if (tv && index == 0) Modifier.onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                                        runCatching { searchBtnFocus.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else Modifier,
+                            )
+                            .onFocusChanged { rowFocused = it.isFocused }
+                            .then(if (rowFocused) Modifier.border(2.dp, Amber, RoundedCornerShape(10.dp)) else Modifier)
+                            .background(if (rowFocused) Color(0xFF211E19) else Color.Transparent)
                             .clickable {
                                 selected = if (checked) selected - track.path else selected + track.path
                             }
@@ -623,8 +852,33 @@ fun TrackPickerScreen(
 }
 
 @Composable
+private fun DialogTextButton(
+    label: String,
+    color: Color,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.focusRing(RoundedCornerShape(12.dp)),
+    ) { Text(label, color = color) }
+}
+
+@Composable
 fun CreatePlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
+    val tv = LocalTvMode.current
+    val fieldFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(tv) {
+        if (tv) {
+            delay(250)
+            runCatching { fieldFocus.requestFocus() }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Surface1,
@@ -635,16 +889,30 @@ fun CreatePlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
                 onValueChange = { name = it },
                 label = { Text("歌单名称") },
                 singleLine = true,
+                modifier = Modifier.focusRequester(fieldFocus).tvLeaveFieldOnDown(tv) {
+                    // Single-line text fields swallow D-pad down for cursor movement; on a remote
+                    // we want it to jump to the dialog actions instead.
+                    runCatching { if (name.isNotBlank()) confirmFocus.requestFocus() else cancelFocus.requestFocus() }
+                },
             )
         },
         confirmButton = {
-            TextButton(
-                onClick = { onCreate(name.trim()) },
+            DialogTextButton(
+                label = "创建",
+                color = Amber,
                 enabled = name.isNotBlank(),
-            ) { Text("创建", color = Amber) }
+                modifier = Modifier.focusRequester(confirmFocus),
+            ) {
+                onCreate(name.trim())
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextDim) }
+            DialogTextButton(
+                label = "取消",
+                color = TextDim,
+                modifier = Modifier.focusRequester(cancelFocus),
+                onClick = onDismiss,
+            )
         },
     )
 }
@@ -652,6 +920,16 @@ fun CreatePlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
 @Composable
 fun RenamePlaylistDialog(initial: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
     var name by remember { mutableStateOf(initial) }
+    val tv = LocalTvMode.current
+    val fieldFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(tv) {
+        if (tv) {
+            delay(250)
+            runCatching { fieldFocus.requestFocus() }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Surface1,
@@ -662,19 +940,42 @@ fun RenamePlaylistDialog(initial: String, onDismiss: () -> Unit, onRename: (Stri
                 onValueChange = { name = it },
                 label = { Text("歌单名称") },
                 singleLine = true,
+                modifier = Modifier.focusRequester(fieldFocus).tvLeaveFieldOnDown(tv) {
+                    runCatching { if (name.isNotBlank()) confirmFocus.requestFocus() else cancelFocus.requestFocus() }
+                },
             )
         },
         confirmButton = {
-            TextButton(
-                onClick = { onRename(name.trim()) },
+            DialogTextButton(
+                label = "保存",
+                color = Amber,
                 enabled = name.isNotBlank(),
-            ) { Text("保存", color = Amber) }
+                modifier = Modifier.focusRequester(confirmFocus),
+            ) {
+                onRename(name.trim())
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextDim) }
+            DialogTextButton(
+                label = "取消",
+                color = TextDim,
+                modifier = Modifier.focusRequester(cancelFocus),
+                onClick = onDismiss,
+            )
         },
     )
 }
+
+/** On TV, lets D-pad down leave a single-line text field and land on a dialog action. */
+private fun Modifier.tvLeaveFieldOnDown(tv: Boolean, onDown: () -> Unit): Modifier =
+    if (!tv) this else this.onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+            onDown()
+            true
+        } else {
+            false
+        }
+    }
 
 @Composable
 fun DeletePlaylistDialog(name: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
@@ -691,10 +992,10 @@ fun DeletePlaylistDialog(name: String, onDismiss: () -> Unit, onDelete: () -> Un
             )
         },
         confirmButton = {
-            TextButton(onClick = onDelete) { Text("删除", color = Color(0xFFFF8A8A)) }
+            DialogTextButton("删除", color = Color(0xFFFF8A8A), onClick = onDelete)
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextDim) }
+            DialogTextButton("取消", color = TextDim, onClick = onDismiss)
         },
     )
 }

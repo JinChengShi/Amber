@@ -35,7 +35,8 @@ class TrackIndex(tracks: List<Track> = emptyList()) {
 
     fun add(track: Track) {
         byPath[pathKey(track.path)] = track
-        byName.getOrPut(fileNameLower(track.path)) { ArrayList() }.add(track)
+        val name = track.fileName.trim().lowercase().ifBlank { fileNameLower(track.path) }
+        byName.getOrPut(name) { ArrayList() }.add(track)
     }
 
     fun tracks(): Collection<Track> = byPath.values
@@ -55,6 +56,7 @@ class TrackIndex(tracks: List<Track> = emptyList()) {
 }
 
 fun pathKey(path: String): String {
+    if (path.startsWith("content://")) return path
     val f = File(path)
     return runCatching { f.canonicalPath }.getOrDefault(f.absolutePath).replace('\\', '/')
 }

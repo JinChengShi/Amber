@@ -1,10 +1,13 @@
 package app.amber.car.data
 
+import android.content.ContentUris
 import android.content.Context
+import android.database.Cursor
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.MediaStore
+import app.amber.car.StorageAccess
 import java.io.File
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -20,8 +23,10 @@ data class ScanResult(
 )
 
 /**
- * Walks internal storage and every mounted USB / SD volume for supported audio files and
- * M3U / M3U8 playlists. Requires "all files access" (Android 11+) or READ_EXTERNAL_STORAGE.
+ * Discovers audio files and M3U / M3U8 playlists. With full storage access (car units, phones,
+ * Android 10 and below) it walks every mounted volume. Without it (Android TV / projectors that
+ * lack the all-files screen) it falls back to the system media library (MediaStore), while
+ * playlists are supplied separately through the system file picker.
  */
 class StorageScanner(private val context: Context) {
 
@@ -33,6 +38,9 @@ class StorageScanner(private val context: Context) {
     )
 
     fun scan(onProgress: (String) -> Unit): ScanResult {
+        if (!StorageAccess.hasFullAccess(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return scanMediaStore(onProgress)
+        }
         val roots = storageRoots()
         val audioFiles = ArrayList<File>()
         val m3uFiles = ArrayList<File>()
@@ -101,11 +109,7 @@ class StorageScanner(private val context: Context) {
                 album = m?.album.orEmpty(),
                 durationMs = m?.durationMs ?: 0L,
             )
-        }.sortedWith(
-            compareBy<Track, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.artist }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.path },
-        )
+        }.let(::sortTracks)
 
         val index = TrackIndex(allTracks)
         onProgress("正在整理 U 盘歌单…")
@@ -126,6 +130,80 @@ class StorageScanner(private val context: Context) {
             rootCount = roots.size,
         )
     }
+
+    /** Restricted mode: songs come from the system media library on every mounted volume. */
+    private fun scanMediaStore(onProgress: (String) -> Unit): ScanResult {
+        onProgress("正在读取系统媒体库…")
+        val tracks = sortTracks(mediaStoreAudio())
+        return ScanResult(
+            allTracks = tracks,
+            m3uPlaylists = emptyList(),
+            m3uFileCount = 0,
+            rootCount = 1,
+        )
+    }
+
+    private fun mediaStoreAudio(): List<Track> {
+        val out = LinkedHashMap<String, Track>()
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.DURATION,
+        )
+        val volumes = runCatching { MediaStore.getExternalVolumeNames(context) }
+            .getOrDefault(setOf(MediaStore.VOLUME_EXTERNAL))
+        for (volume in volumes) {
+            val collection = MediaStore.Audio.Media.getContentUri(volume)
+            runCatching {
+                context.contentResolver.query(collection, projection, null, null, null)?.use { c ->
+                    val idIdx = c.getColumnIndex(MediaStore.Audio.Media._ID)
+                    while (c.moveToNext()) {
+                        val data = c.str(MediaStore.Audio.Media.DATA)?.takeIf { it.isNotBlank() }
+                        val id = if (idIdx >= 0) c.getLong(idIdx) else -1L
+                        val path = data
+                            ?: if (id >= 0) ContentUris.withAppendedId(collection, id).toString() else continue
+                        val display = c.str(MediaStore.Audio.Media.DISPLAY_NAME).orEmpty()
+                        val base = display.substringBeforeLast('.', display)
+                            .ifBlank { path.substringAfterLast('/') }
+                        val track = Track(
+                            path = path,
+                            title = c.str(MediaStore.Audio.Media.TITLE)?.cleanTagValue()
+                                ?.takeIf { it.isNotBlank() } ?: base,
+                            artist = c.str(MediaStore.Audio.Media.ARTIST)?.cleanTagValue().orEmpty(),
+                            album = c.str(MediaStore.Audio.Media.ALBUM)?.cleanTagValue().orEmpty(),
+                            durationMs = c.long(MediaStore.Audio.Media.DURATION).coerceAtLeast(0L),
+                            fileName = display,
+                        )
+                        out[pathKey(path)] = track
+                    }
+                }
+            }.onFailure {
+                android.util.Log.w("AmberScanner", "MediaStore query failed for $volume", it)
+            }
+        }
+        return out.values.toList()
+    }
+
+    private fun Cursor.str(column: String): String? {
+        val idx = getColumnIndex(column)
+        return if (idx >= 0 && !isNull(idx)) getString(idx) else null
+    }
+
+    private fun Cursor.long(column: String): Long {
+        val idx = getColumnIndex(column)
+        return if (idx >= 0 && !isNull(idx)) getLong(idx) else 0L
+    }
+
+    private fun sortTracks(tracks: List<Track>): List<Track> =
+        tracks.sortedWith(
+            compareBy<Track, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.artist }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.path },
+        )
 
     private fun dedupeNames(imports: List<M3uImport>): List<M3uImport> {
         val used = HashSet<String>()

@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -94,29 +95,7 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel) {
                     Spacer(Modifier.width(10.dp))
                     TransportButton(AppIcons.SkipPrevious, "上一首", 54.dp, hasTrack, vm::skipPrevious)
                     Spacer(Modifier.width(2.dp))
-                    Surface(
-                        onClick = vm::togglePlayPause,
-                        shape = CircleShape,
-                        color = Amber,
-                        modifier = Modifier.size(64.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (player.buffering && player.playWhenReady) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(26.dp),
-                                    color = Color(0xFF201600),
-                                    strokeWidth = 3.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
-                                    contentDescription = if (player.isPlaying) "暂停" else "播放",
-                                    modifier = Modifier.size(32.dp),
-                                    tint = Color(0xFF1A1200),
-                                )
-                            }
-                        }
-                    }
+                    PlayPauseButton(player, vm::togglePlayPause)
                     Spacer(Modifier.width(2.dp))
                     TransportButton(AppIcons.SkipNext, "下一首", 54.dp, hasTrack, vm::skipNext)
                 }
@@ -143,7 +122,7 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel) {
                         },
                         valueRange = 0f..maxOf(dur.toFloat(), 1f),
                         enabled = dur > 0,
-                        modifier = Modifier.weight(1f).height(32.dp),
+                        modifier = Modifier.weight(1f).height(32.dp).focusRing(RoundedCornerShape(12.dp)),
                         colors = SliderDefaults.colors(
                             thumbColor = Amber,
                             activeTrackColor = Amber,
@@ -167,13 +146,54 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel) {
 }
 
 @Composable
+private fun PlayPauseButton(player: PlayerUiState, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = Amber,
+        border = if (focused) BorderStroke(3.dp, TextMain) else null,
+        modifier = Modifier.size(64.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (player.buffering && player.playWhenReady) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(26.dp),
+                    color = Color(0xFF201600),
+                    strokeWidth = 3.dp,
+                )
+            } else {
+                Icon(
+                    imageVector = if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
+                    contentDescription = if (player.isPlaying) "暂停" else "播放",
+                    modifier = Modifier.size(32.dp),
+                    tint = Color(0xFF1A1200),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TogglePill(label: String, active: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (active) AmberSoft else Color.Transparent,
-        border = BorderStroke(1.dp, if (active) Amber.copy(alpha = 0.7f) else Hairline),
-        modifier = Modifier.height(44.dp),
+        color = when {
+            focused -> Surface2
+            active -> AmberSoft
+            else -> Color.Transparent
+        },
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            when {
+                focused -> if (active) TextMain else Amber
+                active -> Amber.copy(alpha = 0.7f)
+                else -> Hairline
+            },
+        ),
+        modifier = Modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
     ) {
         Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -195,7 +215,11 @@ private fun TransportButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(size).focusRing(CircleShape),
+    ) {
         Icon(
             imageVector = icon,
             contentDescription = description,

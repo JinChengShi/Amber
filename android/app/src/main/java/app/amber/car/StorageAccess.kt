@@ -10,24 +10,68 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 
-/** Storage permission helpers for the two Android eras: legacy runtime permission vs all-files. */
+/**
+ * Storage permission helpers.
+ *
+ * Two access models exist:
+ *  - Full access: "All files access" on Android 11+ (or READ_EXTERNAL_STORAGE on Android 10 and
+ *    below). The whole storage tree including USB drives and .m3u files is scanned directly.
+ *  - Restricted mode (Android TV / projectors where the all-files screen is missing): runtime
+ *    audio permission only. The library comes from MediaStore and playlists are imported through
+ *    the system file picker.
+ */
 object StorageAccess {
-    fun hasAccess(context: Context): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
+    private const val PREFS = "amber_car"
+    private const val KEY_RESTRICTED = "restricted_mode"
+
+    fun mediaPermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
         } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
+            Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
+    fun hasMediaPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, mediaPermission()) == PackageManager.PERMISSION_GRANTED
+
+    /** True when the app may walk the filesystem tree (all-files access / legacy storage). */
+    fun hasFullAccess(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            hasMediaPermission(context)
+        }
+
+    fun isRestrictedMode(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_RESTRICTED, false)
+
+    fun setRestrictedMode(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_RESTRICTED, enabled).apply()
+    }
+
+    fun hasAccess(context: Context): Boolean {
+        if (hasFullAccess(context)) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return isRestrictedMode(context) && hasMediaPermission(context)
+    }
+
     fun openAllFilesSettings(context: Context) {
-        val appIntent = Intent(
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
+        // Some TV / projector firmwares only expose the generic list, or neither screen at all.
+        val candidates = listOf(
+            Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            ),
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ),
         )
-        runCatching { context.startActivity(appIntent) }
-            .onFailure {
-                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-            }
+        for (intent in candidates) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
     }
 }
