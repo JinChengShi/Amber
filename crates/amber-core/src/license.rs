@@ -12,8 +12,9 @@
 //! fully offline — a key cannot be forged without the seed. Like any client-side check a
 //! determined user could patch the binary, so this is an honest-customer gate, not DRM.
 //!
-//! Every installation gets a full-featured trial (`TRIAL_DAYS`); afterwards the Pro features
-//! listed in [`Feature`] require an activated key. Free features keep working forever.
+//! Every installation must be activated with a valid key before the app can be used; there is
+//! no trial and no free tier. The check is fully offline (signature over the embedded public
+//! key), so an activation neither needs nor makes any network request.
 
 use chrono::{FixedOffset, TimeZone};
 use ring::signature::{UnparsedPublicKey, ED25519};
@@ -32,9 +33,7 @@ pub const LICENSE_PUBKEY: [u8; 32] = [
 
 pub const PLAN_STD: &str = "std";
 /// Human-readable name of the paid edition.
-pub const PLAN_LABEL: &str = "专业版";
-/// Days of full Pro access granted per installation before a key is required.
-pub const TRIAL_DAYS: i64 = 7;
+pub const PLAN_LABEL: &str = "正式版";
 /// Upper bound (in UTF-8 bytes) of the free-form reference stored in a key.
 pub const MAX_REF_BYTES: usize = 16;
 
@@ -46,10 +45,7 @@ pub const SIG_LEN: usize = 64;
 const SIGN_CONTEXT: &[u8] = b"amber-license-v1\n";
 
 const KEY_SETTING: &str = "license_key";
-const TRIAL_SETTING: &str = "license_trial_start";
 const SEEN_SETTING: &str = "license_last_seen";
-
-const DAY_MS: i64 = 86_400_000;
 
 /// Decoded contents of a signed license key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +67,9 @@ pub struct LicensePayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LicenseStatus {
-    /// `activated` | `trial` | `expired`
+    /// `activated` | `unactivated`
     pub state: String,
-    /// True while Pro features are usable (activated or still in trial).
+    /// True once a valid key is stored (mirrors `activated`; kept for the UI gate).
     pub pro: bool,
     pub activated: bool,
     /// Plan id (`std`); empty when not activated.
@@ -85,14 +81,11 @@ pub struct LicenseStatus {
     pub bound_machine: String,
     /// This computer's machine code.
     pub machine_code: String,
-    /// Whole days left in the trial (0 once it has ended or when activated).
-    pub trial_days_left: i64,
-    pub trial_ends_at: i64,
     /// Why a stored key was rejected (expired, bound to another machine, …), if any.
     pub key_error: String,
 }
 
-/// Capabilities that require an activated license (or an active trial).
+/// Capabilities that always require an activated license.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
     AudioExport,
@@ -389,9 +382,9 @@ fn read_setting(db: &Db, key: &str) -> Option<String> {
     db.get_setting(key).ok().flatten().filter(|v| !v.trim().is_empty())
 }
 
-/// Computes the license state for this installation and persists the trial start / monotonic
-/// "last seen" clock (so winding the system clock back neither extends the trial nor revives an
-/// expired key). `now_ms` is unix milliseconds.
+/// Computes the license state for this installation and persists the monotonic "last seen"
+/// clock (so winding the system clock back never revives an expired key). `now_ms` is unix
+/// milliseconds.
 pub fn status(db: &Db, machine_code: &str, now_ms: i64) -> LicenseStatus {
     status_with(&LICENSE_PUBKEY, db, machine_code, now_ms)
 }
@@ -405,21 +398,6 @@ fn status_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, now_ms: i64) -> L
     if effective_now != last_seen {
         let _ = db.set_setting(SEEN_SETTING, &effective_now.to_string());
     }
-
-    // Trial starts on the first launch of a licensed build and cannot be restarted by clearing
-    // the key (only clearing the app database would do that).
-    let mut trial_start = read_setting(db, TRIAL_SETTING).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if trial_start <= 0 {
-        trial_start = effective_now;
-        let _ = db.set_setting(TRIAL_SETTING, &trial_start.to_string());
-    }
-    let trial_ends_at = trial_start + TRIAL_DAYS * DAY_MS;
-    let trial_active = effective_now < trial_ends_at;
-    let trial_days_left = if trial_active {
-        ((trial_ends_at - effective_now) as f64 / DAY_MS as f64).ceil() as i64
-    } else {
-        0
-    };
 
     let (activated, plan, expires_at, reference, bound_machine, key_error) = match read_setting(db, KEY_SETTING) {
         Some(key) => match verify_key_with(pubkey, &key, &mc, effective_now / 1000) {
@@ -436,24 +414,16 @@ fn status_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, now_ms: i64) -> L
         None => (false, String::new(), 0, String::new(), String::new(), String::new()),
     };
 
-    let state = if activated {
-        "activated"
-    } else if trial_active {
-        "trial"
-    } else {
-        "expired"
-    };
+    let state = if activated { "activated" } else { "unactivated" };
     LicenseStatus {
         state: state.to_string(),
-        pro: activated || trial_active,
+        pro: activated,
         activated,
         plan,
         expires_at,
         reference,
         bound_machine,
         machine_code: mc,
-        trial_days_left: if activated { 0 } else { trial_days_left.max(0) },
-        trial_ends_at,
         key_error,
     }
 }
@@ -477,7 +447,8 @@ fn activate_with(pubkey: &[u8; 32], db: &Db, key: &str, machine_code: &str, now_
     Ok(status_with(pubkey, db, machine_code, now_ms))
 }
 
-/// Removes the stored key from this computer (used before moving to a new PC).
+/// Removes the stored key from this computer (used before moving to a new PC). The app becomes
+/// unusable again until a key is entered.
 pub fn remove(db: &Db, machine_code: &str, now_ms: i64) -> LicenseStatus {
     remove_with(&LICENSE_PUBKEY, db, machine_code, now_ms)
 }
@@ -487,12 +458,12 @@ fn remove_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, now_ms: i64) -> L
     status_with(pubkey, db, machine_code, now_ms)
 }
 
-/// Whether a Pro feature may be used right now.
+/// Whether a gated capability may be used right now.
 pub fn feature_unlocked(st: &LicenseStatus, _feature: Feature) -> bool {
-    st.pro
+    st.activated
 }
 
-/// Gate for Tauri commands: `Ok(())` while Pro is active (activated or in trial).
+/// Gate for Tauri commands: `Ok(())` once a valid key is stored.
 pub fn require(db: &Db, machine_code: &str, feature: Feature) -> Result<(), String> {
     require_with(&LICENSE_PUBKEY, db, machine_code, feature)
 }
@@ -502,16 +473,11 @@ fn require_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, feature: Feature
     if feature_unlocked(&st, feature) {
         return Ok(());
     }
-    let mut msg = format!(
-        "「{}」是{}功能，{}",
-        feature.label(),
-        PLAN_LABEL,
-        if st.state == "expired" { "专业功能试用已结束，当前未激活。" } else { "当前未激活。" }
-    );
+    let mut msg = format!("「{}」需要激活后使用：当前未激活。", feature.label());
     if !st.key_error.is_empty() {
         msg.push_str(&format!("（{}）", st.key_error));
     }
-    msg.push_str("请到「设置 → 授权激活」输入激活码，未激活不影响播放、歌词与曲库管理。");
+    msg.push_str("请到「设置 → 授权激活」输入激活码。");
     Err(msg)
 }
 
@@ -665,38 +631,20 @@ mod tests {
     }
 
     #[test]
-    fn trial_then_activation_flow() {
+    fn activation_required_then_activated_flow() {
         let dir = temp_dir("flow");
         let db = Db::open(&dir).unwrap();
         let mc = machine_code("test-fingerprint");
-        let t0: i64 = 1_790_000_000_000; // ms
+        let t0: i64 = 1_790_000_000_000;
         let day = 86_400_000i64;
-
-        // First run starts the trial.
         let pk = test_pubkey();
+
+        // Fresh install: nothing works until a key is entered.
         let st = status_with(&pk, &db, &mc, t0);
-        assert_eq!(st.state, "trial");
-        assert!(st.pro && !st.activated);
-        assert_eq!(st.trial_days_left, TRIAL_DAYS);
+        assert_eq!(st.state, "unactivated");
+        assert!(!st.pro && !st.activated);
         assert!(st.key_error.is_empty());
         assert_eq!(st.machine_code, mc);
-
-        // Winding the clock back does not extend the trial.
-        let back = status_with(&pk, &db, &mc, t0 - 3 * day);
-        assert_eq!(back.state, "trial");
-        assert_eq!(back.trial_days_left, TRIAL_DAYS);
-        let _ = back;
-
-        // Mid-trial the remaining days count down.
-        let mid = status_with(&pk, &db, &mc, t0 + 3 * day + 1000);
-        assert_eq!(mid.trial_days_left, 4);
-
-        // Trial over -> Pro features are refused with an actionable message.
-        let ended = t0 + TRIAL_DAYS * day;
-        let st = status_with(&pk, &db, &mc, ended);
-        assert_eq!(st.state, "expired");
-        assert!(!st.pro && !st.activated);
-        assert_eq!(st.trial_days_left, 0);
         let err = require_with(&pk, &db, &mc, Feature::AudioExport).unwrap_err();
         assert!(err.contains("音频转码与批量导出"), "{err}");
         assert!(err.contains("授权激活"), "{err}");
@@ -706,26 +654,27 @@ mod tests {
         let mut other = base_payload();
         other.machine = "11111-22222".into();
         let foreign = sign_key(&other);
-        let err = activate_with(&pk, &db, &foreign, &mc, ended).unwrap_err();
+        let err = activate_with(&pk, &db, &foreign, &mc, t0).unwrap_err();
         assert!(err.contains("另一台设备"), "{err}");
-        let st = status_with(&pk, &db, &mc, ended);
+        let st = status_with(&pk, &db, &mc, t0);
         assert!(!st.pro && !st.activated);
         assert!(st.key_error.is_empty(), "{}", st.key_error);
 
-        // If such a key is already on disk (e.g. the disk was cloned to another PC), the status
-        // reports why it was rejected instead of silently ignoring it.
+        // A stale foreign key already on disk (cloned disk) is reported instead of silently ignored.
         let _ = db.set_setting(KEY_SETTING, &foreign);
-        let st = status_with(&pk, &db, &mc, ended);
+        let st = status_with(&pk, &db, &mc, t0);
         assert!(!st.pro);
+        assert_eq!(st.state, "unactivated");
         assert!(st.key_error.contains("另一台设备"), "{}", st.key_error);
+        let _ = db.set_setting(KEY_SETTING, "");
 
-        // Garbage key: rejected and an existing (valid) key is left untouched.
+        // Garbage key: rejected, nothing stored.
+        assert!(activate_with(&pk, &db, "AMBER-NOT-A-KEY", &mc, t0).is_err());
+        assert!(!status_with(&pk, &db, &mc, t0).pro);
+
+        // Valid unbound key activates and unlocks every gated feature.
         let good = sign_key(&base_payload());
-        assert!(activate_with(&pk, &db, "AMBER-NOT-A-KEY", &mc, ended).is_err());
-        let _ = db.set_setting(KEY_SETTING, &good);
-
-        // Valid unbound key activates and unlocks every Pro feature.
-        let st = activate_with(&pk, &db, &good, &mc, ended + 1000).unwrap();
+        let st = activate_with(&pk, &db, &good, &mc, t0 + 1000).unwrap();
         assert_eq!(st.state, "activated");
         assert!(st.activated && st.pro);
         assert_eq!(st.plan, PLAN_STD);
@@ -735,21 +684,24 @@ mod tests {
         assert!(require_with(&pk, &db, &mc, Feature::AudioExport).is_ok());
         assert!(require_with(&pk, &db, &mc, Feature::TagWrite).is_ok());
 
-        // Removing the key returns to the expired state (trial does not restart).
-        let st = remove_with(&pk, &db, &mc, ended + 2000);
-        assert_eq!(st.state, "expired");
-        assert!(!st.pro);
+        // Removing the key locks the app again (there is no trial to fall back on).
+        let st = remove_with(&pk, &db, &mc, t0 + 2000);
+        assert_eq!(st.state, "unactivated");
+        assert!(!st.pro && !st.activated);
         assert!(st.key_error.is_empty());
+        assert!(require_with(&pk, &db, &mc, Feature::AudioExport).is_err());
 
-        // Clock rollback after expiry cannot revive the trial.
-        let st = status_with(&pk, &db, &mc, t0 + 1000);
-        assert_eq!(st.state, "expired");
+        // Clock rollback neither revives a removed key nor changes the verdict.
+        let _ = db.set_setting(KEY_SETTING, &good);
+        assert!(status_with(&pk, &db, &mc, t0 + 2000 - 5 * day).activated);
+        let _ = db.set_setting(KEY_SETTING, "");
+        assert!(!status_with(&pk, &db, &mc, t0 - 5 * day).activated);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn expired_key_is_reported_without_blocking_trial() {
+    fn expired_key_is_reported_and_locks_the_app() {
         let dir = temp_dir("expired-key");
         let db = Db::open(&dir).unwrap();
         let mc = machine_code("test-fingerprint-2");
@@ -758,27 +710,24 @@ mod tests {
         let mut p = base_payload();
         p.expires_at = 1_790_000_000 + 60; // one minute later
 
-        // Activate while valid.
         let key = sign_key(&p);
         let st = activate_with(&pk, &db, &key, &mc, t0).unwrap();
         assert!(st.activated);
-        assert_eq!(st.expires_at, (p.expires_at) * 1000);
+        assert_eq!(st.expires_at, p.expires_at * 1000);
 
-        // Two minutes later the stored key is expired; trial (started now) still covers the user.
+        // Two minutes later the stored key is expired: locked, with the reason surfaced.
         let later = t0 + 120_000;
         let st = status_with(&pk, &db, &mc, later);
-        assert!(!st.activated);
-        assert!(st.pro, "trial should still be active");
-        assert_eq!(st.state, "trial");
+        assert!(!st.activated && !st.pro);
+        assert_eq!(st.state, "unactivated");
         assert!(st.key_error.contains("已过期"), "{}", st.key_error);
-        // Re-activating the same expired key fails with the expiry message.
-        let err = activate_with(&pk, &db, &key, &mc, later).unwrap_err();
+        let err = require_with(&pk, &db, &mc, Feature::TagWrite).unwrap_err();
         assert!(err.contains("已过期"), "{err}");
+        assert!(activate_with(&pk, &db, &key, &mc, later).unwrap_err().contains("已过期"));
 
-        // Trial ends and the expired key obviously does not help.
-        let st = status_with(&pk, &db, &mc, t0 + TRIAL_DAYS * 86_400_000 + 1000);
-        assert_eq!(st.state, "expired");
-        assert!(!st.pro);
+        // A fresh perpetual key works again.
+        let good = sign_key(&base_payload());
+        assert!(activate_with(&pk, &db, &good, &mc, later).unwrap().activated);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
