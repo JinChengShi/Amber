@@ -168,7 +168,7 @@ fun HomeScreen(
         ),
         HomeCardSpec(
             title = "关于",
-            subtitle = "版本 ${versionName.ifBlank { "0.4.3" }} · Amber",
+            subtitle = "版本 ${versionName.ifBlank { "0.4.4" }} · Amber",
             icon = AppIcons.Info,
             tint = Color(0xFF4FB3D9),
             onClick = onOpenAbout,
@@ -332,19 +332,12 @@ private fun HomeMusicCard(
             Modifier.align(Alignment.TopEnd).offset(x = 18.dp, y = (-30).dp).size(72.dp)
                 .clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
         )
-        // Icon and title share one row (aligned); the small caption sits on its own line below.
+        // Title on the left, icon at the right end of the same row; the caption sits alone on the line below.
         Column(
             Modifier.fillMaxSize().padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.94f),
-                    modifier = Modifier.size(if (compact) 26.dp else 30.dp),
-                )
-                Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
                     color = Color.White,
@@ -352,6 +345,14 @@ private fun HomeMusicCard(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.94f),
+                    modifier = Modifier.size(if (compact) 26.dp else 30.dp),
                 )
             }
             Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
@@ -394,7 +395,7 @@ private fun HomeActionCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(20.dp)
-    // Icon and title share one row (aligned); the small caption sits on its own line below.
+    // Title on the left, icon at the right end of the same row; the caption sits alone on the line below.
     Column(
         modifier = modifier
             .height(height)
@@ -410,7 +411,17 @@ private fun HomeActionCard(
             .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = TextMain,
+                fontSize = if (compact) 20.sp else 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
             Box(
                 Modifier.size(if (compact) 30.dp else 34.dp).clip(RoundedCornerShape(10.dp))
                     .background(tint.copy(alpha = 0.18f)),
@@ -423,15 +434,6 @@ private fun HomeActionCard(
                     modifier = Modifier.size(if (compact) 18.dp else 20.dp),
                 )
             }
-            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
-            Text(
-                title,
-                color = TextMain,
-                fontSize = if (compact) 20.sp else 24.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
         Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
         Text(
