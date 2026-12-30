@@ -83,15 +83,17 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel) {
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    TogglePill(label = "随机", active = player.shuffle, onClick = vm::toggleShuffle)
-                    Spacer(Modifier.width(8.dp))
-                    val repeatLabel = when (player.repeatMode) {
-                        Player.REPEAT_MODE_ONE -> "单曲循环"
-                        Player.REPEAT_MODE_OFF -> "顺序播放"
-                        else -> "列表循环"
+                    val modeLabel = when {
+                        player.shuffle -> "随机播放"
+                        player.repeatMode == Player.REPEAT_MODE_ONE -> "单曲循环"
+                        player.repeatMode == Player.REPEAT_MODE_ALL -> "列表循环"
+                        else -> "顺序播放"
                     }
-                    val repeatActive = player.repeatMode != Player.REPEAT_MODE_OFF
-                    TogglePill(label = repeatLabel, active = repeatActive, onClick = vm::cycleRepeatMode)
+                    TogglePill(
+                        label = modeLabel,
+                        active = player.shuffle || player.repeatMode != Player.REPEAT_MODE_OFF,
+                        onClick = vm::cyclePlayMode,
+                    )
                     Spacer(Modifier.width(10.dp))
                     TransportButton(AppIcons.SkipPrevious, "上一首", 54.dp, hasTrack, vm::skipPrevious)
                     Spacer(Modifier.width(2.dp))
@@ -126,10 +128,10 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel) {
                         colors = SliderDefaults.colors(
                             thumbColor = Amber,
                             activeTrackColor = Amber,
-                            inactiveTrackColor = Color(0xFF3A3A44),
+                            inactiveTrackColor = Hairline,
                             disabledThumbColor = Amber.copy(alpha = 0.4f),
                             disabledActiveTrackColor = Amber.copy(alpha = 0.3f),
-                            disabledInactiveTrackColor = Color(0xFF33333C),
+                            disabledInactiveTrackColor = Hairline.copy(alpha = 0.6f),
                         ),
                     )
                     Text(
@@ -159,7 +161,7 @@ private fun PlayPauseButton(player: PlayerUiState, onClick: () -> Unit) {
             if (player.buffering && player.playWhenReady) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(26.dp),
-                    color = Color(0xFF201600),
+                    color = OnAccent,
                     strokeWidth = 3.dp,
                 )
             } else {
@@ -167,7 +169,7 @@ private fun PlayPauseButton(player: PlayerUiState, onClick: () -> Unit) {
                     imageVector = if (player.isPlaying) AppIcons.Pause else AppIcons.Play,
                     contentDescription = if (player.isPlaying) "暂停" else "播放",
                     modifier = Modifier.size(32.dp),
-                    tint = Color(0xFF1A1200),
+                    tint = OnAccent,
                 )
             }
         }

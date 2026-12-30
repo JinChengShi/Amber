@@ -63,6 +63,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -234,6 +235,7 @@ fun Sidebar(
     onSelect: (String) -> Unit,
     onCreate: () -> Unit,
     onRescan: () -> Unit,
+    onOpenSettings: () -> Unit,
     onImport: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -283,6 +285,12 @@ fun Sidebar(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             )
         }
+        Spacer(Modifier.height(8.dp))
+        SidebarAction(
+            label = "音效 · 皮肤",
+            onClick = onOpenSettings,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        )
         Spacer(Modifier.height(16.dp))
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -338,7 +346,7 @@ private fun SidebarAction(
         enabled = enabled,
         shape = shape,
         color = when {
-            focused -> if (primary) Color(0xFFFFC24D) else Surface2
+            focused -> if (primary) AmberBright else Surface2
             primary -> Amber
             else -> Surface2
         },
@@ -354,7 +362,7 @@ private fun SidebarAction(
                 label,
                 color = when {
                     !enabled -> TextDim
-                    primary -> Color(0xFF201600)
+                    primary -> OnAccent
                     else -> TextMain
                 },
                 fontSize = 14.sp,
@@ -378,7 +386,7 @@ private fun SidebarPlaylistRow(
         onClick = onClick,
         shape = shape,
         color = when {
-            focused -> Color(0xFF2B2418)
+            focused -> FocusBg
             selected -> AmberSoft.copy(alpha = 0.55f)
             else -> Color.Transparent
         },
@@ -438,6 +446,7 @@ fun DetailPane(
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     restricted: Boolean = false,
+    scannedRoots: List<String> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize()) {
@@ -528,6 +537,22 @@ fun DetailPane(
                     color = TextDim,
                     fontSize = 14.sp,
                 )
+                if (playlist.kind == PlaylistKind.ALL && !restricted) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (scannedRoots.isEmpty()) {
+                            "未找到可读取的存储位置，请在系统设置中授予「所有文件访问权限」后重新扫描。"
+                        } else {
+                            "已检查 ${scannedRoots.size} 个存储位置：\n" +
+                                scannedRoots.take(4).joinToString("\n") +
+                                if (scannedRoots.size > 4) "\n…" else ""
+                        },
+                        color = TextDim.copy(alpha = 0.75f),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Spacer(Modifier.height(18.dp))
                 when (playlist.kind) {
                     PlaylistKind.USER -> if (onEditTracks != null) {
@@ -579,7 +604,7 @@ private fun SoftButton(
         onClick = onClick,
         enabled = enabled,
         shape = shape,
-        color = if (focused) Color(0xFF272730) else Surface2,
+        color = if (focused) FocusBg else Surface2,
         border = BorderStroke(
             if (focused) 2.dp else 1.dp,
             when {
@@ -609,7 +634,7 @@ private fun SoftButton(
 private fun TrackRow(index: Int, track: Track, current: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
-    Column(Modifier.fillMaxWidth().background(if (focused) Color(0xFF211E19) else Color.Transparent)) {
+    Column(Modifier.fillMaxWidth().background(if (focused) FocusBg else Color.Transparent)) {
         Row(
             Modifier.fillMaxWidth().height(64.dp)
                 .onFocusChanged { focused = it.isFocused }
@@ -806,7 +831,7 @@ fun TrackPickerScreen(
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
                             .then(if (rowFocused) Modifier.border(2.dp, Amber, RoundedCornerShape(10.dp)) else Modifier)
-                            .background(if (rowFocused) Color(0xFF211E19) else Color.Transparent)
+                            .background(if (rowFocused) FocusBg else Color.Transparent)
                             .clickable {
                                 selected = if (checked) selected - track.path else selected + track.path
                             }

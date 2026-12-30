@@ -1,11 +1,14 @@
 package app.amber.car.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.amber.car.MainActivity
@@ -17,6 +20,13 @@ import app.amber.car.MainActivity
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var soundFx: SoundEffectController? = null
+    private var prefs: SharedPreferences? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+        if (key == SoundEffects.PREF_KEY) {
+            soundFx?.onPreferenceChanged(sp.getString(key, "off"))
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -27,6 +37,20 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .build()
+
+        // Live sound effects: attach to the player's audio session as soon as it is created and
+        // follow later effect changes made in the settings screen.
+        val fx = SoundEffectController(this).also { soundFx = it }
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioSessionIdChanged(
+                eventTime: AnalyticsListener.EventTime,
+                audioSessionId: Int,
+            ) {
+                fx.attachSession(audioSessionId)
+            }
+        })
+        val shared = getSharedPreferences(SoundEffects.PREFS, Context.MODE_PRIVATE).also { prefs = it }
+        shared.registerOnSharedPreferenceChangeListener(prefListener)
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -54,6 +78,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        prefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
+        prefs = null
+        soundFx?.release()
+        soundFx = null
         mediaSession?.run {
             player.release()
             release()

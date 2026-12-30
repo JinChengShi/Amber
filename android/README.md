@@ -1,9 +1,9 @@
 # 琥珀 · Amber 车机 / 电视版（Android）
 
-面向车载横屏、智能电视与投影的轻量播放器：**只做歌单播放**。曲库扫描、M3U/M3U8 歌单导入、自建歌单、后台播放与熄火恢复会话；不包含桌面版的标签编辑、转码导出、歌词、音效 / EQ、可视化和加密格式解锁。
+面向车载横屏、智能电视与投影的轻量播放器：**只做歌单播放**。曲库扫描、M3U/M3U8 歌单导入、自建歌单、后台播放、熄火恢复会话、音效与皮肤；不包含桌面版的标签编辑、转码导出、歌词、10 段图形均衡器、可视化和加密格式解锁。
 
 - 应用 ID：`app.amber.car`
-- 最低系统：Android 8.0（API 26），目标 API 35（当前版本 0.2.0）
+- 最低系统：Android 8.0（API 26），目标 API 35（当前版本 0.2.1）
 - 技术栈：Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer + MediaSession）
 - 适配设备：安卓车机、手机 / 平板、Android TV（海信电视、投影仪、Google TV 等）
 
@@ -11,17 +11,19 @@
 
 | 模块 | 说明 |
 | --- | --- |
-| 曲库扫描 | 扫描本机存储与 U 盘 / SD 卡（所有存储卷），识别 `mp3 / flac / wav / m4a / aac / ogg / opus`；用 MediaStore 补全标题、艺人、专辑、时长，无标签时回退文件名 |
+| 曲库扫描 | 扫描本机存储与 U 盘 / SD 卡（所有存储卷）：StorageManager 卷列表 + `/proc/mounts` 挂载表 + 常见车机挂载点（`/mnt/usb_storage`、`/mnt/usbhost*`、`/mnt/udisk*`、`/storage/XXXX-XXXX` 等）+ `/storage`、`/mnt` 子目录探测；再用 MediaStore 音乐库兜底合并，识别 `mp3 / flac / wav / m4a / aac / ogg / opus`；空曲库时在页面显示本次实际检查过的存储位置，便于排查 U 盘挂载 |
 | U 盘歌单 | 自动发现存储中的 `.m3u` / `.m3u8`，兼容桌面版琥珀导出的歌单（`#EXTM3U`、`#PLAYLIST`、`#EXTINF`、相对路径）；找不到文件的条目自动跳过并显示「缺失 N 首」 |
 | 自建歌单 | 新建 / 改名 / 删除 / 选曲（多选弹层）；存于应用私有 SQLite，只记录路径，不移动或删除音频文件 |
-| 播放 | 播放全部、随机播放、点播列表任意一首；随机开关、循环模式（列表循环 / 单曲循环 / 顺序播放）；上一首 / 下一首、播放暂停、拖动进度条；单曲出错自动跳下一首 |
+| 播放 | 播放全部、随机播放、点播列表任意一首；播放模式按钮在四种模式间循环：顺序播放 → 列表循环 → 单曲循环 → 随机播放；上一首 / 下一首、播放暂停、拖动进度条；单曲出错自动跳下一首 |
+| 音效 | 侧栏「音效 · 皮肤」进入设置：原声 + 15 种音效预设（与桌面版同名同描述：3D丽音Plus、黑钻蝰蛇、3D丽音、环绕丽音、HiFi现场、演唱会、声乐古风、纯净人声、5.1全景、3D旋转、3D环绕、空间音效、超重低音、黑胶唱片、虚拟环境），通过系统 AudioEffect（5 段均衡器 / BassBoost / Virtualizer / PresetReverb / LoudnessEnhancer）挂到 ExoPlayer 音频会话实时生效，切换不中断播放 |
+| 皮肤 | 6 套皮肤（琥珀暖金、午夜靛蓝、松林晨雾、极夜翡翠、夜樱玫瑰、石墨银灰，与桌面版一致），选中立即换色并记住 |
 | 后台播放 | 前台服务 + MediaSession，切到后台继续播放，系统媒体通知 / 车机按键 / 电视首页「正在播放」卡片可控 |
 | 会话恢复 | 持久化上次歌单、曲目、进度、随机与循环设置；重新打开（或车机 / 电视重启）后停留在上次曲目并暂停等待，侧栏自动定位到对应歌单 |
 | 车机 / 手机权限 | Android 11+ 引导授予「所有文件访问权限」（读 U 盘歌单与音频必需）；Android 13+ 请求通知权限用于媒体通知 |
 | 电视 / 投影模式 | 自动识别 Android TV（Leanback / 无触摸屏 / 电视 UI）：提供桌面入口与 320×180 电视 Banner、大屏视距字号（1.25 倍）、遥控器方向键焦点高亮与自动定位；弹窗输入框自动聚焦并在收起键盘后可用方向键移到按钮 |
 | 受限模式 | 电视 / 投影没有「所有文件访问」开关时，改用系统媒体库（`READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE`）读取歌曲，歌单通过系统文件选择器导入 `.m3u8` 并复制到应用私有目录解析 |
 
-不包含：标签编辑、转码 / 导出、歌词、音效 / EQ、频谱可视化、NCM / KGM / QMC 等加密格式解锁、在线功能。
+不包含：标签编辑、转码 / 导出、歌词、10 段图形均衡器（音效为预设）、频谱可视化、NCM / KGM / QMC 等加密格式解锁、在线功能。
 
 ## 目录结构
 
@@ -38,15 +40,17 @@ android/
 │   │   ├── PlaylistStore.kt     SQLite 自建歌单存储
 │   │   └── LibraryRepository.kt 扫描结果、导入歌单与歌单列表组装
 │   ├── playback/
-│   │   ├── PlaybackService.kt   MediaSessionService + ExoPlayer
-│   │   └── PlayerViewModel.kt   播放控制、进度、会话持久化与恢复
+│   │   ├── PlaybackService.kt   MediaSessionService + ExoPlayer + 音效会话监听
+│   │   ├── PlayerViewModel.kt   播放控制、播放模式、进度、会话持久化与恢复
+│   │   └── SoundEffects.kt      音效预设目录与系统 AudioEffect 控制器
 │   └── ui/
-│       ├── CarApp.kt            权限流、双栏 / 窄屏自适应布局、歌单导入入口
+│       ├── CarApp.kt            权限流、双栏 / 窄屏自适应布局、歌单导入与设置入口
 │       ├── Screens.kt           侧栏、歌单详情、选曲页、弹窗、权限引导页
+│       ├── SettingsScreen.kt    音效与皮肤设置页
 │       ├── PlayerBar.kt         底部常驻播放条
 │       ├── Focus.kt             电视模式标记与焦点描边
 │       ├── AppIcons.kt          播放控制图标
-│       └── Theme.kt             琥珀深色主题与电视字号缩放
+│       └── Theme.kt             6 套皮肤调色板与电视字号缩放
 ├── app/src/main/res/drawable-xhdpi/tv_banner.png   电视桌面 Banner（320×180）
 └── app/src/test/java/app/amber/car/M3uTest.kt      M3U 解析与曲库匹配单元测试
 ```
@@ -119,7 +123,8 @@ adb shell pm grant app.amber.car android.permission.POST_NOTIFICATIONS
 ## 已知限制
 
 - 不做后台自动扫描；更换 U 盘或新增文件后手动点「重新扫描」。
-- 车机 / 手机全量扫描限制深度 12 层、最多 25 万个条目，跳过隐藏目录、`Android`、`lost.dir`、`$RECYCLE.BIN`、`System Volume Information` 等系统目录。
+- 车机 / 手机全量扫描限制深度 12 层、最多 25 万个条目，跳过隐藏目录、`Android`、`lost.dir`、`$RECYCLE.BIN`、`System Volume Information` 等系统目录；支持 `mp3 / flac / wav / m4a / aac / ogg / opus`，不支持 `wma / ape` 等格式。
+- 个别车机 U 盘挂载点不在上述路径且未写入 `/proc/mounts` 时仍可能扫不到；此时「全部歌曲」空列表下方会列出实际扫描过的位置，也可借助系统媒体库（MediaStore）索引兜底。
 - 受限模式下只能看到系统媒体库已收录的音频；放在 U 盘深处或系统未扫描到的文件可能不出现。
 - 受限模式下自建歌单保存的是媒体库条目 URI，媒体库重建后个别曲目可能失效；导入的 M3U 歌单每次扫描都会按文件名重新匹配。
 - 电视系统没有文件选择器时无法导入 M3U 歌单（仅可播放系统媒体库歌曲）。

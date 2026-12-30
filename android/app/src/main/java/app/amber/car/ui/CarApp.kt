@@ -43,6 +43,7 @@ import app.amber.car.StorageAccess
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
 import app.amber.car.playback.PlayerViewModel
+import app.amber.car.playback.SoundEffects
 import kotlinx.coroutines.launch
 
 @Composable
@@ -132,14 +133,21 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
     var narrowDetail by rememberSaveable { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences(SoundEffects.PREFS, android.content.Context.MODE_PRIVATE)
+    }
+    var skinId by remember { mutableStateOf(prefs.getString(KEY_SKIN, "amber") ?: "amber") }
+    var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
+    val openSettings = { showSettings = true }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) vm.importPlaylist(uri)
     }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Some Android TV / projector images ship without a system file picker (DocumentsUI). Android
     // TV provides a stub "DocumentsStub" activity that only shows a "no app can do this" toast, so
@@ -181,9 +189,28 @@ private fun LibraryContent(vm: PlayerViewModel) {
         }
     }
 
-    // Remote / phone back key: close the picker first, then the narrow detail page.
+    // Remote / phone back key: close the picker first, then settings, then the narrow detail page.
     BackHandler(enabled = showPickerId != null) { showPickerId = null }
-    BackHandler(enabled = showPickerId == null && narrowDetail) { narrowDetail = false }
+    BackHandler(enabled = showPickerId == null && showSettings) { showSettings = false }
+    BackHandler(enabled = showPickerId == null && !showSettings && narrowDetail) { narrowDetail = false }
+
+    if (showSettings) {
+        SettingsScreen(
+            skinId = skinId,
+            effectId = effectId,
+            onSelectSkin = { id ->
+                skinId = id
+                applySkin(id)
+                prefs.edit().putString(KEY_SKIN, id).apply()
+            },
+            onSelectEffect = { id ->
+                effectId = id
+                prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
+            },
+            onBack = { showSettings = false },
+        )
+        return
+    }
 
     // Full-screen picker for adding/removing songs of a user playlist.
     val pickerPlaylist = showPickerId?.let { id ->
@@ -242,6 +269,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 { deleteId = selected.id }
                             } else null,
                             restricted = lib.restricted,
+                            scannedRoots = lib.scannedRoots,
                             modifier = modifier,
                         )
                     }
@@ -255,6 +283,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onSelect = { selectedId = it },
                                 onCreate = { showCreate = true },
                                 onRescan = { vm.scanLibrary() },
+                                onOpenSettings = openSettings,
                                 onImport = onImport,
                                 modifier = Modifier.width(300.dp).fillMaxHeight(),
                             )
@@ -273,6 +302,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             },
                             onCreate = { showCreate = true },
                             onRescan = { vm.scanLibrary() },
+                            onOpenSettings = openSettings,
                             onImport = onImport,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -330,3 +360,5 @@ private fun LibraryContent(vm: PlayerViewModel) {
         )
     }
 }
+
+private const val KEY_SKIN = "skin"

@@ -55,6 +55,8 @@ data class LibraryState(
     val scannedAt: Long = 0L,
     /** True when the library comes from MediaStore because all-files access is not available. */
     val restricted: Boolean = false,
+    /** Storage roots that were actually walked during the last scan (for diagnostics). */
+    val scannedRoots: List<String> = emptyList(),
 )
 
 /** Stored user playlist row, before resolving its tracks against the live library. */

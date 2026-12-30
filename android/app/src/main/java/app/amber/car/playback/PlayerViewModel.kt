@@ -305,23 +305,42 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         persistSessionThrottled(position = positionMs)
     }
 
-    fun toggleShuffle() {
+    /**
+     * Single play-mode button: 顺序播放 → 列表循环 → 单曲循环 → 随机播放 → 顺序播放.
+     * Matches the four desktop play modes (order / repeat_all / repeat_one / shuffle).
+     */
+    fun cyclePlayMode() {
         val c = controller ?: return
-        val next = !c.shuffleModeEnabled
-        c.shuffleModeEnabled = next
-        prefs.edit().putBoolean(KEY_SHUFFLE, next).apply()
-        syncFromController()
-    }
-
-    fun cycleRepeatMode() {
-        val c = controller ?: return
-        val next = when (c.repeatMode) {
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
-            else -> Player.REPEAT_MODE_ALL
+        val nextShuffle: Boolean
+        val nextRepeat: Int
+        when {
+            c.shuffleModeEnabled -> {
+                // 随机播放 → 顺序播放
+                nextShuffle = false
+                nextRepeat = Player.REPEAT_MODE_OFF
+            }
+            c.repeatMode == Player.REPEAT_MODE_OFF -> {
+                // 顺序播放 → 列表循环
+                nextShuffle = false
+                nextRepeat = Player.REPEAT_MODE_ALL
+            }
+            c.repeatMode == Player.REPEAT_MODE_ALL -> {
+                // 列表循环 → 单曲循环
+                nextShuffle = false
+                nextRepeat = Player.REPEAT_MODE_ONE
+            }
+            else -> {
+                // 单曲循环 → 随机播放（列表循环 + 随机）
+                nextShuffle = true
+                nextRepeat = Player.REPEAT_MODE_ALL
+            }
         }
-        c.repeatMode = next
-        prefs.edit().putInt(KEY_REPEAT, next).apply()
+        c.shuffleModeEnabled = nextShuffle
+        c.repeatMode = nextRepeat
+        prefs.edit()
+            .putBoolean(KEY_SHUFFLE, nextShuffle)
+            .putInt(KEY_REPEAT, nextRepeat)
+            .apply()
         syncFromController()
     }
 

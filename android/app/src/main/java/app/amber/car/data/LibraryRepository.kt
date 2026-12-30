@@ -35,7 +35,7 @@ class LibraryRepository(context: Context) {
         index = TrackIndex(result.allTracks)
         restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
         m3uImports = result.m3uPlaylists + importedPlaylists()
-        publish(result.allTracks)
+        publish(result.allTracks, result.scannedRoots)
     }
 
     /**
@@ -150,7 +150,10 @@ class LibraryRepository(context: Context) {
         }
     }
 
-    private fun publish(allTracks: List<Track> = _state.value.allTracks) {
+    private fun publish(
+        allTracks: List<Track> = _state.value.allTracks,
+        scannedRoots: List<String> = _state.value.scannedRoots,
+    ) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
             Playlist(
@@ -217,6 +220,7 @@ class LibraryRepository(context: Context) {
             playlists = playlists,
             scannedAt = System.currentTimeMillis(),
             restricted = restricted,
+            scannedRoots = scannedRoots,
         )
     }
 
