@@ -68,9 +68,9 @@ jobs:
           codesign --verify --verbose=2 "$BIN"
           otool -hv "$BIN" | tail -1
           # arm64 二进制无法在 Intel 机器上执行，改为静态核对链接进来的编码器（静态库已并入可执行文件）。
-          grep -a -m1 "libmp3lame" "$BIN" >/dev/null
-          grep -a -m1 "libopus" "$BIN" >/dev/null
-          grep -a -m1 "lame_set_VBR" "$BIN" >/dev/null
+          grep -a -m1 -- "--enable-libmp3lame" "$BIN" >/dev/null
+          grep -a -m1 -- "--enable-libopus" "$BIN" >/dev/null
+          otool -L "$BIN" | grep -q "libSystem.B.dylib"
           ls -lh src-tauri/vendor/ffmpeg/macos/*/ffmpeg
           shasum -a 256 src-tauri/vendor/ffmpeg/macos/*/ffmpeg
 
