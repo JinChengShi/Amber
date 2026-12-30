@@ -90,7 +90,7 @@ export const api = {
   albums: () => call('list_albums'),
   artists: () => call('list_artists'),
   genres: () => call('list_genres'),
-  albumTracks: (album, albumArtist) => call('album_tracks', { album, albumArtist }),
+  albumTracks: (album) => call('album_tracks', { album }),
   artistTracks: (artist, sort) => call('artist_tracks', { artist, sort }),
   search: (q, limit = 40) => call('search_library', { q, limit }),
   cover: (key) => call('cover_data', { key }),

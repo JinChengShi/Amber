@@ -12,6 +12,9 @@ use crate::models::*;
 
 pub const UNKNOWN_ALBUM: &str = "未知专辑";
 pub const UNKNOWN_ARTIST: &str = "未知艺人";
+/// Shown as the album artist when no single performer holds a strict majority of its tracks
+/// (compilations / live shows where each track credits its own performer).
+pub const MULTI_ARTIST: &str = "多位艺人";
 pub const UNKNOWN_GENRE: &str = "未知流派";
 
 pub fn now_ms() -> i64 {
@@ -753,50 +756,107 @@ impl Db {
 
     // ------------------------------------------------------------------ albums / artists
 
+    /// Albums are grouped by album title. Compilation / live-show tags usually store each
+    /// performer in `album_artist` (or omit ALBUMARTIST, making the scanner fall back to the
+    /// track artist), so grouping by `(album, album_artist)` would split one album into many
+    /// one-track albums. The displayed album artist is the performer holding a strict majority
+    /// of the tracks, otherwise `多位艺人`.
     pub fn list_albums(&self) -> Result<Vec<AlbumSummary>> {
         let mut stmt = self.conn.prepare(
             r#"SELECT t.album, t.album_artist, MAX(t.year), COUNT(*), SUM(t.duration_ms),
                       (SELECT t2.cover_key FROM tracks t2
-                        WHERE t2.album = t.album AND t2.album_artist = t.album_artist
-                          AND t2.missing = 0 AND t2.cover_key IS NOT NULL
-                        ORDER BY t2.disc_no, t2.track_no LIMIT 1),
+                        WHERE t2.album = t.album AND t2.missing = 0 AND t2.cover_key IS NOT NULL
+                        ORDER BY t2.disc_no, t2.track_no, t2.id LIMIT 1),
                       MIN(t.id)
                FROM tracks t WHERE t.missing = 0
                GROUP BY t.album, t.album_artist
-               ORDER BY t.album_artist COLLATE NOCASE, t.album COLLATE NOCASE"#,
+               ORDER BY t.album COLLATE NOCASE, t.album_artist COLLATE NOCASE"#,
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(AlbumSummary {
-                album: r.get(0)?,
-                album_artist: r.get(1)?,
-                year: r.get(2)?,
-                track_count: r.get(3)?,
-                duration_ms: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                cover_key: r.get(5)?,
-                first_track_id: r.get(6)?,
-            })
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0) as i32,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
         })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+        struct Acc {
+            year: i32,
+            track_count: i64,
+            duration_ms: i64,
+            cover_key: Option<String>,
+            first_track_id: i64,
+            artists: HashMap<String, i64>,
         }
+        let mut map: HashMap<String, Acc> = HashMap::new();
+        for r in rows {
+            let (album, album_artist, year, count, duration_ms, cover_key, first_track_id) = r?;
+            let acc = map.entry(album).or_insert_with(|| Acc {
+                year: 0,
+                track_count: 0,
+                duration_ms: 0,
+                cover_key: None,
+                first_track_id: 0,
+                artists: HashMap::new(),
+            });
+            acc.year = acc.year.max(year);
+            acc.track_count += count;
+            acc.duration_ms += duration_ms;
+            if acc.cover_key.is_none() {
+                acc.cover_key = cover_key;
+            }
+            if acc.first_track_id == 0 || first_track_id < acc.first_track_id {
+                acc.first_track_id = first_track_id;
+            }
+            *acc.artists.entry(album_artist).or_insert(0) += count;
+        }
+        let mut out: Vec<AlbumSummary> = map
+            .into_iter()
+            .map(|(album, acc)| {
+                let dominant = acc
+                    .artists
+                    .iter()
+                    .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)));
+                let album_artist = match dominant {
+                    Some((name, n)) if *n * 2 > acc.track_count => name.clone(),
+                    _ => MULTI_ARTIST.to_string(),
+                };
+                AlbumSummary {
+                    album,
+                    album_artist,
+                    year: acc.year,
+                    track_count: acc.track_count,
+                    duration_ms: acc.duration_ms,
+                    cover_key: acc.cover_key,
+                    first_track_id: acc.first_track_id,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.album_artist
+                .to_lowercase()
+                .cmp(&b.album_artist.to_lowercase())
+                .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
+        });
         Ok(out)
     }
 
     /// One entry per individual artist after splitting collaboration credits
-    /// ("A-Lin、叶蒨文" counts as both A-Lin and 叶蒨文). Albums are distinct
-    /// `album|album_artist` pairs; the cover comes from the newest track that has one.
+    /// ("A-Lin、叶蒨文" counts as both A-Lin and 叶蒨文). Albums are counted by album
+    /// title, matching [`Self::list_albums`]; the cover comes from the newest track that has one.
     fn artist_rollup(&self) -> Result<HashMap<String, ArtistSummary>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.artist, t.album, t.album_artist, t.cover_key FROM tracks t \
+            "SELECT t.artist, t.album, t.cover_key FROM tracks t \
              WHERE t.missing = 0 ORDER BY t.year DESC, t.id ASC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(2)?,
             ))
         })?;
         struct Acc {
@@ -805,8 +865,7 @@ impl Db {
         }
         let mut map: HashMap<String, Acc> = HashMap::new();
         for row in rows {
-            let (raw_artist, album, album_artist, cover_key) = row?;
-            let album_id = format!("{album}\u{1}{album_artist}");
+            let (raw_artist, album, cover_key) = row?;
             for name in credits::split_artists(&raw_artist) {
                 let key = credits::artist_key(&name);
                 if key.is_empty() {
@@ -822,7 +881,7 @@ impl Db {
                     albums: HashSet::new(),
                 });
                 acc.summary.track_count += 1;
-                acc.albums.insert(album_id.clone());
+                acc.albums.insert(album.clone());
                 if acc.summary.cover_key.is_none() && cover_key.is_some() {
                     acc.summary.cover_key = cover_key.clone();
                 }
@@ -869,34 +928,25 @@ impl Db {
         };
         let tracks = self.list_tracks(&query)?;
         let total_tracks = self.count_tracks(&query)?;
-        let like = format!("%{}%", escape_like(q.trim()));
-        let mut stmt = self.conn.prepare(
-            r#"SELECT t.album, t.album_artist, MAX(t.year), COUNT(*), SUM(t.duration_ms),
-                      (SELECT t2.cover_key FROM tracks t2
-                        WHERE t2.album = t.album AND t2.album_artist = t.album_artist
-                          AND t2.missing = 0 AND t2.cover_key IS NOT NULL LIMIT 1),
-                      MIN(t.id)
-               FROM tracks t WHERE t.missing = 0 AND (t.album LIKE ? ESCAPE '\' OR t.album_artist LIKE ? ESCAPE '\')
-               GROUP BY t.album, t.album_artist ORDER BY t.album COLLATE NOCASE LIMIT 12"#,
-        )?;
-        let album_rows = stmt.query_map(params![like, like], |r| {
-            Ok(AlbumSummary {
-                album: r.get(0)?,
-                album_artist: r.get(1)?,
-                year: r.get(2)?,
-                track_count: r.get(3)?,
-                duration_ms: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                cover_key: r.get(5)?,
-                first_track_id: r.get(6)?,
+        let needle = q.trim().to_lowercase();
+        // Reuse the canonical album grouping so search results and the album page agree.
+        let mut albums: Vec<AlbumSummary> = self
+            .list_albums()?
+            .into_iter()
+            .filter(|a| {
+                a.album.to_lowercase().contains(&needle)
+                    || a.album_artist.to_lowercase().contains(&needle)
             })
-        })?;
-        let mut albums = Vec::new();
-        for r in album_rows {
-            albums.push(r?);
-        }
+            .collect();
+        albums.sort_by(|a, b| {
+            a.album
+                .to_lowercase()
+                .cmp(&b.album.to_lowercase())
+                .then_with(|| a.album.cmp(&b.album))
+        });
+        albums.truncate(12);
         // Artists are matched against the split credit names so searching "叶蒨文" also finds the
         // collaboration credit "A-Lin、叶蒨文", and counts reflect each artist's own tracks.
-        let needle = q.trim().to_lowercase();
         let mut artists: Vec<ArtistSummary> = if needle.is_empty() {
             Vec::new()
         } else {
@@ -1564,7 +1614,7 @@ impl Db {
         let missing_count: i64 =
             self.conn.query_row("SELECT COUNT(*) FROM tracks WHERE missing = 1", [], |r| r.get(0))?;
         let album_count: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT album || '|' || album_artist) FROM tracks WHERE missing = 0",
+            "SELECT COUNT(DISTINCT album) FROM tracks WHERE missing = 0",
             [],
             |r| r.get(0),
         )?;

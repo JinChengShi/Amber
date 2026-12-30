@@ -80,6 +80,8 @@ const S = {
   lastVolume: 0.8,
   renderToken: 0,
   songs: { sort: 'title', desc: false, limit: 300, genre: null, filter: '', tracks: [], menu: false },
+  albumsFilter: '',
+  artistsFilter: '',
   // 歌单详情渐进渲染：首屏 300 首，后续按批追加，避免 7000+ 首时整页重排卡顿
   plLimit: { id: 0, limit: 300 },
   plTracks: { id: 0, tracks: [] },
@@ -1079,14 +1081,42 @@ function focusGlobalSearch() {
 async function globalSearch() {
   const input = document.getElementById('globalSearchInput');
   const q = (input?.value || '').trim();
+  const view = S.route.view;
   if (!q) {
+    const localId = view === 'albums' ? 'albumsFilterInput' : view === 'artists' ? 'artistsFilterInput' : view === 'songs' ? 'songsFilterInput' : '';
+    const local = localId ? document.getElementById(localId) : null;
+    if (local) {
+      local.focus();
+      local.select();
+      return;
+    }
     focusSongsFilter().catch(() => {});
+    return;
+  }
+  // 专辑 / 艺人页的搜索只筛选当前页，不跳去歌曲列表。
+  if (view === 'albums') {
+    setAlbumsFilter(q);
+    return;
+  }
+  if (view === 'artists') {
+    setArtistsFilter(q);
     return;
   }
   S.songs.filter = q;
   S.songs.limit = 300;
-  if (S.route.view !== 'songs' || S.route.params.genre) await nav('songs');
+  if (view !== 'songs' || S.route.params.genre) await nav('songs');
   else await render();
+}
+
+/** 顶部搜索框与当前页的筛选词保持一致（专辑 / 艺人 / 歌曲各自独立）。 */
+function syncSearchInput() {
+  const input = document.getElementById('globalSearchInput');
+  if (!input) return;
+  const v = S.route.view;
+  if (v === 'albums') input.value = S.albumsFilter;
+  else if (v === 'artists') input.value = S.artistsFilter;
+  else if (v === 'songs' && !S.route.params.genre) input.value = S.songs.filter;
+  else input.value = '';
 }
 
 // ---------------------------------------------------------------------------- covers / ambient
@@ -1380,11 +1410,12 @@ function addCtx(key, tracks) {
   return key;
 }
 
-function listFilterBoxHTML({ id = '', placeholder = '筛选当前列表：歌名、艺人或专辑', value = '' } = {}) {
+function listFilterBoxHTML({ id = '', placeholder = '筛选当前列表：歌名、艺人或专辑', value = '', clearAction = '' } = {}) {
+  const action = clearAction || (id ? 'songs-filter-clear' : 'list-filter-clear');
   return `<div class="filter-box">
     <span class="filter-ic">${icon('search', 15)}</span>
     <input${id ? ` id="${id}"` : ''} class="filter-input${id ? '' : ' list-filter-input'}" type="text" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off" spellcheck="false" aria-label="${esc(placeholder)}" />
-    <button type="button" class="filter-clear" data-action="${id ? 'songs-filter-clear' : 'list-filter-clear'}" title="清除筛选"${value ? '' : ' hidden'}>${icon('x', 14)}</button>
+    <button type="button" class="filter-clear" data-action="${action}" title="清除筛选"${value ? '' : ' hidden'}>${icon('x', 14)}</button>
   </div>`;
 }
 
@@ -1434,12 +1465,38 @@ function trackTableHTML(tracks, opts = {}) {
 
 // ---------------------------------------------------------------------------- views
 
-function viewAlbums() {
-  if (!S.stats?.trackCount) return emptyLibraryHTML();
-  if (!S.albums.length) return emptyLibraryHTML();
-  return `<div class="album-grid">${S.albums
+function filterTokens(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function filteredAlbums() {
+  const tokens = filterTokens(S.albumsFilter);
+  if (!tokens.length) return S.albums;
+  return S.albums.filter((a) => {
+    const hay = `${a.album}\n${a.albumArtist || ''}`.toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
+function albumsMetaText(shown, total, q) {
+  return q ? `筛出 ${shown} / ${total} 张专辑` : `共 ${total} 张专辑`;
+}
+
+function gridFilterEmptyHTML(kind, q) {
+  const isAlbums = kind === 'albums';
+  const noun = isAlbums ? '专辑' : '艺人';
+  return `<div class="list-filter-empty grid-filter-empty">${icon('search', 26)}<div class="lfe-title">没有匹配“${esc(q)}”的${noun}</div><div class="lfe-sub">试试更短的关键词，或检查${noun}名称中的写法。</div><button class="btn soft sm" data-action="${isAlbums ? 'albums-filter-clear' : 'artists-filter-clear'}">${icon('x', 14)} 清除筛选</button></div>`;
+}
+
+function albumsGridHTML(list, filterText) {
+  if (!list.length) return gridFilterEmptyHTML('albums', filterText);
+  return `<div class="album-grid">${list
     .map(
-      (a) => `<button class="album-card" data-action="open-album" data-album="${esc(a.album)}" data-artist="${esc(a.albumArtist)}">
+      (a) => `<button class="album-card" data-action="open-album" data-album="${esc(a.album)}">
         ${coverHTML(a.coverKey, a.album, '')}
         <div class="album-title">${esc(a.album)}</div>
         <div class="album-sub">${esc(a.albumArtist)}${a.year ? ` · ${a.year}` : ''}</div>
@@ -1448,16 +1505,55 @@ function viewAlbums() {
     .join('')}</div>`;
 }
 
+function viewAlbums() {
+  if (!S.stats?.trackCount) return emptyLibraryHTML();
+  if (!S.albums.length) return emptyLibraryHTML();
+  const q = S.albumsFilter.trim();
+  const shown = filteredAlbums();
+  return `<div class="toolbar">
+      <div class="toolbar-left"><span id="albumsCount" class="list-count">${albumsMetaText(shown.length, S.albums.length, q)}</span></div>
+      <div class="toolbar-right">
+        ${listFilterBoxHTML({ id: 'albumsFilterInput', placeholder: '筛选专辑或艺人', value: S.albumsFilter, clearAction: 'albums-filter-clear' })}
+      </div>
+    </div>
+    <div id="albumsGrid">${albumsGridHTML(shown, q)}</div>`;
+}
+
+function setAlbumsFilter(value) {
+  S.albumsFilter = value;
+  const input = document.getElementById('albumsFilterInput');
+  if (input && input.value !== value) input.value = value;
+  const clear = input?.closest('.filter-box')?.querySelector('.filter-clear');
+  if (clear) clear.hidden = !value;
+  if (S.route.view !== 'albums') return;
+  syncSearchInput();
+  const q = value.trim();
+  const shown = filteredAlbums();
+  const grid = document.getElementById('albumsGrid');
+  if (grid) {
+    grid.innerHTML = albumsGridHTML(shown, q);
+    hydrateCovers(grid);
+  }
+  const count = document.getElementById('albumsCount');
+  if (count) count.textContent = albumsMetaText(shown.length, S.albums.length, q);
+}
+
+function albumTracksArtist(tracks) {
+  const names = [...new Set(tracks.map((t) => t.albumArtist || t.artist).filter(Boolean))];
+  if (names.length === 1) return names[0];
+  return names.length ? '多位艺人' : '';
+}
+
 async function viewAlbum(params) {
   const album = params.album || '';
-  const tracks = await api.albumTracks(album, params.artist);
+  const tracks = await api.albumTracks(album);
   if (!tracks.length) {
     return `${backLink('返回专辑')}${emptyState({ ic: 'disc', title: '这张专辑不在曲库里了', text: '文件可能被移动或移除了，重新扫描曲库后再看看。', actions: `<button class="btn primary" data-action="scan">${icon('refresh', 16)} 重新扫描曲库</button>` })}`;
   }
-  const ctxKey = `album:${album}|${params.artist || ''}`;
+  const ctxKey = `album:${album}`;
   addCtx(ctxKey, tracks);
-  const first = tracks[0];
-  const albumArtist = first.albumArtist || first.artist;
+  const summary = S.albums.find((a) => a.album === album);
+  const albumArtist = summary?.albumArtist || albumTracksArtist(tracks);
   const year = Math.max(...tracks.map((t) => t.year || 0));
   const total = tracks.reduce((s, t) => s + (t.durationMs || 0), 0);
   const cover = tracks.find((t) => t.coverKey)?.coverKey || null;
@@ -1478,11 +1574,22 @@ async function viewAlbum(params) {
     ${trackTableHTML(tracks, { ctx: ctxKey, showAlbum: false })}`;
 }
 
-function viewArtists() {
-  if (!S.artists.length) {
-    return emptyState({ ic: 'user', title: '还没有艺人', text: '添加音乐文件夹并扫描后，歌手会按专辑与曲目自动归类。', actions: `<button class="btn primary" data-action="add-folder">${icon('folder', 18)} 选择音乐文件夹</button>` });
-  }
-  return `<div class="artist-grid">${S.artists
+function filteredArtists() {
+  const tokens = filterTokens(S.artistsFilter);
+  if (!tokens.length) return S.artists;
+  return S.artists.filter((a) => {
+    const hay = String(a.name || '').toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
+function artistsMetaText(shown, total, q) {
+  return q ? `筛出 ${shown} / ${total} 位艺人` : `共 ${total} 位艺人`;
+}
+
+function artistsGridHTML(list, filterText) {
+  if (!list.length) return gridFilterEmptyHTML('artists', filterText);
+  return `<div class="artist-grid">${list
     .map(
       (a) => `<button class="artist-card" data-action="open-artist" data-name="${esc(a.name)}">
         ${avatarHTML(a.name, S.artistImgs.get(a.name) || null)}
@@ -1491,6 +1598,40 @@ function viewArtists() {
       </button>`
     )
     .join('')}</div>`;
+}
+
+function viewArtists() {
+  if (!S.artists.length) {
+    return emptyState({ ic: 'user', title: '还没有艺人', text: '添加音乐文件夹并扫描后，歌手会按专辑与曲目自动归类。', actions: `<button class="btn primary" data-action="add-folder">${icon('folder', 18)} 选择音乐文件夹</button>` });
+  }
+  const q = S.artistsFilter.trim();
+  const shown = filteredArtists();
+  return `<div class="toolbar">
+      <div class="toolbar-left"><span id="artistsCount" class="list-count">${artistsMetaText(shown.length, S.artists.length, q)}</span></div>
+      <div class="toolbar-right">
+        ${listFilterBoxHTML({ id: 'artistsFilterInput', placeholder: '筛选艺人', value: S.artistsFilter, clearAction: 'artists-filter-clear' })}
+      </div>
+    </div>
+    <div id="artistsGrid">${artistsGridHTML(shown, q)}</div>`;
+}
+
+function setArtistsFilter(value) {
+  S.artistsFilter = value;
+  const input = document.getElementById('artistsFilterInput');
+  if (input && input.value !== value) input.value = value;
+  const clear = input?.closest('.filter-box')?.querySelector('.filter-clear');
+  if (clear) clear.hidden = !value;
+  if (S.route.view !== 'artists') return;
+  syncSearchInput();
+  const q = value.trim();
+  const shown = filteredArtists();
+  const grid = document.getElementById('artistsGrid');
+  if (grid) {
+    grid.innerHTML = artistsGridHTML(shown, q);
+    hydrateArtistAvatars(grid);
+  }
+  const count = document.getElementById('artistsCount');
+  if (count) count.textContent = artistsMetaText(shown.length, S.artists.length, q);
 }
 
 async function viewArtist(params) {
@@ -2840,6 +2981,7 @@ async function render() {
   hydrateArtistAvatars(host);
   if (token !== S.renderToken) return;
   markPlayingRows(S.player.current?.id);
+  syncSearchInput();
   if (view === 'listen') {
     applyAmbient();
     syncLyrics(true);
@@ -4112,6 +4254,7 @@ function songsCtxKey() {
 /** 歌曲页筛选：状态存 S.songs.filter，延迟刷新表格，避免每次按键重建输入框。 */
 function setSongsFilter(value, { immediate = false } = {}) {
   S.songs.filter = value;
+  syncSearchInput();
   const input = document.getElementById('songsFilterInput');
   const clear = input?.closest('.filter-box')?.querySelector('.filter-clear');
   if (clear) clear.hidden = !value;
@@ -5782,7 +5925,7 @@ async function openAudioExportForRoute(quiet = false) {
   try {
     if (v === 'playlist') return await openAudioExportWizard({ playlistId: Number(p.id) });
     if (v === 'album') {
-      const tracks = await api.albumTracks(p.album || '', p.artist);
+      const tracks = await api.albumTracks(p.album || '');
       if (!tracks.length) {
         if (!quiet) toast('这张专辑没有可以导出的曲目', 'info');
         return;
@@ -7012,6 +7155,14 @@ function bindGlobalEvents() {
       setSongsFilter(e.target.value);
       return;
     }
+    if (e.target.id === 'albumsFilterInput') {
+      setAlbumsFilter(e.target.value);
+      return;
+    }
+    if (e.target.id === 'artistsFilterInput') {
+      setArtistsFilter(e.target.value);
+      return;
+    }
     if (e.target.matches('.list-filter-input')) applyDomFilter(e.target);
     if (e.target.matches('[data-tag-field]')) {
       onTagFieldInput(e.target);
@@ -7079,6 +7230,17 @@ function bindGlobalEvents() {
         if (t.value) {
           t.value = '';
           setSongsFilter('', { immediate: true });
+        } else {
+          t.blur();
+        }
+        return;
+      }
+      if (t.id === 'albumsFilterInput' || t.id === 'artistsFilterInput') {
+        e.preventDefault();
+        if (t.value) {
+          t.value = '';
+          if (t.id === 'albumsFilterInput') setAlbumsFilter('');
+          else setArtistsFilter('');
         } else {
           t.blur();
         }
@@ -7270,7 +7432,7 @@ async function handleAction(action, el, e) {
         render();
         break;
       case 'open-album':
-        nav('album', { album: d.album, artist: d.artist });
+        nav('album', { album: d.album });
         break;
       case 'open-artist':
         nav('artist', { name: d.name });
@@ -7318,6 +7480,16 @@ async function handleAction(action, el, e) {
           setSongsFilter('', { immediate: true });
           input.focus();
         }
+        break;
+      }
+      case 'albums-filter-clear': {
+        setAlbumsFilter('');
+        document.getElementById('albumsFilterInput')?.focus();
+        break;
+      }
+      case 'artists-filter-clear': {
+        setArtistsFilter('');
+        document.getElementById('artistsFilterInput')?.focus();
         break;
       }
       case 'list-filter-clear': {

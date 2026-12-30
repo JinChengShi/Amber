@@ -292,12 +292,12 @@ async fn list_genres(state: State<'_, AppState>) -> CmdResult<Vec<(String, i64)>
     db.list_genres().map_err(e2s)
 }
 
+/// Tracks of an album, matched by album title (see `Db::list_albums` for the grouping rule).
 #[tauri::command]
-async fn album_tracks(state: State<'_, AppState>, album: String, album_artist: Option<String>) -> CmdResult<Vec<Track>> {
+async fn album_tracks(state: State<'_, AppState>, album: String) -> CmdResult<Vec<Track>> {
     let db = state.amber.db.lock().unwrap();
     let q = TrackQuery {
         album: Some(album),
-        album_artist,
         sort: Some("album".into()),
         ..Default::default()
     };

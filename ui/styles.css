@@ -2190,6 +2190,9 @@ a {
   color: var(--text2);
   text-align: center;
 }
+.grid-filter-empty {
+  padding: 64px 16px 54px;
+}
 .list-filter-empty[hidden] {
   display: none;
 }

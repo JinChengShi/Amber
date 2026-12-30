@@ -461,6 +461,70 @@ mod tests {
     }
 
     #[test]
+    fn groups_album_tracks_by_album_title() {
+        let dir = tmp_dir("album-merge");
+        let db = Db::open(&dir.join("data")).unwrap();
+        let mk = |p: &str, title: &str, artist: &str, album: &str| db::NewTrack {
+            path: p.into(),
+            filename: p.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            album_artist: artist.into(),
+            track_no: 0,
+            disc_no: 0,
+            year: 2024,
+            genre: "流行".into(),
+            duration_ms: 1000,
+            format: "flac".into(),
+            sample_rate: 44100,
+            bit_depth: 16,
+            bitrate: 900,
+            channels: 2,
+            file_size: 1,
+            mtime: 1,
+            cover_key: None,
+            has_embedded_lyrics: false,
+            play_path: String::new(),
+            src_kind: String::new(),
+        };
+        // Compilation track tags credit each performer separately; no strict majority.
+        db.upsert_track(&mk("a.flac", "A", "2018中国好声音", "2018中国好声音 第11期"), 1).unwrap();
+        db.upsert_track(&mk("b.flac", "B", "张神儿", "2018中国好声音 第11期"), 1).unwrap();
+        // Two of three tracks share one album artist -> that performer is shown.
+        db.upsert_track(&mk("c.flac", "C", "动力火车", "20 新歌duet精选"), 1).unwrap();
+        db.upsert_track(&mk("d.flac", "D", "动力火车", "20 新歌duet精选"), 1).unwrap();
+        db.upsert_track(&mk("e.flac", "E", "阎奕格、动力火车", "20 新歌duet精选"), 1).unwrap();
+
+        let albums = db.list_albums().unwrap();
+        assert_eq!(albums.len(), 2);
+        let show = albums.iter().find(|a| a.album == "2018中国好声音 第11期").unwrap();
+        assert_eq!(show.track_count, 2);
+        assert_eq!(show.album_artist, db::MULTI_ARTIST);
+        let duet = albums.iter().find(|a| a.album == "20 新歌duet精选").unwrap();
+        assert_eq!(duet.track_count, 3);
+        assert_eq!(duet.album_artist, "动力火车");
+
+        let tracks = db
+            .list_tracks(&TrackQuery {
+                album: Some("2018中国好声音 第11期".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(db.library_stats().unwrap().album_count, 2);
+        let artists = db.list_artists().unwrap();
+        let zhang = artists.iter().find(|a| a.name == "张神儿").unwrap();
+        assert_eq!(zhang.track_count, 1);
+        assert_eq!(zhang.album_count, 1);
+        let found = db.search("第11期", 10).unwrap();
+        let hit = found.albums.iter().find(|a| a.album == "2018中国好声音 第11期").unwrap();
+        assert_eq!(hit.track_count, 2);
+        assert_eq!(hit.album_artist, db::MULTI_ARTIST);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn playlists_and_favorites() {
         let dir = tmp_dir("pl");
         let db = Db::open(&dir.join("data")).unwrap();
