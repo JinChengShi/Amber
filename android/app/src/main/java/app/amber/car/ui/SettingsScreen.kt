@@ -26,9 +26,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.amber.car.playback.SoundEffectPreset
 import app.amber.car.playback.SoundEffects
+import kotlinx.coroutines.delay
 
 /** Full-screen 「音效与皮肤」 settings, shared by phones, car head units and Android TV. */
 @Composable
@@ -48,6 +53,15 @@ fun SettingsScreen(
 ) {
     val activeFx = SoundEffects.find(effectId) ?: SoundEffects.OFF
     val activeSkin = AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]
+    val tv = LocalTvMode.current
+    val scrollState = rememberScrollState()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(tv) {
+        if (tv) {
+            delay(180)
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -73,19 +87,23 @@ fun SettingsScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val columns = if (maxWidth >= 720.dp) 3 else 2
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 SettingsSectionHeader("音效", "当前：${activeFx.name} · ${activeFx.desc}")
                 Spacer(Modifier.height(10.dp))
-                SettingsGrid(SoundEffects.all, columns) { fx ->
-                    EffectCard(fx = fx, selected = fx.id == activeFx.id) { onSelectEffect(fx.id) }
+                SettingsGrid(SoundEffects.all, columns) { index, fx ->
+                    EffectCard(
+                        fx = fx,
+                        selected = fx.id == activeFx.id,
+                        modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                    ) { onSelectEffect(fx.id) }
                 }
 
                 Spacer(Modifier.height(26.dp))
                 SettingsSectionHeader("皮肤", "当前：${activeSkin.name} · ${activeSkin.desc}")
                 Spacer(Modifier.height(10.dp))
-                SettingsGrid(AmberSkins, columns) { skin ->
+                SettingsGrid(AmberSkins, columns) { _, skin ->
                     SkinCard(skin = skin, selected = skin.id == activeSkin.id) { onSelectSkin(skin.id) }
                 }
 
@@ -121,15 +139,15 @@ private fun SettingsSectionHeader(title: String, subtitle: String) {
 }
 
 @Composable
-private fun <T> SettingsGrid(items: List<T>, columns: Int, card: @Composable (T) -> Unit) {
+private fun <T> SettingsGrid(items: List<T>, columns: Int, card: @Composable (Int, T) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (row in items.chunked(columns)) {
+        items.chunked(columns).forEachIndexed { rowIndex, row ->
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                for (item in row) {
-                    Box(Modifier.weight(1f)) { card(item) }
+                row.forEachIndexed { colIndex, item ->
+                    Box(Modifier.weight(1f)) { card(rowIndex * columns + colIndex, item) }
                 }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
@@ -138,13 +156,18 @@ private fun <T> SettingsGrid(items: List<T>, columns: Int, card: @Composable (T)
 }
 
 @Composable
-private fun EffectCard(fx: SoundEffectPreset, selected: Boolean, onClick: () -> Unit) {
+private fun EffectCard(
+    fx: SoundEffectPreset,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = if (selected) AmberSoft else Surface1,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) Amber else Hairline),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 82.dp).focusRing(RoundedCornerShape(14.dp)),
+        modifier = modifier.fillMaxWidth().heightIn(min = 82.dp).focusRing(RoundedCornerShape(14.dp)),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

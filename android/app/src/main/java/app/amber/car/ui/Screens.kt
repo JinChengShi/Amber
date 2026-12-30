@@ -85,6 +85,7 @@ fun PermissionScreen(
 ) {
     val tv = LocalTvMode.current
     val primaryFocus = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
     // On Android TV the all-files screen is usually missing, so restricted mode leads there.
     val tvFirst = supportsRestricted && tv
     LaunchedEffect(tv, supportsRestricted) {
@@ -99,7 +100,8 @@ fun PermissionScreen(
         val viewportHeight = maxHeight
         Column(
             Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
+                .tvDpadScroll(scrollState)
                 .heightIn(min = viewportHeight)
                 .padding(horizontal = 32.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

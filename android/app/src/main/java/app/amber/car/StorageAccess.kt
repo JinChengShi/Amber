@@ -65,6 +65,16 @@ object StorageAccess {
         }
     }.getOrDefault(false)
 
+    /** True when a real system document picker (not the Android TV stub) can open files. */
+    fun hasDocumentPicker(context: Context): Boolean = runCatching {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+        context.packageManager.queryIntentActivities(intent, 0).any {
+            !it.activityInfo.packageName.contains("frameworkpackagestubs")
+        }
+    }.getOrDefault(false)
+
     fun openAllFilesSettings(context: Context) {
         // Some TV / projector firmwares only expose the generic list, or neither screen at all.
         val candidates = listOf(

@@ -3,6 +3,7 @@ package app.amber.car.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -31,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -46,8 +50,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.amber.car.StorageAccess
+import app.amber.car.data.StorageScanner
 import app.amber.car.license.License
 import app.amber.car.license.LicenseState
+import kotlinx.coroutines.delay
+
+private const val LICENSE_FILE_LIMIT = 64 * 1024
 
 /**
  * 「授权激活」 page: status, machine code, key input and the free / pro feature list. Mirrors the
@@ -68,20 +77,20 @@ fun LicenseScreen(
     var keyInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
-    // 「从文件导入」: pick the `.lic` license file sent by the seller and activate its key.
-    val licenseFilePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val text = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                if (bytes.size > 64 * 1024) null else bytes.toString(Charsets.UTF_8)
-            }
-        }.getOrNull()
+    var showBrowser by remember { mutableStateOf(false) }
+    val tv = LocalTvMode.current
+    val importFocus = remember { FocusRequester() }
+    val scanner = remember(context) { StorageScanner(context) }
+    val roots = remember(scanner) {
+        val appDir = runCatching { context.getExternalFilesDir(null) }.getOrNull()
+        (scanner.storageRoots() + listOfNotNull(appDir)).distinctBy { it.absolutePath }
+    }
+    val canPickDocument = remember(context) { StorageAccess.hasDocumentPicker(context) }
+    val scrollState = rememberScrollState()
+    val activateFromText: (String?) -> Unit = { text ->
         when {
             text == null -> {
-                error = "读取许可文件失败，请重新选择文件"
+                error = "读取许可文件失败，请确认已授予「全部文件权限」后重试，或手动粘贴激活码"
                 info = null
             }
             text.isBlank() -> {
@@ -104,6 +113,37 @@ fun LicenseScreen(
                 }
             }
         }
+    }
+    // 「从文件导入」: pick the `.lic` license file sent by the seller and activate its key.
+    val licenseFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        activateFromText(readLicenseUri(context, uri))
+    }
+
+    LaunchedEffect(tv, showBrowser) {
+        if (tv && !showBrowser) {
+            delay(180)
+            runCatching { importFocus.requestFocus() }
+        }
+    }
+
+    if (showBrowser) {
+        // No system document picker (projector / TV): browse internal storage and USB drives in-app.
+        LicenseFileBrowser(
+            roots = roots,
+            onPick = { file ->
+                showBrowser = false
+                val text = runCatching {
+                    if (file.length() > LICENSE_FILE_LIMIT) null
+                    else file.readBytes().toString(Charsets.UTF_8)
+                }.getOrNull()
+                activateFromText(text)
+            },
+            onCancel = { showBrowser = false },
+        )
+        return
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -130,7 +170,7 @@ fun LicenseScreen(
         }
         HorizontalDivider(color = Hairline)
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             if (notice != null) {
@@ -241,14 +281,12 @@ fun LicenseScreen(
                         }
                     })
                     Spacer(Modifier.width(8.dp))
-                    LicButton(label = "从文件导入", onClick = {
-                        val launched = runCatching {
-                            licenseFilePicker.launch(arrayOf("*/*"))
-                        }.isSuccess
-                        if (!launched) {
-                            error = "此设备没有文件选择器，无法导入许可文件，请手动粘贴激活码"
-                            info = null
-                        }
+                    LicButton(label = "从文件导入", modifier = Modifier.focusRequester(importFocus), onClick = {
+                        error = null
+                        info = null
+                        val launched = canPickDocument &&
+                            runCatching { licenseFilePicker.launch(arrayOf("*/*")) }.isSuccess
+                        if (!launched) showBrowser = true
                     })
                 }
                 if (state.hasKey) {
@@ -468,3 +506,10 @@ private fun SmallButton(label: String, onClick: () -> Unit) {
         }
     }
 }
+
+private fun readLicenseUri(context: Context, uri: Uri): String? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        val bytes = input.readBytes()
+        if (bytes.size > LICENSE_FILE_LIMIT) null else bytes.toString(Charsets.UTF_8)
+    }
+}.getOrNull()

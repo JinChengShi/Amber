@@ -71,6 +71,7 @@ fun StorageScreen(
     }
     var copied by remember { mutableStateOf(false) }
     val tv = LocalTvMode.current
+    val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(tv) {
         if (tv) {
@@ -107,7 +108,7 @@ fun StorageScreen(
         HorizontalDivider(color = Hairline)
 
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollState).tvDpadScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             Text("让投影 / 电视找到 U 盘里的音乐", style = MaterialTheme.typography.titleMedium, color = Amber)

@@ -393,7 +393,7 @@ class StorageScanner(private val context: Context) {
         }
     }
 
-    private fun storageRoots(): List<File> {
+    fun storageRoots(): List<File> {
         val candidates = LinkedHashMap<String, File>()
 
         fun add(rawPath: String?) {
