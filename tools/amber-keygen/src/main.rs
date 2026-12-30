@@ -10,6 +10,7 @@
 //! amber-keygen issue                # perpetual, not device-bound
 //! amber-keygen issue --days 365     # annual
 //! amber-keygen issue --machine AB12C-DE34F --ref tb-123456
+//! amber-keygen batch --count 100    # 100 cards for auto-delivery (one key per line)
 //! amber-keygen inspect AMBER-...    # decode a key and check its signature
 //! amber-keygen pubkey               # print the embedded public key of the current seed
 //! ```
@@ -36,6 +37,15 @@ Amber 激活码签发工具（卖家自用，请勿分发给买家）
         --ref TEXT       备注/订单号（最多 16 字节，写入激活码，仅用于核对）
   amber-keygen inspect <激活码>
       解析激活码、显示内容并校验签名（不会修改任何东西）。
+  amber-keygen batch --count <N> [--out <卡密文件>] [--ledger <台账CSV>] [--prefix <前缀>] [--start <起始序号>]
+                     [--forever | --days <N>] [--keyfile <path>]
+      批量生成不绑定设备的激活码，用于淘宝自动发货：
+        --count N        生成数量（1–9999）
+        --out FILE       卡密文件，一行一条激活码（默认 amber-cards-<日期>-<序号>.txt）
+        --ledger FILE    台账 CSV（默认与 --out 同名的 .ledger.csv），记录备注、激活码、签发日期
+        --prefix TEXT    备注前缀（默认 tb，最多 2 个 ASCII 字符；备注形如 tb-20261230-0001，共 16 字节）
+        --start N        起始序号（默认 1；同一天补卡时用，避免备注重复）
+        --days N         有效期 N 天（默认永久）
   amber-keygen pubkey [--keyfile <path>]
       打印当前私钥对应的公钥（用于写入 crates/amber-core/src/license.rs 的 LICENSE_PUBKEY）。
 ";
@@ -188,6 +198,40 @@ fn cmd_pubkey(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Signs one key with the seller key and self-checks it with the derived public key (catches
+/// typos in the encoder before a buyer ever sees the key).
+fn sign_key(
+    kp: &Ed25519KeyPair,
+    plan: &str,
+    now: i64,
+    days: Option<i64>,
+    machine: &str,
+    reference: &str,
+) -> Result<(String, LicensePayload), String> {
+    let expires_at = match days {
+        Some(n) => now + n * 86_400,
+        None => 0,
+    };
+    let payload = LicensePayload {
+        version: 1,
+        plan: plan.to_string(),
+        issued_at: now,
+        expires_at,
+        machine: machine.to_string(),
+        reference: reference.trim().to_string(),
+    };
+    let payload_bytes = license::encode_payload(&payload)?;
+    let msg = license::signing_message(&payload_bytes);
+    let sig_vec = kp.sign(&msg);
+    let mut sig = [0u8; license::SIG_LEN];
+    sig.copy_from_slice(sig_vec.as_ref());
+    let key = license::encode_key(&payload_bytes, &sig);
+    let pk = public_key_bytes(kp);
+    let decoded = license::verify_key_with(&pk, &key, machine, now)
+        .map_err(|e| format!("内部自检失败（请把此信息反馈给开发者）：{e}"))?;
+    Ok((key, decoded))
+}
+
 fn cmd_issue(args: &[String]) -> Result<(), String> {
     let mut days: Option<i64> = None;
     let mut forever = false;
@@ -238,32 +282,10 @@ fn cmd_issue(args: &[String]) -> Result<(), String> {
     let kp = keypair_for(&seed)?;
 
     let now = now_secs();
-    let expires_at = match days {
-        Some(n) => now + n * 86_400,
-        None => 0,
-    };
-    let payload = LicensePayload {
-        version: 1,
-        plan,
-        issued_at: now,
-        expires_at,
-        machine: machine.clone(),
-        reference: reference.trim().to_string(),
-    };
-    let payload_bytes = license::encode_payload(&payload)?;
-    let msg = license::signing_message(&payload_bytes);
-    let sig_vec = kp.sign(&msg);
-    let mut sig = [0u8; license::SIG_LEN];
-    sig.copy_from_slice(sig_vec.as_ref());
-    let key = license::encode_key(&payload_bytes, &sig);
+    let (key, payload) = sign_key(&kp, &plan, now, days, &machine, &reference)?;
 
-    // Self-check: decode with the public key derived from the same seed (catches typos in the
-    // encoder before a buyer ever sees the key).
-    let pk = public_key_bytes(&kp);
-    let decoded = license::verify_key_with(&pk, &key, &machine, now)
-        .map_err(|e| format!("内部自检失败（请把此信息反馈给开发者）：{e}"))?;
-
-    let effective_ref = decoded.reference.clone();
+    // `sign_key` already verified the fresh key; here we only warn when a reference was cut.
+    let effective_ref = payload.reference.clone();
     if !reference.trim().is_empty() && effective_ref != reference.trim() {
         eprintln!(
             "提示：备注超过 {} 字节，已截断为「{}」。",
@@ -279,7 +301,7 @@ fn cmd_issue(args: &[String]) -> Result<(), String> {
     match days {
         Some(n) => println!(
             "有效期至：{}（{} 天，到期后专业功能需续期）",
-            license::format_date_cn(expires_at),
+            license::format_date_cn(payload.expires_at),
             n
         ),
         None => println!("有效期至：永久有效"),
@@ -296,6 +318,149 @@ fn cmd_issue(args: &[String]) -> Result<(), String> {
         println!("备注：{}", effective_ref);
     }
     println!("私钥文件：{}", path.display());
+    Ok(())
+}
+
+fn cmd_batch(args: &[String]) -> Result<(), String> {
+    let mut count: Option<usize> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut ledger: Option<PathBuf> = None;
+    let mut prefix = "tb".to_string();
+    let mut start: usize = 1;
+    let mut days: Option<i64> = None;
+    let mut keyfile: Option<PathBuf> = None;
+    let mut plan = license::PLAN_STD.to_string();
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--count" => {
+                let v = next_arg(args, &mut i, "--count")?;
+                count = Some(v.parse().map_err(|_| format!("--count 需要正整数，收到：{v}"))?);
+            }
+            "--out" => out = Some(PathBuf::from(next_arg(args, &mut i, "--out")?)),
+            "--ledger" => ledger = Some(PathBuf::from(next_arg(args, &mut i, "--ledger")?)),
+            "--prefix" => prefix = next_arg(args, &mut i, "--prefix")?,
+            "--start" => {
+                let v = next_arg(args, &mut i, "--start")?;
+                start = v.parse().map_err(|_| format!("--start 需要正整数，收到：{v}"))?;
+            }
+            "--days" => {
+                let v = next_arg(args, &mut i, "--days")?;
+                let n: i64 = v.parse().map_err(|_| format!("--days 需要整数天数，收到：{v}"))?;
+                days = Some(n);
+            }
+            "--plan" => plan = next_arg(args, &mut i, "--plan")?,
+            "--keyfile" => keyfile = Some(PathBuf::from(next_arg(args, &mut i, "--keyfile")?)),
+            other => return Err(format!("未知参数：{other}（运行 amber-keygen --help 查看用法）")),
+        }
+        i += 1;
+    }
+
+    let count = count.ok_or("缺少 --count <数量>，例如：amber-keygen batch --count 100")?;
+    if count == 0 || count > 9999 {
+        return Err("--count 需在 1–9999 之间（备注序号占 4 位）".into());
+    }
+    if start == 0 || start + count - 1 > 9999 {
+        return Err("--start 需大于 0，且 --start + --count - 1 不超过 9999".into());
+    }
+    let prefix = prefix.trim();
+    if prefix.is_empty() || prefix.len() > 2 || !prefix.is_ascii() {
+        return Err("--prefix 需为 1–2 个 ASCII 字符（默认 tb；备注总长 16 字节，格式 前缀-YYYYMMDD-序号）".into());
+    }
+    if let Some(n) = days {
+        if n <= 0 {
+            return Err("--days 必须大于 0；永久授权请省略该参数".into());
+        }
+    }
+
+    let path = keyfile.unwrap_or_else(default_key_path);
+    let seed = load_seed(&path)?;
+    let kp = keypair_for(&seed)?;
+
+    let now = now_secs();
+    let date = license::format_date_cn(now).replace('-', "");
+    let default_stem = format!("amber-cards-{date}-{start:04}");
+    let out = out.unwrap_or_else(|| PathBuf::from(format!("{default_stem}.txt")));
+    let ledger = ledger.unwrap_or_else(|| {
+        let stem = out
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_stem.clone());
+        let mut p = out.clone();
+        p.set_file_name(format!("{stem}.ledger.csv"));
+        p
+    });
+    if out.exists() {
+        return Err(format!(
+            "{} 已存在，为避免覆盖未售出的卡密，请换一个 --out（同一天补卡可用 --start 接续序号）",
+            out.display()
+        ));
+    }
+    if ledger == out {
+        return Err("--ledger 不能与 --out 是同一个文件".into());
+    }
+    if ledger.exists() {
+        return Err(format!("{} 已存在，请换一个 --ledger 或先备份旧台账", ledger.display()));
+    }
+
+    let mut cards = String::new();
+    let mut csv = String::from("ref,key,plan,issued_at,issued_date,expires_at,note\n");
+    let mut seen = std::collections::HashSet::with_capacity(count);
+    for offset in 0..count {
+        let seq = start + offset;
+        let reference = format!("{prefix}-{date}-{seq:04}");
+        let (key, decoded) = sign_key(&kp, &plan, now, days, "", &reference)?;
+        if !seen.insert(key.clone()) {
+            return Err("内部错误：生成了重复的激活码，请重试".into());
+        }
+        cards.push_str(&key);
+        cards.push('\n');
+        let expires = if decoded.expires_at == 0 {
+            String::new()
+        } else {
+            license::format_date_cn(decoded.expires_at)
+        };
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            reference,
+            key,
+            decoded.plan,
+            decoded.issued_at,
+            license::format_date_cn(decoded.issued_at),
+            expires,
+            "自动发货卡密"
+        ));
+    }
+
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录 {}：{e}", parent.display()))?;
+        }
+    }
+    std::fs::write(&out, &cards).map_err(|e| format!("无法写入 {}：{e}", out.display()))?;
+    std::fs::write(&ledger, &csv).map_err(|e| format!("无法写入 {}：{e}", ledger.display()))?;
+
+    println!("已生成 {count} 条不绑定设备的激活码（{}）", plan);
+    println!("卡密文件（一行一条，直接粘贴/导入淘宝自动发货卡密库）：");
+    println!("  {}", out.display());
+    println!("台账 CSV（自己留存，按「备注」核对订单）：");
+    println!("  {}", ledger.display());
+    println!(
+        "备注范围：{prefix}-{date}-{start:04} … {prefix}-{date}-{:04}",
+        start + count - 1
+    );
+    match days {
+        Some(n) => println!(
+            "有效期：{} 天，至 {}（到期后专业功能需续期）",
+            n,
+            license::format_date_cn(now + n * 86_400)
+        ),
+        None => println!("有效期：永久有效"),
+    }
+    println!("私钥文件：{}", path.display());
+    println!("提示：同一天再补卡请加 --start {next}（避免备注重复）。", next = start + count);
     Ok(())
 }
 
@@ -349,6 +514,7 @@ fn main() {
     let result = match args[0].as_str() {
         "init" => cmd_init(&args),
         "issue" => cmd_issue(&args),
+        "batch" => cmd_batch(&args),
         "inspect" => cmd_inspect(&args),
         "pubkey" => cmd_pubkey(&args),
         other => Err(format!("未知子命令：{other}（运行 amber-keygen --help 查看用法）")),
