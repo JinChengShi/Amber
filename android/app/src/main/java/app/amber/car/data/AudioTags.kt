@@ -261,9 +261,193 @@ object AudioTags {
         return TagInfo(title, artist, album)
     }
 
+    // ---------------------------------------------------------------- embedded cover art
+
+    /**
+     * Returns the embedded cover image bytes of [file] if it has one (ID3v2 APIC / PIC, FLAC
+     * PICTURE, MP4 `covr`). Pure tag-header parsing like [read], so loading album covers on a
+     * TV / head unit never opens the audio through a platform decoder.
+     */
+    fun readCover(file: File): ByteArray? {
+        val length = runCatching { file.length() }.getOrDefault(0L)
+        if (length <= 0L) return null
+        val ext = file.extension.lowercase()
+        val head = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val buf = ByteArray(12)
+                val n = raf.read(buf)
+                if (n <= 0) ByteArray(0) else buf.copyOf(n)
+            }
+        }.getOrNull() ?: return null
+        return runCatching {
+            when {
+                startsWith(head, 0, "ID3") -> readId3v2Cover(file)
+                startsWith(head, 0, "fLaC") -> readFlacCover(file)
+                startsWith(head, 4, "ftyp") || ext == "m4a" || ext == "mp4" -> readMp4Cover(file)
+                ext == "mp3" -> readId3v2Cover(file)
+                else -> null
+            }
+        }.getOrNull()?.takeIf { looksLikeImage(it) }
+    }
+
+    private fun readId3v2Cover(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
+        if (raf.length() < 10) return@use null
+        val head = ByteArray(10)
+        raf.readFully(head)
+        if (!startsWith(head, 0, "ID3")) return@use null
+        val major = head[3].toInt() and 0xFF
+        val flags = head[5].toInt() and 0xFF
+        val size = synchsafe(head, 6)
+        if (size <= 0) return@use null
+        val body = ByteArray(minOf(size, MAX_TAG_BYTES))
+        raf.readFully(body)
+        parseId3v2Cover(body, major, flags)
+    }
+
+    private fun parseId3v2Cover(raw: ByteArray, major: Int, flags: Int): ByteArray? {
+        if (major !in 2..4) return null
+        val data = if (major <= 3 && (flags and 0x80) != 0) removeUnsync(raw) else raw
+        var pos = 0
+        if ((flags and 0x40) != 0 && data.size >= 4) {
+            pos = if (major == 4) synchsafe(data, 0) else be32(data, 0) + 4
+        }
+        val idLen = if (major == 2) 3 else 4
+        val headerLen = if (major == 2) 6 else 10
+        val limit = data.size
+        var fallback: ByteArray? = null
+        while (pos >= 0 && pos + headerLen <= limit) {
+            val id = String(data, pos, idLen, Charsets.ISO_8859_1)
+            if (id.isBlank() || !id.all { it.isLetterOrDigit() }) break
+            val frameSize = when {
+                major == 2 -> ((data[pos + 3].toInt() and 0xFF) shl 16) or
+                    ((data[pos + 4].toInt() and 0xFF) shl 8) or
+                    (data[pos + 5].toInt() and 0xFF)
+                major == 4 -> synchsafe(data, pos + 4)
+                else -> be32(data, pos + 4)
+            }
+            val bodyStart = pos + headerLen
+            if (frameSize <= 0 || bodyStart + frameSize > limit) break
+            if (id == "APIC" || id == "PIC") {
+                val pic = parsePictureFrame(data, bodyStart, frameSize, id == "PIC")
+                if (pic != null) {
+                    if (pic.first == 3) return pic.second
+                    if (fallback == null) fallback = pic.second
+                }
+            }
+            pos = bodyStart + frameSize
+        }
+        return fallback
+    }
+
+    /** Parses an ID3v2 APIC / PIC frame into (picture type, image bytes); front cover is type 3. */
+    private fun parsePictureFrame(data: ByteArray, start: Int, size: Int, v22: Boolean): Pair<Int, ByteArray>? {
+        val end = start + size
+        if (size < 6) return null
+        val enc = data[start].toInt() and 0xFF
+        var p = start + 1
+        if (v22) {
+            p += 3 // image format ("JPG" / "PNG" / "-->")
+            if (p >= end) return null
+        } else {
+            // NUL-terminated MIME type in ISO-8859-1.
+            while (p < end && data[p].toInt() != 0) p++
+            if (p >= end) return null
+            p += 1
+        }
+        if (p >= end) return null
+        val type = data[p].toInt() and 0xFF
+        p += 1
+        // Description: single NUL for ISO-8859-1 / UTF-8, double NUL (2-byte aligned) for UTF-16.
+        p = skipEncodedString(data, p, end, enc)
+        if (p < 0 || p >= end) return null
+        val bytes = data.copyOfRange(p, end)
+        return if (looksLikeImage(bytes)) type to bytes else null
+    }
+
+    private fun skipEncodedString(data: ByteArray, start: Int, end: Int, enc: Int): Int {
+        var p = start
+        if (enc == 1 || enc == 2) {
+            while (p + 1 < end) {
+                if (data[p].toInt() == 0 && data[p + 1].toInt() == 0) return p + 2
+                p += 2
+            }
+            return -1
+        }
+        while (p < end) {
+            if (data[p].toInt() == 0) return p + 1
+            p++
+        }
+        return -1
+    }
+
+    private fun readFlacCover(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
+        if (raf.length() < 8) return@use null
+        val magic = ByteArray(4)
+        raf.readFully(magic)
+        if (!startsWith(magic, 0, "fLaC")) return@use null
+        val header = ByteArray(4)
+        var fallback: ByteArray? = null
+        while (raf.read(header) == 4) {
+            val last = (header[0].toInt() and 0x80) != 0
+            val type = header[0].toInt() and 0x7F
+            val len = ((header[1].toInt() and 0xFF) shl 16) or
+                ((header[2].toInt() and 0xFF) shl 8) or
+                (header[3].toInt() and 0xFF)
+            val bodyStart = raf.filePointer
+            if (type == 6 && len >= 32 && len <= MAX_TAG_BYTES) {
+                val body = ByteArray(len)
+                if (raf.read(body) == len) {
+                    val pic = parseFlacPicture(body)
+                    if (pic != null) {
+                        if (pic.first == 3) return@use pic.second
+                        if (fallback == null) fallback = pic.second
+                    }
+                }
+            }
+            if (last) break
+            raf.seek(bodyStart + len)
+        }
+        fallback
+    }
+
+    private fun parseFlacPicture(data: ByteArray): Pair<Int, ByteArray>? {
+        if (data.size < 32) return null
+        val type = be32(data, 0)
+        var p = 4
+        val mimeLen = be32(data, p); p += 4
+        if (mimeLen < 0 || mimeLen > 1024 || p + mimeLen > data.size) return null
+        p += mimeLen
+        val descLen = be32(data, p); p += 4
+        if (descLen < 0 || p + descLen > data.size) return null
+        p += descLen
+        if (p + 20 > data.size) return null
+        p += 16 // width, height, colour depth, colours
+        val dataLen = be32(data, p); p += 4
+        if (dataLen <= 0 || p + dataLen > data.size) return null
+        val bytes = data.copyOfRange(p, p + dataLen)
+        return if (looksLikeImage(bytes)) type to bytes else null
+    }
+
+    private fun looksLikeImage(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) return true
+        if (bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
+        ) return true
+        if (bytes.size >= 12 && startsWith(bytes, 0, "RIFF") && startsWith(bytes, 8, "WEBP")) return true
+        if (startsWith(bytes, 0, "GIF8")) return true
+        if (bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()) return true
+        return false
+    }
+
     // ---------------------------------------------------------------- MP4 / M4A
 
-    private fun readMp4(file: File): TagInfo? = RandomAccessFile(file, "r").use { raf ->
+    private fun readMp4(file: File): TagInfo? {
+        val moov = readMp4Moov(file) ?: return null
+        return findIlst(moov, 0, moov.size, 0)
+    }
+
+    private fun readMp4Moov(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
         val fileLen = raf.length()
         var pos = 0L
         while (pos + 8 <= fileLen) {
@@ -287,11 +471,69 @@ object AudioTags {
                 if (payload <= 0 || payload > MAX_MOOV_BYTES) return@use null
                 val buf = ByteArray(payload.toInt())
                 if (raf.read(buf) != buf.size) return@use null
-                return@use findIlst(buf, 0, buf.size, 0)
+                return@use buf
             }
             pos += size
         }
         null
+    }
+
+    private fun readMp4Cover(file: File): ByteArray? {
+        val moov = readMp4Moov(file) ?: return null
+        return findCovr(moov, 0, moov.size, 0)
+    }
+
+    private fun findCovr(data: ByteArray, start: Int, end: Int, depth: Int): ByteArray? {
+        if (depth > 6) return null
+        var p = start
+        while (p >= 0 && p + 8 <= end) {
+            val size = be32(data, p)
+            val type = String(data, p + 4, 4, Charsets.ISO_8859_1)
+            if (size < 8 || p + size > end) return null
+            val bodyStart = p + 8
+            val bodyEnd = p + size
+            when (type) {
+                "covr" -> readCovrItem(data, bodyStart, bodyEnd)?.let { return it }
+                "ilst" -> return parseCovrItems(data, bodyStart, bodyEnd)
+                "udta", "meta" -> {
+                    val innerStart = if (type == "meta") bodyStart + 4 else bodyStart
+                    if (innerStart < bodyEnd) {
+                        findCovr(data, innerStart, bodyEnd, depth + 1)?.let { return it }
+                    }
+                }
+            }
+            p = bodyEnd
+        }
+        return null
+    }
+
+    private fun parseCovrItems(data: ByteArray, start: Int, end: Int): ByteArray? {
+        var p = start
+        while (p >= 0 && p + 8 <= end) {
+            val size = be32(data, p)
+            val type = String(data, p + 4, 4, Charsets.ISO_8859_1)
+            if (size < 8 || p + size > end) break
+            if (type == "covr") {
+                readCovrItem(data, p + 8, p + size)?.let { return it }
+            }
+            p += size
+        }
+        return null
+    }
+
+    private fun readCovrItem(data: ByteArray, start: Int, end: Int): ByteArray? {
+        var p = start
+        while (p >= 0 && p + 8 <= end) {
+            val size = be32(data, p)
+            val type = String(data, p + 4, 4, Charsets.ISO_8859_1)
+            if (size < 8 || p + size > end) break
+            if (type == "data" && size > 16) {
+                val bytes = data.copyOfRange(p + 16, p + size)
+                if (looksLikeImage(bytes)) return bytes
+            }
+            p += size
+        }
+        return null
     }
 
     private fun findIlst(data: ByteArray, start: Int, end: Int, depth: Int): TagInfo? {

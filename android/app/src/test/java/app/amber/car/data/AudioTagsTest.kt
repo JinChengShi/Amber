@@ -84,6 +84,50 @@ class AudioTagsTest {
         return mp4Box(type, dataBox)
     }
 
+    private val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+
+    private fun id3v23ApicFrame(pictureType: Int, mime: String, desc: ByteArray, image: ByteArray): ByteArray {
+        val body = ByteArrayOutputStream().apply {
+            write(0) // ISO-8859-1
+            write(mime.toByteArray(Charsets.ISO_8859_1))
+            write(0)
+            write(pictureType)
+            write(desc)
+            write(0)
+            write(image)
+        }.toByteArray()
+        return "APIC".toByteArray() + be32(body.size) + byteArrayOf(0, 0) + body
+    }
+
+    private fun id3v22PicFrame(desc: String, image: ByteArray): ByteArray {
+        val body = ByteArrayOutputStream().apply {
+            write(0)
+            write("JPG".toByteArray(Charsets.ISO_8859_1))
+            write(3)
+            write(desc.toByteArray(Charsets.ISO_8859_1))
+            write(0)
+            write(image)
+        }.toByteArray()
+        val len = body.size
+        val header = "PIC".toByteArray() + byteArrayOf(((len ushr 16) and 0xFF).toByte(), ((len ushr 8) and 0xFF).toByte(), (len and 0xFF).toByte())
+        return header + body
+    }
+
+    private fun flacPictureBlock(type: Int, mime: String, image: ByteArray): ByteArray {
+        val body = ByteArrayOutputStream().apply {
+            write(be32(type))
+            write(be32(mime.length))
+            write(mime.toByteArray(Charsets.ISO_8859_1))
+            write(be32(0)) // description length
+            write(be32(500)); write(be32(500)); write(be32(24)); write(be32(0))
+            write(be32(image.size))
+            write(image)
+        }.toByteArray()
+        val len = body.size
+        val header = byteArrayOf(6, ((len ushr 16) and 0xFF).toByte(), ((len ushr 8) and 0xFF).toByte(), (len and 0xFF).toByte())
+        return header + body
+    }
+
     // ------------------------------------------------------------------ tests
 
     @Test
@@ -226,5 +270,61 @@ class AudioTagsTest {
         assertNull(AudioTags.read(plain))
         val empty = write("empty.mp3", ByteArray(0))
         assertNull(AudioTags.read(empty))
+    }
+
+    @Test
+    fun readsId3v23FrontCoverPreferringType3() {
+        val back = jpeg + byteArrayOf(9)
+        val frames = id3v23ApicFrame(4, "image/jpeg", "back".toByteArray(), back) +
+            id3v23ApicFrame(3, "image/jpeg", "cover".toByteArray(), jpeg)
+        val f = write("cover.mp3", id3v2(frames, 3))
+        val cover = AudioTags.readCover(f)
+        assertNotNull(cover)
+        assertEquals(jpeg.toList(), cover!!.toList())
+    }
+
+    @Test
+    fun fallsBackToAnyApicFrame() {
+        val frames = id3v23ApicFrame(4, "image/jpeg", ByteArray(0), jpeg)
+        val f = write("other.mp3", id3v2(frames, 3))
+        assertEquals(jpeg.toList(), AudioTags.readCover(f)!!.toList())
+    }
+
+    @Test
+    fun readsId3v22PicFrame() {
+        val frames = id3v22PicFrame("", jpeg)
+        val f = write("pic22.mp3", id3v2(frames, 2))
+        assertEquals(jpeg.toList(), AudioTags.readCover(f)!!.toList())
+    }
+
+    @Test
+    fun readsFlacPictureBlock() {
+        val out = ByteArrayOutputStream()
+        out.write("fLaC".toByteArray())
+        out.write(byteArrayOf(0x00, 0x00, 0x00, 0x22))
+        out.write(ByteArray(34))
+        out.write(flacPictureBlock(3, "image/jpeg", jpeg))
+        val f = write("cover.flac", out.toByteArray())
+        assertEquals(jpeg.toList(), AudioTags.readCover(f)!!.toList())
+    }
+
+    @Test
+    fun readsMp4CovrAtom() {
+        val dataBox = mp4Box("data", byteArrayOf(0, 0, 0, 13.toByte(), 0, 0, 0, 0) + jpeg)
+        val ilst = mp4Box("ilst", mp4Box("covr", dataBox))
+        val meta = mp4Box("meta", ByteArray(4) + ilst)
+        val udta = mp4Box("udta", meta)
+        val moov = mp4Box("moov", udta)
+        val ftyp = mp4Box("ftyp", "M4A ".toByteArray() + ByteArray(8))
+        val f = write("cover.m4a", ftyp + moov)
+        assertEquals(jpeg.toList(), AudioTags.readCover(f)!!.toList())
+    }
+
+    @Test
+    fun returnsNullWhenNoEmbeddedCover() {
+        val frames = id3v23Frame("TIT2", 1, "无封面") + id3v23Frame("TPE1", 1, "歌手")
+        val f = write("nocover.mp3", id3v2(frames, 3))
+        assertNull(AudioTags.readCover(f))
+        assertNull(AudioTags.readCover(write("plain.flac", "fLaC".toByteArray() + ByteArray(4096))))
     }
 }

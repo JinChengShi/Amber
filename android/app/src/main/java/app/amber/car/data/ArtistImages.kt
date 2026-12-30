@@ -16,6 +16,8 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Online artist photos — same source and matching rules as the desktop app (QQ Music smart-box
@@ -38,6 +40,11 @@ object ArtistImages {
     private const val SEARCH_TIMEOUT_MS = 6_000
     private const val PHOTO_TIMEOUT_MS = 10_000
     private const val FAIL_COOLDOWN_MS = 5 * 60_000L
+    /** Parallel online lookups. Cached photos never wait behind these (see [load]). */
+    private const val MAX_CONCURRENT_LOOKUPS = 6
+    /** Photos are shown in ~130dp grid cards; 320px is plenty and 4x cheaper to decode. */
+    private const val DECODE_PX = 320
+    private const val MEM_BYTES = 24 * 1024 * 1024
     /** QQ Music serves singer photos as `T001R150x150M000…`; 500×500 gives a crisp square. */
     private const val SMALL_SUFFIX = "T001R150x150"
     private const val LARGE_SUFFIX = "T001R500x500"
@@ -68,12 +75,18 @@ object ArtistImages {
         data class Transient(val reason: String) : Lookup
     }
 
-    private val memory = LruCache<String, Bitmap>(24)
+    private val memory = object : LruCache<String, Bitmap>(MEM_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
     private val failedAt = ConcurrentHashMap<String, Long>()
-    private val gate = Semaphore(3)
+    private val gate = Semaphore(MAX_CONCURRENT_LOOKUPS)
     private val lock = Any()
     @Volatile
     private var indexCache: MutableMap<String, CacheEntry>? = null
+    private val indexDirty = AtomicBoolean(false)
+    private val indexWriter = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "amber-artist-index").apply { isDaemon = true }
+    }
 
     // ---------------------------------------------------------------- pure helpers (unit tested)
 
@@ -168,9 +181,12 @@ object ArtistImages {
     }
 
     /**
-     * Returns the artist photo, loading it from the disk cache or looking it up online. Safe to
-     * call from a composition (`produceState`); blocking work runs on [Dispatchers.IO].
+     * Returns the artist photo, loading it from the memory / disk cache or looking it up online.
+     * Safe to call from a composition (`produceState`); blocking work runs on [Dispatchers.IO].
      * Returns null when the artist has no usable photo (or is a placeholder name).
+     *
+     * Cached photos are served without taking a network slot so they never queue behind slow
+     * lookups; only real network fetches go through [gate].
      */
     suspend fun load(context: Context, artist: String): Bitmap? {
         val raw = artist.trim()
@@ -179,38 +195,59 @@ object ArtistImages {
         if (key.isEmpty()) return null
         memory.get(key)?.let { return it }
         val app = context.applicationContext
+        val dir = File(app.filesDir, DIR)
         return withContext(Dispatchers.IO) {
-            gate.withPermit { loadBlocking(app, raw, key) }
+            memory.get(key)?.let { return@withContext it }
+            loadFromDisk(dir, key)?.let { bmp ->
+                memory.put(key, bmp)
+                return@withContext bmp
+            }
+            if (isKnownMiss(dir, key)) return@withContext null
+            gate.withPermit {
+                memory.get(key)?.let { return@withPermit it }
+                loadFromDisk(dir, key)?.let { bmp ->
+                    memory.put(key, bmp)
+                    return@withPermit bmp
+                }
+                if (isKnownMiss(dir, key)) return@withPermit null
+                fetchAndStore(app, dir, raw, key)
+            }
         }
     }
 
-    private fun loadBlocking(app: Context, raw: String, key: String): Bitmap? {
-        memory.get(key)?.let { return it }
-        val dir = File(app.filesDir, DIR)
+    /** Reads a cached photo from the disk index; cleans entries whose file is gone/corrupt. */
+    private fun loadFromDisk(dir: File, key: String): Bitmap? {
         val entries = loadIndex(dir)
-        val cached = synchronized(lock) { entries[key] }
-        if (cached != null) {
-            if (!cached.hit || cached.file.isEmpty()) return null
-            val file = File(dir, cached.file)
-            if (!file.isFile) {
-                synchronized(lock) {
-                    entries.remove(key)
-                    saveIndexLocked(dir, entries)
-                }
-            } else {
-                decodeFile(file)?.let { bmp ->
-                    memory.put(key, bmp)
-                    return bmp
-                }
-                synchronized(lock) {
-                    entries.remove(key)
-                    saveIndexLocked(dir, entries)
-                }
-            }
+        val cached = synchronized(lock) { entries[key] } ?: return null
+        if (!cached.hit || cached.file.isEmpty()) return null
+        val file = File(dir, cached.file)
+        if (!file.isFile) {
+            forget(dir, key, entries)
+            return null
         }
-        val lastFail = failedAt[key]
-        if (lastFail != null && System.currentTimeMillis() - lastFail < FAIL_COOLDOWN_MS) return null
+        val bmp = decodeFile(file)
+        if (bmp == null) {
+            forget(dir, key, entries)
+            return null
+        }
+        return bmp
+    }
 
+    /** True when the index already recorded "no photo" or a recent network failure. */
+    private fun isKnownMiss(dir: File, key: String): Boolean {
+        val entries = loadIndex(dir)
+        val entry = synchronized(lock) { entries[key] }
+        if (entry != null && !entry.hit) return true
+        val lastFail = failedAt[key] ?: return false
+        return System.currentTimeMillis() - lastFail < FAIL_COOLDOWN_MS
+    }
+
+    private fun forget(dir: File, key: String, entries: MutableMap<String, CacheEntry>) {
+        synchronized(lock) { entries.remove(key) }
+        scheduleIndexSave(dir)
+    }
+
+    private fun fetchAndStore(app: Context, dir: File, raw: String, key: String): Bitmap? {
         return when (val outcome = fetchOnline(raw)) {
             is Lookup.Found -> {
                 val savedName = sha1(key) + ".jpg"
@@ -222,9 +259,9 @@ object ArtistImages {
                 val bmp = if (saved) decodeFile(File(dir, savedName)) else decodeBytes(outcome.bytes)
                 if (saved) {
                     synchronized(lock) {
-                        entries[key] = CacheEntry(savedName, outcome.source, true)
-                        saveIndexLocked(dir, entries)
+                        loadIndex(dir)[key] = CacheEntry(savedName, outcome.source, true)
                     }
+                    scheduleIndexSave(dir)
                 }
                 failedAt.remove(key)
                 if (bmp != null) memory.put(key, bmp)
@@ -232,9 +269,9 @@ object ArtistImages {
             }
             Lookup.NotFound -> {
                 synchronized(lock) {
-                    entries[key] = CacheEntry("", "", false)
-                    saveIndexLocked(dir, entries)
+                    loadIndex(dir)[key] = CacheEntry("", "", false)
                 }
+                scheduleIndexSave(dir)
                 null
             }
             is Lookup.Transient -> {
@@ -272,7 +309,29 @@ object ArtistImages {
         }
     }
 
-    private fun saveIndexLocked(dir: File, entries: Map<String, CacheEntry>) {
+    /**
+     * Persists the index off the calling thread, coalescing bursts of lookups into a single
+     * write. The old implementation serialised the whole JSON under [lock] after every new
+     * artist, stalling every other lookup. A snapshot is taken under the lock; the disk write
+     * happens on a dedicated daemon thread.
+     */
+    private fun scheduleIndexSave(dir: File) {
+        if (!indexDirty.compareAndSet(false, true)) return
+        indexWriter.execute {
+            try {
+                do {
+                    indexDirty.set(false)
+                    val snapshot = synchronized(lock) { loadIndex(dir).toMap() }
+                    writeIndex(dir, snapshot)
+                } while (indexDirty.get())
+            } catch (e: Throwable) {
+                indexDirty.set(false)
+                Log.d(TAG, "save artist image index failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun writeIndex(dir: File, entries: Map<String, CacheEntry>) {
         runCatching {
             dir.mkdirs()
             val obj = JSONObject()
@@ -402,8 +461,8 @@ object ArtistImages {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         var sample = 1
-        var longest = maxOf(bounds.outWidth, bounds.outHeight)
-        while (longest / sample > 640) sample *= 2
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / sample > DECODE_PX) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }

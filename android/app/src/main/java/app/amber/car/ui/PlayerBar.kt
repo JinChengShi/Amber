@@ -62,10 +62,15 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
     val hasTrack = player.hasQueue && player.title.isNotBlank()
     val context = LocalContext.current
     val tv = LocalTvMode.current
-    val cover by produceState<ImageBitmap?>(initialValue = null, player.currentPath) {
+    val cover by produceState<ImageBitmap?>(
+        initialValue = player.currentPath?.let { CoverArt.memoryCached(it)?.asImageBitmap() },
+        player.currentPath,
+    ) {
         val path = player.currentPath
-        value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            CoverArt.load(context, path)?.asImageBitmap()
+        value = if (path.isNullOrBlank()) {
+            null
+        } else {
+            CoverArt.load(context, path, listOf(path))?.asImageBitmap()
         }
     }
     // Show the lyric line being sung right now in the bottom bar (same cache key as the

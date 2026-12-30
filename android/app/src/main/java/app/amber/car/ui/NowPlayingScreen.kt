@@ -127,9 +127,14 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     val liked = optimisticLiked ?: likedFromLibrary
     LaunchedEffect(likedFromLibrary, currentTrack?.path) { optimisticLiked = null }
 
-    val cover by produceState<ImageBitmap?>(initialValue = null, path) {
-        value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            CoverArt.load(context, path)?.asImageBitmap()
+    val cover by produceState<ImageBitmap?>(
+        initialValue = path?.let { CoverArt.memoryCached(it)?.asImageBitmap() },
+        path,
+    ) {
+        value = if (path.isNullOrBlank()) {
+            null
+        } else {
+            CoverArt.load(context, path, listOf(path))?.asImageBitmap()
         }
     }
     var palette by remember { mutableStateOf(DefaultPalette) }

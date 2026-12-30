@@ -63,9 +63,7 @@ import app.amber.car.data.CoverArt
 import app.amber.car.data.DirectoryGroup
 import app.amber.car.data.LibraryGroups
 import app.amber.car.data.Track
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 internal const val LOCAL_TAB_SONGS = "songs"
 internal const val LOCAL_TAB_ARTISTS = "artists"
@@ -553,7 +551,7 @@ private fun AlbumCard(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val cover = rememberAlbumCover(album.tracks)
+    val cover = rememberAlbumCover(album.key, album.tracks)
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -664,23 +662,22 @@ private fun rememberArtistPhoto(artist: String): ImageBitmap? {
     return bitmap
 }
 
-/** Embedded cover art of an album, trying a few tracks until one has a picture. */
+/**
+ * Embedded cover art of an album, trying a few tracks until one has a picture. The grid only
+ * needs a small thumbnail: decoding is done on CoverArt's two background lanes and backed by the
+ * disk thumbnail cache, so scrolling never blocks playback or re-parses audio files.
+ */
 @Composable
-private fun rememberAlbumCover(tracks: List<Track>): ImageBitmap? {
+private fun rememberAlbumCover(albumKey: String, tracks: List<Track>): ImageBitmap? {
     val context = LocalContext.current
-    val firstPath = tracks.firstOrNull()?.path
+    val cacheKey = "album:$albumKey"
+    val paths = remember(tracks) { tracks.take(4).map { it.path } }
     val bitmap by produceState<ImageBitmap?>(
-        initialValue = null,
-        firstPath,
-        tracks.size,
+        initialValue = CoverArt.memoryCached(cacheKey, CoverArt.GRID_PX)?.asImageBitmap(),
+        cacheKey,
+        paths,
     ) {
-        value = withContext(Dispatchers.IO) {
-            for (track in tracks.take(4)) {
-                val bmp = CoverArt.load(context, track.path) ?: continue
-                if (bmp.width > 0 && bmp.height > 0) return@withContext bmp.asImageBitmap()
-            }
-            null
-        }
+        value = CoverArt.load(context, cacheKey, paths, CoverArt.GRID_PX)?.asImageBitmap()
     }
     return bitmap
 }
