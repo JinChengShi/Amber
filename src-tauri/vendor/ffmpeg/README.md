@@ -10,10 +10,15 @@ architecture.
 
 ## macOS builds
 
-`macos/arm64/ffmpeg` and `macos/x86_64/ffmpeg` are produced natively by
+`macos/arm64/ffmpeg` and `macos/x86_64/ffmpeg` are produced by
 `scripts/build_bundled_ffmpeg_macos.sh` (same components and configure switches as Windows, with
 `--disable-x86asm` on Intel, linked against the macOS SDK plus static LAME / Opus, stripped and
-ad-hoc signed). CI rebuilds and smoke-tests both with `.github/workflows/ffmpeg-macos.yml`.
+ad-hoc signed). The script builds x86_64 natively and can cross-compile the arm64 slice with
+`clang -arch arm64` on an Intel Mac. CI rebuilds, smoke-tests and publishes both with
+`.github/workflows/ffmpeg-macos.yml`.
+
+- **macOS x86_64**: 3.23 MB, SHA-256 `0fe94a011a64c0c74a3557f5dcd44dcd5c7ab6b6db03e1fafe6c97927fa22688`
+- **macOS arm64**: 3.13 MB, SHA-256 `fd24f2cb6053da45bb7f7a581337eeaf3d5a902169326d4289b328b174e71c56`
 
 ## Windows build
 
