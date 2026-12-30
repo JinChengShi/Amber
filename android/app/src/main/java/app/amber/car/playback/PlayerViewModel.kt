@@ -17,6 +17,7 @@ import androidx.media3.session.SessionToken
 import app.amber.car.data.LibraryRepository
 import app.amber.car.data.LibraryState
 import app.amber.car.data.Playlist
+import app.amber.car.data.SafStorage
 import app.amber.car.data.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -211,6 +212,34 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { repo.scan() }
             restoreSessionIfNeeded()
             _messages.tryEmit("已导入歌单「$name」")
+        }
+    }
+
+    /** Persists a folder grant from the system folder picker and rescans the library. */
+    fun addSafTree(uri: Uri) {
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                SafStorage.addTree(getApplication(), uri)
+            }
+            if (err != null) {
+                _messages.tryEmit(err)
+                return@launch
+            }
+            withContext(Dispatchers.IO) { repo.scan() }
+            restoreSessionIfNeeded()
+            _messages.tryEmit("已添加文件夹并重新扫描曲库")
+        }
+    }
+
+    /** Releases a persisted folder grant and rescans. */
+    fun removeSafTree(uri: Uri) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                SafStorage.removeTree(getApplication(), uri)
+                repo.scan()
+            }
+            restoreSessionIfNeeded()
+            _messages.tryEmit("已移除文件夹授权")
         }
     }
 

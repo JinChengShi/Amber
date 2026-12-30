@@ -238,6 +238,7 @@ fun Sidebar(
     onOpenSettings: () -> Unit,
     onImport: (() -> Unit)? = null,
     proUnlocked: Boolean = false,
+    onOpenStorage: (() -> Unit)? = null,
     onOpenLicense: (() -> Unit)? = null,
     licenseLabel: String? = null,
     modifier: Modifier = Modifier,
@@ -294,6 +295,14 @@ fun Sidebar(
             onClick = onOpenSettings,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
         )
+        if (onOpenStorage != null) {
+            Spacer(Modifier.height(8.dp))
+            SidebarAction(
+                label = "存储与扫描",
+                onClick = onOpenStorage,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            )
+        }
         if (onOpenLicense != null) {
             Spacer(Modifier.height(8.dp))
             SidebarAction(
@@ -460,6 +469,8 @@ fun DetailPane(
     proUnlocked: Boolean = false,
     restricted: Boolean = false,
     scannedRoots: List<String> = emptyList(),
+    onPickUsbFolder: (() -> Unit)? = null,
+    onOpenStorage: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxSize()) {
@@ -550,17 +561,22 @@ fun DetailPane(
                     when {
                         playlist.kind == PlaylistKind.USER -> "点「选择歌曲」把喜欢的歌加进来。"
                         playlist.missingCount > 0 -> "歌单里有 ${playlist.missingCount} 首歌曲的文件在存储中找不到，可能已被移动或 U 盘未插入。"
-                        restricted -> "把歌曲拷入本机或 U 盘的 Music 等文件夹后点「重新扫描」，歌单点左侧「导入歌单」选择 .m3u8 文件。"
-                        else -> "把音乐文件和 playlist.m3u8 歌单放到 U 盘或本机，然后点「重新扫描」。"
+                        restricted -> "把歌曲拷入本机或 U 盘的 Music 等文件夹后点「重新扫描」；如果还是找不到 U 盘，点「选择 U 盘文件夹」授权 U 盘目录，或到「存储与扫描」查看诊断。"
+                        else -> "把音乐文件和 playlist.m3u8 歌单放到 U 盘或本机，然后点「重新扫描」；U 盘没被识别时可点「选择 U 盘文件夹」手动授权 U 盘目录。"
                     },
                     color = TextDim,
                     fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
                 )
-                if (playlist.kind == PlaylistKind.ALL && !restricted) {
+                if (playlist.kind == PlaylistKind.ALL) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         if (scannedRoots.isEmpty()) {
-                            "未找到可读取的存储位置，请在系统设置中授予「所有文件访问权限」后重新扫描。"
+                            if (restricted) {
+                                "当前是受限模式，未能列出存储目录；可点「扫描诊断」查看权限与挂载情况。"
+                            } else {
+                                "未找到可读取的存储位置，请在系统设置中授予「全部文件访问权限」后重新扫描。"
+                            }
                         } else {
                             "已检查 ${scannedRoots.size} 个存储位置：\n" +
                                 scannedRoots.take(4).joinToString("\n") +
@@ -576,6 +592,17 @@ fun DetailPane(
                 when (playlist.kind) {
                     PlaylistKind.USER -> if (onEditTracks != null) {
                         SoftButton("选择歌曲", onClick = onEditTracks)
+                    }
+                    PlaylistKind.ALL -> {
+                        SoftButton("重新扫描", onClick = onRescan)
+                        if (onPickUsbFolder != null) {
+                            Spacer(Modifier.height(8.dp))
+                            SoftButton("选择 U 盘文件夹", onClick = onPickUsbFolder)
+                        }
+                        if (onOpenStorage != null) {
+                            Spacer(Modifier.height(8.dp))
+                            SoftButton("扫描诊断", onClick = onOpenStorage)
+                        }
                     }
                     else -> SoftButton("重新扫描", onClick = onRescan)
                 }

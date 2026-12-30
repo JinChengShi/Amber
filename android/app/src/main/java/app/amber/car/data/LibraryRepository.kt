@@ -35,7 +35,15 @@ class LibraryRepository(context: Context) {
         index = TrackIndex(result.allTracks)
         restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
         m3uImports = result.m3uPlaylists + importedPlaylists()
-        publish(result.allTracks, result.scannedRoots)
+        publish(
+            allTracks = result.allTracks,
+            scannedRoots = result.scannedRoots,
+            diagnostics = result.diagnostics,
+            safTrees = SafStorage.trees(appContext).map { it.toString() },
+            walkFound = result.walkFound,
+            mediaStoreFound = result.mediaStoreFound,
+            safFound = result.safFound,
+        )
     }
 
     /**
@@ -175,6 +183,11 @@ class LibraryRepository(context: Context) {
     private fun publish(
         allTracks: List<Track> = _state.value.allTracks,
         scannedRoots: List<String> = _state.value.scannedRoots,
+        diagnostics: String = _state.value.diagnostics,
+        safTrees: List<String> = _state.value.safTrees,
+        walkFound: Int = _state.value.walkFound,
+        mediaStoreFound: Int = _state.value.mediaStoreFound,
+        safFound: Int = _state.value.safFound,
     ) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
@@ -182,7 +195,7 @@ class LibraryRepository(context: Context) {
                 id = Playlist.ID_ALL,
                 name = "全部歌曲",
                 kind = PlaylistKind.ALL,
-                subtitle = if (restricted) "系统媒体库" else "本机与 U 盘",
+                subtitle = if (restricted) "本机与 U 盘（受限模式）" else "本机与 U 盘",
                 tracks = allTracks,
             ),
         )
@@ -243,6 +256,11 @@ class LibraryRepository(context: Context) {
             scannedAt = System.currentTimeMillis(),
             restricted = restricted,
             scannedRoots = scannedRoots,
+            diagnostics = diagnostics,
+            safTrees = safTrees,
+            walkFound = walkFound,
+            mediaStoreFound = mediaStoreFound,
+            safFound = safFound,
         )
     }
 

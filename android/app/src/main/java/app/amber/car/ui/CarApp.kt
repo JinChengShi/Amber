@@ -136,6 +136,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var showCreate by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
+    var showStorage by rememberSaveable { mutableStateOf(false) }
     var licenseNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
@@ -170,6 +171,25 @@ private fun LibraryContent(vm: PlayerViewModel) {
         if (uri != null && target != null) vm.exportPlaylist(uri, target)
     }
     val scope = rememberCoroutineScope()
+    val canPickTree = remember(context) { StorageAccess.hasDocumentTreePicker(context) }
+    val treeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) vm.addSafTree(uri)
+    }
+    val onPickUsbFolder: () -> Unit = onPick@{
+        if (!canPickTree) {
+            scope.launch {
+                snackbar.showSnackbar("此系统没有文件夹选择器，无法选择 U 盘目录；可到「存储与扫描」复制诊断信息")
+            }
+            return@onPick
+        }
+        treeLauncher.launch(null)
+    }
+    val openStorage: () -> Unit = {
+        showStorage = true
+        vm.scanLibrary()
+    }
     // Some Android TV / projector images ship without a system file picker (DocumentsUI). Android
     // TV provides a stub "DocumentsStub" activity that only shows a "no app can do this" toast, so
     // it must not count as a usable picker.
@@ -258,6 +278,22 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
+    if (showStorage) {
+        BackHandler { showStorage = false }
+        StorageScreen(
+            state = lib,
+            canPickTree = canPickTree,
+            fullAccess = StorageAccess.hasFullAccess(context),
+            restrictedMode = StorageAccess.isRestrictedMode(context),
+            onRescan = { vm.scanLibrary() },
+            onPickUsbFolder = onPickUsbFolder,
+            onRemoveTree = { uri -> vm.removeSafTree(uri) },
+            onGrantAllFiles = { StorageAccess.openAllFilesSettings(context) },
+            onBack = { showStorage = false },
+        )
+        return
+    }
+
     BackHandler(enabled = showPickerId != null) { showPickerId = null }
     BackHandler(enabled = showPickerId == null && showSettings) { showSettings = false }
     BackHandler(enabled = showPickerId == null && !showSettings && narrowDetail) { narrowDetail = false }
@@ -340,6 +376,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             proUnlocked = license.pro,
                             restricted = lib.restricted,
                             scannedRoots = lib.scannedRoots,
+                            onPickUsbFolder = onPickUsbFolder,
+                            onOpenStorage = openStorage,
                             modifier = modifier,
                         )
                     }
@@ -356,6 +394,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onOpenSettings = openSettings,
                                 onImport = onImport,
                                 proUnlocked = license.pro,
+                                onOpenStorage = openStorage,
                                 onOpenLicense = {
                                     licenseNotice = null
                                     license = licenseStore.status()
@@ -382,6 +421,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onOpenSettings = openSettings,
                             onImport = onImport,
                             proUnlocked = license.pro,
+                            onOpenStorage = openStorage,
                             onOpenLicense = {
                                 licenseNotice = null
                                 license = licenseStore.status()

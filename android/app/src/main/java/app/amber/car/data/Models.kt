@@ -57,6 +57,14 @@ data class LibraryState(
     val restricted: Boolean = false,
     /** Storage roots that were actually walked during the last scan (for diagnostics). */
     val scannedRoots: List<String> = emptyList(),
+    /** Full multi-line scan diagnostics shown on the 「存储与扫描」 page. */
+    val diagnostics: String = "",
+    /** SAF tree URIs the user granted through the system folder picker. */
+    val safTrees: List<String> = emptyList(),
+    /** How many tracks came from each source in the last scan. */
+    val walkFound: Int = 0,
+    val mediaStoreFound: Int = 0,
+    val safFound: Int = 0,
 )
 
 /** Stored user playlist row, before resolving its tracks against the live library. */

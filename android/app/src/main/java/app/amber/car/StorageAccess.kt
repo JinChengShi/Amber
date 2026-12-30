@@ -57,6 +57,14 @@ object StorageAccess {
         return isRestrictedMode(context) && hasMediaPermission(context)
     }
 
+    /** True when a real system folder picker (not the Android TV stub) handles tree selection. */
+    fun hasDocumentTreePicker(context: Context): Boolean = runCatching {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        context.packageManager.queryIntentActivities(intent, 0).any {
+            !it.activityInfo.packageName.contains("frameworkpackagestubs")
+        }
+    }.getOrDefault(false)
+
     fun openAllFilesSettings(context: Context) {
         // Some TV / projector firmwares only expose the generic list, or neither screen at all.
         val candidates = listOf(
