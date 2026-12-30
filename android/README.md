@@ -3,7 +3,7 @@
 面向车载横屏、智能电视与投影的轻量播放器：**只做歌单播放**。曲库扫描、歌单导入导出、自建歌单、后台播放、熄火恢复会话、音效与皮肤、正在播放（封面 + 在线歌词）；**免费版 / 专业版 / 7 天试用与 Windows 桌面版对齐**，使用同一套 `AMBER-…` 激活码。不包含桌面版的标签编辑、转码导出、10 段图形均衡器、可视化和加密格式解锁。
 
 - 应用 ID：`app.amber.car`
-- 最低系统：Android 8.0（API 26），目标 API 29（旧版存储兼容 `requestLegacyExternalStorage`，见下文；当前版本 0.4.5）
+- 最低系统：Android 8.0（API 26），目标 API 29（旧版存储兼容 `requestLegacyExternalStorage`，见下文；当前版本 0.4.6）
 - 技术栈：Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer + MediaSession）
 - 适配设备：安卓车机、手机 / 平板、Android TV（海信电视、投影仪、Google TV 等）
 
@@ -11,7 +11,7 @@
 
 | 模块 | 说明 |
 | --- | --- |
-| 曲库扫描 | 每次扫描默认合并三个来源：① 直接遍历所有存储卷（StorageManager 卷列表 + `/proc/mounts` 挂载表 + `/storage`、`/mnt` 及其常见子目录探测 `/mnt/usb*`、`/mnt/udisk*`、`/mnt/usb_storage*`、`/storage/XXXX-XXXX` 等；遍历使用 `File.listFiles()` 递归而非 NIO，且**不依赖 `File.isFile` / `length()` 判断**（Android 11+ 受限模式 FUSE 可能拒绝 stat 但 readdir 仍返回文件名），避免部分电视 / 投影静默返回 0；**受限模式下也会尝试遍历**，不只是读系统媒体库；受限模式下若同名文件同时被 MediaStore 收录，优先使用可播放的 `content://` 地址）；② MediaStore 音乐库（受限模式下用 `content://` URI 播放；不因 `IS_MUSIC=0` 丢弃普通音频，只过滤系统铃声 / 通知音；手动选择了应用内目录时只保留该目录前缀下的媒体库记录）；③ 用户手动选择的文件夹：系统文件夹选择器授权（SAF，持久授权，`content://` 播放）或应用内文件夹浏览选中的原始目录路径（供没有 SAF 的投影 / 电视使用）。识别 `mp3 / flac / wav / m4a / aac / ogg / opus`；**手动选择文件夹后进入「仅已选文件夹」模式：只显示所选文件夹里的歌曲，其他目录自动扫描到的歌曲全部移除**，清除全部已选文件夹后恢复自动扫描。空曲库时显示实际检查过的存储位置与「选择 U 盘文件夹」「存储与扫描」入口。**扫描结果缓存**在应用私有文件 `library_cache.json`（记录保存时的应用版本）：再次打开软件直接使用缓存曲库、不再每次重新全量扫描；只有点「重新扫描」、应用升级版本后首次启动或缓存缺失 / 损坏时才真正重扫，扫描完成后自动写回缓存 |
+| 曲库扫描 | 每次扫描默认合并三个来源：① 直接遍历所有存储卷（StorageManager 卷列表 + `/proc/mounts` 挂载表 + `/storage`、`/mnt` 及其常见子目录探测 `/mnt/usb*`、`/mnt/udisk*`、`/mnt/usb_storage*`、`/storage/XXXX-XXXX` 等；遍历使用 `File.listFiles()` 递归而非 NIO，且**不依赖 `File.isFile` / `length()` 判断**（Android 11+ 受限模式 FUSE 可能拒绝 stat 但 readdir 仍返回文件名），避免部分电视 / 投影静默返回 0；**受限模式下也会尝试遍历**，不只是读系统媒体库；受限模式下若同名文件同时被 MediaStore 收录，优先使用可播放的 `content://` 地址）；② MediaStore 音乐库（受限模式下用 `content://` URI 播放；不因 `IS_MUSIC=0` 丢弃普通音频，只过滤系统铃声 / 通知音；手动选择了应用内目录时只保留该目录前缀下的媒体库记录）；③ 用户手动选择的文件夹：系统文件夹选择器授权（SAF，持久授权，`content://` 播放）或应用内文件夹浏览选中的原始目录路径（供没有 SAF 的投影 / 电视使用）。识别 `mp3 / flac / wav / m4a / aac / ogg / opus`；**手动选择文件夹后进入「仅已选文件夹」模式：只显示所选文件夹里的歌曲，其他目录自动扫描到的歌曲全部移除**，清除全部已选文件夹后恢复自动扫描。空曲库时显示实际检查过的存储位置与「选择 U 盘文件夹」「存储与扫描」入口。**内嵌标签直接读取（与桌面版 lofty 对齐）**：每首歌扫描后只要 MediaStore / 遍历没给出艺人、专辑或标题（标题只是文件名），就直接解析音频文件自身的标签补全——MP3 的 ID3v2（2.2 / 2.3 / 2.4，支持 UTF-16 / UTF-8 / GBK）与 ID3v1、FLAC 与 Ogg Vorbis / Opus 的 VORBIS_COMMENT、M4A / MP4 的 `ilst`（©ART / ©nam / ©alb）、WAV 的 RIFF `INFO`（IART / INAM / IPRD）；`content://` 曲目（受限模式 MediaStore / SAF）改用 `MediaMetadataRetriever` 读取，不再出现「未知艺人」。**扫描结果缓存**在应用私有文件 `library_cache.json`（记录保存时的应用版本）：再次打开软件直接使用缓存曲库、不再每次重新全量扫描；只有点「重新扫描」、应用升级版本后首次启动或缓存缺失 / 损坏时才真正重扫，扫描完成后自动写回缓存 |
 | 存储与扫描 | 入口在首页「本地音乐」二级页的「存储与扫描」按钮：查看本次各来源命中数量与完整诊断信息（设备型号、Android 版本、权限状态、扫描模式、手动目录、候选存储根目录及其中可见的目录 / 文件数、MediaStore 卷与错误、文件选择器探测结果、应用专属目录、`/proc/mounts` 挂载表、SAF 文件夹）；「选择 U 盘文件夹」始终可用：有系统文件夹选择器时用 SAF 授权，没有时（多数电视 / 投影）打开应用内文件夹浏览（`FolderPickerScreen`，递归统计目录内歌曲数 / 其他文件数 / 是否不可读；统计上限已提高到 10 万条目、6 层子目录，几千首的大文件夹不会再被截断）直接选中 U 盘 / 本机目录，选中后只扫描该目录；已选 SAF 文件夹与应用内手动目录都可单独「移除」；手动模式顶部有说明卡与「恢复自动扫描（清除已选文件夹）」；「授予全部文件权限」跳系统设置（打不开独立设置页时给出路径指引）；「用系统媒体库扫描 U 盘」会调用 `MediaScannerConnection` 重新索引 U 盘音频后重扫；「复制诊断信息」一键复制发给客服 |
 | U 盘歌单 | 自动发现存储中的 `.m3u` / `.m3u8`，兼容桌面版琥珀导出的歌单（`#EXTM3U`、`#PLAYLIST`、`#EXTINF`、相对路径）；找不到文件的条目自动跳过并显示「缺失 N 首」 |
 | 歌单导入（专业版） | 首页「歌单」二级页顶部「导入歌单」通过系统文件选择器选 `.m3u` / `.m3u8`，复制到应用私有目录并解析；免费版入口显示「专业版」并跳转授权页 |
@@ -67,6 +67,7 @@ android/
 │   │   ├── M3u.kt               M3U/M3U8 解析、路径解析与歌单导出格式化
 │   │   ├── TrackIndex.kt        曲目索引与后缀 / 文件名匹配（兼容 content:// 曲目）
 │   │   ├── PlaylistStore.kt     SQLite 存储（自建歌单、我喜欢、最近播放，含 v1→v2 升级）
+│   │   ├── AudioTags.kt         音频内嵌标签解析（ID3v2 / ID3v1、VORBIS_COMMENT、MP4 ilst、RIFF INFO），补全艺人 / 专辑 / 标题
 │   │   ├── LibraryCache.kt      曲库缓存（library_cache.json，记录应用版本；启动直接加载缓存曲库，升级版本后自动失效重扫）
 │   │   └── LibraryRepository.kt 扫描结果、导入 / 导出歌单与歌单列表组装
 │   ├── playback/
@@ -93,6 +94,7 @@ android/
     ├── M3uTest.kt               M3U 解析与曲库匹配单元测试
     ├── M3uFormatTest.kt         歌单导出格式测试
     ├── license/LicenseTest.kt   激活码验签、许可文件解析、机器码、试用与过期规则测试
+    ├── data/AudioTagsTest.kt    内嵌标签解析测试（ID3v2.3 / 2.4 / GBK、ID3v1、FLAC、Opus、M4A、WAV）
     └── lyrics/LrcParserTest.kt  LRC 时间轴 / 偏移 / 纯文本解析与标题拆分测试
 ```
 

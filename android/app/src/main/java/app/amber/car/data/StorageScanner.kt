@@ -3,6 +3,7 @@ package app.amber.car.data
 import android.content.ContentUris
 import android.content.Context
 import android.database.Cursor
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -277,7 +278,16 @@ class StorageScanner(private val context: Context) {
             safAdded++
         }
 
-        val allTracks = sortTracks(tracksByPath.values.toList())
+        onProgress("正在读取歌曲标签…")
+        var tagged = 0
+        val enriched = LinkedHashMap<String, Track>(tracksByPath.size)
+        for ((key, t) in tracksByPath) {
+            val filled = enrichTrackTags(t)
+            if (filled !== t) tagged++
+            enriched[key] = filled
+        }
+        if (tagged > 0) diag += "内嵌标签补充：$tagged 首（艺人 / 专辑 / 标题直接读自音频文件标签）"
+        val allTracks = sortTracks(enriched.values.toList())
         val index = TrackIndex(allTracks)
 
         onProgress("正在整理 U 盘歌单…")
@@ -597,6 +607,47 @@ class StorageScanner(private val context: Context) {
 
     private fun String.cleanTagValue(): String =
         trim().takeUnless { it.isEmpty() || it.equals("<unknown>", ignoreCase = true) }.orEmpty()
+
+    /**
+     * Fills title / artist / album from embedded tags when the system media library has no artist
+     * (or only a filename-derived title). Walks the same sources the desktop scanner reads with
+     * lofty: ID3v2 / ID3v1, Vorbis comments, MP4 ilst atoms and RIFF INFO. `content://` tracks
+     * (MediaStore in restricted mode / SAF) go through MediaMetadataRetriever instead since they
+     * cannot be opened as plain files.
+     */
+    private fun enrichTrackTags(track: Track): Track {
+        val name = track.fileName.ifBlank { track.path.substringAfterLast('/') }
+        val baseName = name.substringBeforeLast('.', name)
+        val titleIsFallback = track.title.isBlank() || (baseName.isNotBlank() && track.title.equals(baseName, ignoreCase = true))
+        if (track.artist.isNotBlank() && track.album.isNotBlank() && !titleIsFallback) return track
+        val info = if (track.path.startsWith("content://")) {
+            readTagsFromUri(track.path)
+        } else {
+            AudioTags.read(File(track.path))
+        } ?: return track
+        val newTitle = if (titleIsFallback && info.title.isNotBlank()) info.title else track.title
+        val newArtist = track.artist.ifBlank { info.artist }
+        val newAlbum = track.album.ifBlank { info.album }
+        if (newTitle == track.title && newArtist == track.artist && newAlbum == track.album) return track
+        return track.copy(title = newTitle, artist = newArtist, album = newAlbum)
+    }
+
+    private fun readTagsFromUri(path: String): TagInfo? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(path))
+            val info = TagInfo(
+                title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.cleanTagValue().orEmpty(),
+                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.cleanTagValue().orEmpty(),
+                album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.cleanTagValue().orEmpty(),
+            )
+            info.takeUnless { it.isEmpty() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 
     private fun shouldSkipDir(name: String): Boolean {
         if (name.startsWith(".")) return true
