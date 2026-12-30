@@ -37,7 +37,7 @@
 | 高级可视化 | 64 段对数频谱（2048 点 FFT）+ 256 点过零触发示波器 + 立体声 RMS / 峰值 VU 表 |
 | 加密音乐 | NCM / KGM / KWM / KGG / QMC / musicex 解密播放与解锁导出，自动补全标签与封面，不改源文件 |
 | 标签编辑 | MusicTag 风格批量编辑器：标题 / 艺人 / 专辑 / 年份 / 曲目号 / 碟号 / 流派 / 歌词 / 封面，事务化写回 |
-| 导出与转码 | 原样导出或转 MP3 / AAC(M4A) / FLAC / Opus / WAV；采样率、声道、音量倍数、EBU R128 响度归一化；Windows 内置 FFmpeg |
+| 导出与转码 | 原样导出或转 MP3 / AAC(M4A) / FLAC / Opus / WAV；采样率、声道、音量倍数、EBU R128 响度归一化；Windows 与 macOS 均内置 FFmpeg |
 | 界面与外观 | 无边框自绘标题栏、6 套皮肤、精简模式迷你播放条、系统托盘、全局快捷键、专业模式、减少动态效果 |
 | 系统集成 | 单实例、打开方式注册（Windows）、文件关联、托盘控制、关闭到托盘、命令行打开音频文件 |
 
@@ -62,7 +62,7 @@
 | 数据库 | SQLite（`rusqlite`，bundled） | 单文件，WAL 模式，易备份 |
 | 前端 | 零构建静态 HTML + CSS + ES Modules | Tauri 直接内嵌 `ui/`，无需 Node 构建 |
 | 音效 / EQ | 纯 Rust 逐样本 `f64` 运算 | 双二阶滤波、混响、压缩、限幅、FMA 等 |
-| 转码 | 内置 FFmpeg（Windows） | 无需用户另装 ffmpeg |
+| 转码 | 内置 FFmpeg（Windows / macOS） | 无需用户另装 ffmpeg |
 | 网络 | `reqwest`（rustls） | 仅在线歌词与歌手照片，默认关闭 |
 
 ## 环境要求
@@ -129,7 +129,7 @@ macOS    ~/Library/Application Support/app.amber.player/
 | `covers/` | 封面缓存 |
 | `decoded/` | 加密音频解密后的明文缓存（可清空，源文件不动） |
 | `unlock_ekeys.json` | QQ 音乐 eKey 短期缓存（约 22 小时过期） |
-| `bin/ffmpeg.exe` | Windows 内置 FFmpeg 释放位置 |
+| `bin/ffmpeg` / `bin/ffmpeg.exe` | 内置 FFmpeg 释放位置（Windows 为 `ffmpeg.exe`，macOS 为 `ffmpeg`） |
 | `startup.log` | 启动诊断日志（超过 256 KB 自动重建） |
 
 备份时请先退出应用，再整体拷走 `amber.db` 与需要的缓存目录。删除整个数据目录即可完全重置，不会影响你的音频文件。
@@ -151,7 +151,7 @@ Amber/
 ├── src-tauri/                    桌面壳
 │   ├── src/lib.rs                Tauri 命令、托盘、窗口、会话持久化
 │   ├── src/shell_integration.rs  打开方式注册（Windows）
-│   ├── vendor/ffmpeg/            内置 Windows FFmpeg 及其许可证说明
+│   ├── vendor/ffmpeg/            内置 FFmpeg（Windows exe + macOS 双架构）及许可证说明
 │   ├── icons/                    应用图标与 macOS icns
 │   └── tauri.conf.json           窗口、权限与打包配置
 ├── ui/                           零构建静态前端（HTML / CSS / ES Modules）
@@ -160,15 +160,15 @@ Amber/
 └── .github/workflows/release.yml Windows / macOS 发布构建与 Release 上传
 ```
 
-## 内置 FFmpeg（Windows 转码）
+## 内置 FFmpeg（Windows / macOS 转码）
 
-导出 MP3 / AAC(M4A) / FLAC / Opus / WAV 时 Windows 版**不需要自己安装 ffmpeg**：
+导出 MP3 / AAC(M4A) / FLAC / Opus / WAV 时 Windows 与 macOS 版**都不需要自己安装 ffmpeg**：
 
 - Windows 版 `amber.exe` 内嵌仅音频的精简 FFmpeg 7.1（约 3.6 MB，静态链接、无 GPL 组件），首次启动释放到 `%APPDATA%\app.amber.player\bin\ffmpeg.exe`，按 SHA-256 标记更新。
-- 查找顺序：自定义路径 → 环境变量 `AMBER_FFMPEG` → 程序旁 `ffmpeg.exe` / `ffmpeg\bin` / `bin` → 内置版本 → `PATH`。
+- macOS 版按架构各内嵌一份同一配置的 FFmpeg（`vendor/ffmpeg/macos/arm64/ffmpeg` 与 `x86_64/ffmpeg`；通用包两个架构切片各带自己的一份），首次启动释放到 `~/Library/Application Support/app.amber.player/bin/ffmpeg` 并赋予可执行权限；源码见 `scripts/build_bundled_ffmpeg_macos.sh`，CI 工作流 `.github/workflows/ffmpeg-macos.yml` 可重建。
+- 查找顺序：自定义路径 → 环境变量 `AMBER_FFMPEG` → 程序旁 `ffmpeg(.exe)` / `ffmpeg\bin` / `bin` → 内置版本 → `PATH`。
 - 内置版可读 MP3 / FLAC / WAV / Ogg / M4A·MP4 / AAC / AIFF / APE / WavPack / DSF / MKA / WMA，输出 MP3（CBR/VBR）、AAC、FLAC、Opus、WAV，并支持 `volume`、`loudnorm` 滤镜。
 - 来源与许可证：FFmpeg 7.1（LGPL-2.1-or-later）+ LAME 3.100（LGPL）+ Opus 1.5.2（BSD）+ zlib；说明见 `src-tauri/vendor/ffmpeg/README.md`。
-- **macOS**：未内嵌 Windows 二进制，转码导出前请先安装 ffmpeg（如 `brew install ffmpeg`）或在导出设置里指定路径。
 
 ## 加密音频（NCM / KGM / KWM / KGG / QMC / musicex）
 

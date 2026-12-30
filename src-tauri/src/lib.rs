@@ -25,10 +25,17 @@ mod shell_integration;
 mod shortcuts;
 
 /// Audio-only FFmpeg 7.1 (see `vendor/ffmpeg/README.md`), embedded so transcoding export
-/// works out of the box on Windows without a separate installation.
+/// works out of the box without a separate installation. Each macOS slice embeds the
+/// binary for its own architecture, so the universal app carries one matching copy per slice.
 #[cfg(target_os = "windows")]
 const BUNDLED_FFMPEG: &[u8] =
     include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ffmpeg/ffmpeg.exe"));
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const BUNDLED_FFMPEG: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ffmpeg/macos/arm64/ffmpeg"));
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const BUNDLED_FFMPEG: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ffmpeg/macos/x86_64/ffmpeg"));
 
 /// Tauri only sets the small window icon (title bar). The taskbar button and Alt+Tab use the
 /// big icon, so load the embedded icon resource at the system big-icon size and set it via
@@ -1826,11 +1833,17 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("无法定位应用数据目录：{e}"))?;
             std::fs::create_dir_all(&data_dir).ok();
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             {
                 if let Some(ffmpeg) = audio_export::ensure_bundled_ffmpeg(&data_dir, BUNDLED_FFMPEG) {
+                    startup_log(&format!("setup: bundled ffmpeg -> {}", ffmpeg.display()));
                     audio_export::set_bundled_ffmpeg_path(ffmpeg);
+                } else {
+                    startup_log("setup: bundled ffmpeg unavailable");
                 }
+            }
+            #[cfg(target_os = "windows")]
+            {
                 // Make Amber available in Explorer's "Open with" menu (per-user registry).
                 // Idempotent: skips the write when this executable is already registered.
                 if let Err(e) = shell_integration::register(false) {

@@ -1,8 +1,8 @@
 # 琥珀 Amber 使用说明
 
-> 版本 0.1.2 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2026-12-30
+> 版本 0.1.3 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2026-12-30
 
-> Windows 与 macOS 版界面和操作一致，差异只有系统相关部分：数据目录（`%APPDATA%` 与 `~/Library/Application Support`）、独占输出（仅 Windows WASAPI）、内置 FFmpeg（Windows 内嵌；macOS 需系统安装 ffmpeg 才能转码）与「打开方式」自动注册（Windows）。
+> Windows 与 macOS 版界面和操作一致，差异只有系统相关部分：数据目录（`%APPDATA%` 与 `~/Library/Application Support`）、独占输出（仅 Windows WASAPI）、内置 FFmpeg（Windows 与 macOS 均内嵌，macOS 按架构各带一份）与「打开方式」自动注册（Windows）。
 
 琥珀是一款**本地优先**的桌面音乐播放器：不需要账号、不联网也能完整使用；曲库索引、歌词、封面、播放历史都保存在你自己的电脑里，源文件只读，永不上传。
 
@@ -38,15 +38,15 @@
 
 | 包 | 说明 |
 | --- | --- |
-| `Amber_0.1.2_x64-setup.exe` | NSIS 安装版（推荐），按提示安装，缺失 WebView2 会自动补齐 |
-| `Amber_0.1.2_x64_zh-CN.msi` | MSI 安装包，适合批量部署 |
-| `Amber_0.1.2_x64_portable.exe` | 便携版，单个 exe，免安装 |
+| `Amber_0.1.3_x64-setup.exe` | NSIS 安装版（推荐），按提示安装，缺失 WebView2 会自动补齐 |
+| `Amber_0.1.3_x64_zh-CN.msi` | MSI 安装包，适合批量部署 |
+| `Amber_0.1.3_x64_portable.exe` | 便携版，单个 exe，免安装 |
 
 安装后从开始菜单或桌面快捷方式启动「琥珀 Amber」。
 
 ### macOS
 
-下载 `Amber_0.1.2_universal.dmg`（Intel 与 Apple Silicon 通用），打开后把 Amber 拖进「应用程序」。
+下载 `Amber_0.1.3_universal.dmg`（Intel 与 Apple Silicon 通用），打开后把 Amber 拖进「应用程序」。
 
 > **关于「Apple 无法验证 Amber.app」提示**：琥珀目前使用 ad-hoc 签名（没有 Apple 开发者证书，也未做公证），浏览器下载的文件都会带 quarantine 隔离标记，因此 macOS 会拦截首次打开。应用本身不含恶意代码，以下任一方法放行一次即可：
 
@@ -369,7 +369,7 @@ macOS    ~/Library/Application Support/app.amber.player/
 ### 12.3 FFmpeg 依赖
 
 - **Windows**：内置精简 FFmpeg 7.1，无需安装。导出向导会显示「内置 ffmpeg 已就绪（无需安装）」；也可在设置里指定自定义 ffmpeg 覆盖（查找顺序：自定义路径 → `AMBER_FFMPEG` 环境变量 → 程序旁 `ffmpeg.exe` / `ffmpeg\bin` / `bin` → 内置 → `PATH`）。
-- **macOS**：未内嵌，请先 `brew install ffmpeg`，或在设置中指定 ffmpeg 路径。
+- **macOS**：同样内置精简 FFmpeg 7.1（按 Intel / Apple Silicon 架构各一份，通用包自动取用匹配架构），首次启动释放到 `~/Library/Application Support/app.amber.player/bin/ffmpeg`，无需安装即可转码；导出向导同样显示「内置 ffmpeg 已就绪（无需安装）」，也可指定自定义 ffmpeg 覆盖。
 
 ---
 
@@ -507,7 +507,7 @@ macOS    ~/Library/Application Support/app.amber.player/
 琥珀目前是 ad-hoc 签名（没有 Apple 开发者证书，也未公证），浏览器下载的文件带 quarantine 隔离标记，首次打开必被拦截。三种放行方式：① 系统设置 → 隐私与安全性 → 「仍要打开」；② 终端执行 `xattr -dr com.apple.quarantine /Applications/Amber.app`；③ macOS 14 及更早可右键 → 打开 → 再点「打开」（macOS 15 已移除此入口）。放行一次后不会再提示。
 
 **Q：macOS 上转码导出失败？**
-macOS 版未内嵌 ffmpeg，请先 `brew install ffmpeg` 或在设置中指定自定义 ffmpeg 路径。原样导出（不解码不转码）不需要 ffmpeg。
+自 v0.1.3 起 macOS 版已内置 ffmpeg，正常无需另装。若导出向导提示未检测到 ffmpeg，可先查看启动日志（`~/Library/Application Support/app.amber.player/startup.log`）里是否有 `bundled ffmpeg` 记录，或在设置中指定自定义 ffmpeg 路径 / `brew install ffmpeg`。原样导出（不解码不转码）不需要 ffmpeg。
 
 **Q：Windows 上「打开方式」里没有琥珀？**
 到「设置 → 常规设置 → 打开方式」点「注册到打开方式」或「重新注册」；也可以把默认播放器指向琥珀。琥珀启动时会自动更新注册路径。
@@ -520,7 +520,7 @@ macOS 版未内嵌 ffmpeg，请先 `brew install ffmpeg` 或在设置中指定�
 
 ---
 
-*本说明基于 v0.1.2 的实际界面编写。界面细节可能随版本变化，以软件内实际显示为准。*
+*本说明基于 v0.1.3 的实际界面编写。界面细节可能随版本变化，以软件内实际显示为准。*
 
 ---
 

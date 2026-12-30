@@ -1,0 +1,70 @@
+name: 构建 macOS 内置 FFmpeg
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/build_bundled_ffmpeg_macos.sh"
+      - ".github/workflows/ffmpeg-macos.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查构建设备
+        run: |
+          uname -m
+          sw_vers
+          clang --version | head -1
+
+      - name: 构建音频专用 FFmpeg（${{ matrix.arch }}）
+        run: bash scripts/build_bundled_ffmpeg_macos.sh ${{ matrix.arch }}
+
+      - name: 冒烟测试（转码各格式）
+        run: |
+          set -euo pipefail
+          BIN="src-tauri/vendor/ffmpeg/macos/${{ matrix.arch }}/ffmpeg"
+          "$BIN" -version | head -1
+          "$BIN" -hide_banner -encoders | grep -E "libmp3lame|libopus|flac| aac |pcm_s16le"
+          python3 - "$RUNNER_TEMP/in.wav" <<'PY'
+          import math, struct, sys, wave
+          with wave.open(sys.argv[1], "wb") as w:
+              w.setnchannels(2)
+              w.setsampwidth(2)
+              w.setframerate(44100)
+              frames = b"".join(
+                  struct.pack("<hh", int(12000 * math.sin(2 * math.pi * 440 * i / 44100)),
+                              int(12000 * math.sin(2 * math.pi * 440 * i / 44100)))
+                  for i in range(44100)
+              )
+              w.writeframes(frames)
+          PY
+          "$BIN" -hide_banner -y -i "$RUNNER_TEMP/in.wav" -c:a libmp3lame -b:a 320k "$RUNNER_TEMP/out.mp3"
+          "$BIN" -hide_banner -y -i "$RUNNER_TEMP/in.wav" -c:a aac -b:a 192k "$RUNNER_TEMP/out.m4a"
+          "$BIN" -hide_banner -y -i "$RUNNER_TEMP/in.wav" -c:a flac "$RUNNER_TEMP/out.flac"
+          "$BIN" -hide_banner -y -i "$RUNNER_TEMP/in.wav" -c:a libopus -b:a 128k "$RUNNER_TEMP/out.opus"
+          "$BIN" -hide_banner -y -i "$RUNNER_TEMP/in.wav" -c:a pcm_s16le "$RUNNER_TEMP/out.wav"
+          ls -l "$RUNNER_TEMP"/out.*
+          for f in "$RUNNER_TEMP"/out.*; do "$BIN" -hide_banner -v error -i "$f" -c:a pcm_s16le "$RUNNER_TEMP/check.wav"; done
+          echo "smoke ok"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-macos-${{ matrix.arch }}
+          path: src-tauri/vendor/ffmpeg/macos/${{ matrix.arch }}/ffmpeg
+          if-no-files-found: error

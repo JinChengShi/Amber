@@ -1,13 +1,25 @@
-# Bundled FFmpeg (Windows)
+# Bundled FFmpeg (Windows & macOS)
 
-`ffmpeg.exe` in this folder is an **audio-only FFmpeg 7.1** build that Amber compiles into the
-Windows executable (`include_bytes!` in `src-tauri/src/lib.rs`). Users do not need to install
-FFmpeg: on first start Amber extracts the binary to
-`%APPDATA%\app.amber.player\bin\ffmpeg.exe` and uses it when no custom FFmpeg is configured.
+`ffmpeg.exe` (Windows) and `macos/<arch>/ffmpeg` (Apple Silicon / Intel) in this folder are
+**audio-only FFmpeg 7.1** builds that Amber compiles into the executable (`include_bytes!` in
+`src-tauri/src/lib.rs`). Users do not need to install FFmpeg: on first start Amber extracts the
+binary to `%APPDATA%\app.amber.player\bin\ffmpeg.exe` (Windows) or
+`~/Library/Application Support/app.amber.player/bin/ffmpeg` (macOS) and uses it when no custom
+FFmpeg is configured. Each macOS slice of the universal app embeds the binary for its own
+architecture.
 
-- **Size**: ~3.6 MB, statically linked (links only Windows system DLLs: kernel32, msvcrt,
+## macOS builds
+
+`macos/arm64/ffmpeg` and `macos/x86_64/ffmpeg` are produced natively by
+`scripts/build_bundled_ffmpeg_macos.sh` (same components and configure switches as Windows, with
+`--disable-x86asm` on Intel, linked against the macOS SDK plus static LAME / Opus, stripped and
+ad-hoc signed). CI rebuilds and smoke-tests both with `.github/workflows/ffmpeg-macos.yml`.
+
+## Windows build
+
+- **Windows size**: ~3.6 MB, statically linked (links only Windows system DLLs: kernel32, msvcrt,
   shell32, bcrypt).
-- **SHA-256**: `910ff4ca2bda656c61636dbcf648d53db00d616acf1b526a26c701f8d62d8db0`
+- **Windows SHA-256**: `910ff4ca2bda656c61636dbcf648d53db00d616acf1b526a26c701f8d62d8db0`
 - **Components**: FFmpeg 7.1 + libmp3lame (LAME 3.100) + libopus (Opus 1.5.2) + system zlib.
   No GPL components are enabled.
 - **Decoders / demuxers**: MP3, FLAC, WAV/W64, Ogg (Vorbis / Opus / FLAC), AAC & ALAC
@@ -19,6 +31,6 @@ FFmpeg: on first start Amber extracts the binary to
   for the volume multiplier and EBU R128 loudness normalization).
 - **License**: LGPL-2.1-or-later (see `COPYING.LGPLv2.1`); LAME is LGPL, Opus is BSD, zlib is
   zlib-licensed.
-- **Rebuild**: `scripts/build_bundled_ffmpeg.sh` downloads the three source tarballs and
+- **Rebuild (Windows)**: `scripts/build_bundled_ffmpeg.sh` downloads the three source tarballs and
   reproduces this binary byte-for-byte (same toolchain/config) so the executable can be
   relinked with a modified FFmpeg as required by the LGPL.
