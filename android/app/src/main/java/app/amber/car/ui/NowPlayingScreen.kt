@@ -1,5 +1,6 @@
 package app.amber.car.ui
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -20,12 +21,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -34,6 +38,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -79,6 +83,13 @@ import app.amber.car.lyrics.LyricsRepository
 import app.amber.car.lyrics.LyricsState
 import app.amber.car.playback.PlayerUiState
 import app.amber.car.playback.PlayerViewModel
+import app.amber.car.playback.SoundEffectPreset
+import app.amber.car.playback.SoundEffects
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -104,11 +115,20 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             CoverArt.load(context, path)?.asImageBitmap()
         }
     }
-    var tint by remember { mutableStateOf(Color(0xFF3A2A1E)) }
+    var palette by remember { mutableStateOf(DefaultPalette) }
     LaunchedEffect(cover) {
         val bmp = cover
-        tint = if (bmp != null) withContext(Dispatchers.Default) { averageColor(bmp) } else Color(0xFF3A2A1E)
+        palette = if (bmp != null) {
+            withContext(Dispatchers.Default) { coverPalette(bmp) }
+        } else {
+            DefaultPalette
+        }
     }
+    val prefs = remember {
+        context.getSharedPreferences(SoundEffects.PREFS, Context.MODE_PRIVATE)
+    }
+    var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
+    var showEffects by remember { mutableStateOf(false) }
 
     val trackKey = listOf(
         path.orEmpty(), player.title, player.artist, player.album, player.durationMs.toString(),
@@ -174,6 +194,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     BackHandler(enabled = createFor != null) { createFor = null }
     BackHandler(enabled = createFor == null && addTarget != null) { addTarget = null }
     BackHandler(enabled = createFor == null && addTarget == null && showQueue) { showQueue = false }
+    BackHandler(enabled = showEffects) { showEffects = false }
 
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -194,34 +215,25 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
-        // Dynamic backdrop: colour wash from the cover + enlarged blurred copy + dark gradient.
+        // Kugou-style backdrop: colours sampled from the cover itself (vivid hue near the top,
+        // falling off to a deep tinted black at the bottom) instead of displaying the cover image.
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    listOf(
-                        mix(tint, Color.Black, 0.50f),
-                        mix(tint, Ink, 0.72f),
-                        Ink,
-                    ),
+                    0.0f to palette.top,
+                    0.42f to palette.mid,
+                    1.0f to palette.bottom,
                 ),
             ),
         )
-        if (cover != null) {
-            Image(
-                bitmap = cover!!,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(56.dp).graphicsLayer { alpha = 0.30f },
-            )
-        }
+        // Gentle top sheen + bottom scrim keep the top bar and the lyrics legible.
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    listOf(
-                        Color.Black.copy(alpha = 0.18f),
-                        Ink.copy(alpha = 0.62f),
-                        Ink.copy(alpha = 0.88f),
-                    ),
+                    0.0f to Color.White.copy(alpha = 0.10f),
+                    0.30f to Color.Transparent,
+                    0.68f to Color.Transparent,
+                    1.0f to Ink.copy(alpha = 0.55f),
                 ),
             ),
         )
@@ -242,6 +254,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onBack = onBack,
                     onOpenQueue = { showQueue = true },
                     onCycleMode = onCycleMode,
+                    onOpenEffects = { showEffects = true },
+                    effectsOn = SoundEffects.find(effectId)?.id != "off",
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
                     onRetry = { retry++ },
                     vm = vm,
@@ -260,6 +274,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     onBack = onBack,
                     onOpenQueue = { showQueue = true },
                     onCycleMode = onCycleMode,
+                    onOpenEffects = { showEffects = true },
+                    effectsOn = SoundEffects.find(effectId)?.id != "off",
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
                     onRetry = { retry++ },
                     vm = vm,
@@ -327,6 +343,19 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             },
         )
     }
+
+    if (showEffects) {
+        EffectsDialog(
+            currentId = effectId,
+            onDismiss = { showEffects = false },
+            onPick = { id ->
+                prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
+                effectId = id
+                showEffects = false
+                notice = "音效：${SoundEffects.find(id)?.name ?: "原声"}"
+            },
+        )
+    }
 }
 
 @Composable
@@ -343,6 +372,8 @@ private fun WidePlayer(
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
     onCycleMode: () -> Unit,
+    onOpenEffects: () -> Unit,
+    effectsOn: Boolean,
     onAddToPlaylist: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
@@ -390,6 +421,8 @@ private fun WidePlayer(
                         vm = vm,
                         playFocus = playFocus,
                         onCycleMode = onCycleMode,
+                        onOpenEffects = onOpenEffects,
+                        effectsOn = effectsOn,
                         onAddToPlaylist = onAddToPlaylist,
                         hasTrack = hasTrack,
                     )
@@ -424,6 +457,8 @@ private fun CompactPlayer(
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
     onCycleMode: () -> Unit,
+    onOpenEffects: () -> Unit,
+    effectsOn: Boolean,
     onAddToPlaylist: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
@@ -472,6 +507,8 @@ private fun CompactPlayer(
             vm = vm,
             playFocus = playFocus,
             onCycleMode = onCycleMode,
+            onOpenEffects = onOpenEffects,
+            effectsOn = effectsOn,
             onAddToPlaylist = onAddToPlaylist,
             hasTrack = hasTrack,
             compact = true,
@@ -487,7 +524,7 @@ private fun PlayerTopBar(
     onOpenQueue: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        CircleButton("←", "返回", 46.dp, onBack)
+        CircleButton(AppIcons.ChevronDown, "收起播放页", 46.dp, onBack)
         Spacer(Modifier.width(12.dp))
         Text(
             "正在播放",
@@ -589,60 +626,64 @@ private fun TagChip(text: String) {
 @Composable
 private fun VinylDisc(cover: ImageBitmap?, size: Dp, rotationDeg: Float) {
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(
+        // The whole record — grooves, cover label and spindle hole — spins together, like Kugou.
+        Box(
             Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDeg },
+            contentAlignment = Alignment.Center,
         ) {
-            val r = this.size.minDimension / 2f
-            drawCircle(Color(0xFF070809), radius = r)
-            drawCircle(Color(0xFF1F2226), radius = r * 0.992f, style = Stroke(width = r * 0.012f))
-            for (i in 1..8) {
-                val rr = r * (0.60f + i * 0.044f)
-                if (rr < r * 0.975f) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.035f),
-                        radius = rr,
-                        style = Stroke(width = 1.1f),
+            Canvas(Modifier.fillMaxSize()) {
+                val r = this.size.minDimension / 2f
+                drawCircle(Color(0xFF070809), radius = r)
+                drawCircle(Color(0xFF1F2226), radius = r * 0.992f, style = Stroke(width = r * 0.012f))
+                for (i in 1..8) {
+                    val rr = r * (0.60f + i * 0.044f)
+                    if (rr < r * 0.975f) {
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.035f),
+                            radius = rr,
+                            style = Stroke(width = 1.1f),
+                        )
+                    }
+                }
+                drawArc(
+                    color = Color.White.copy(alpha = 0.055f),
+                    startAngle = -55f,
+                    sweepAngle = 38f,
+                    useCenter = true,
+                )
+                drawArc(
+                    color = Color.White.copy(alpha = 0.035f),
+                    startAngle = 125f,
+                    sweepAngle = 38f,
+                    useCenter = true,
+                )
+                drawCircle(Color(0xFF17191C), radius = r * 0.47f)
+                drawCircle(Color.White.copy(alpha = 0.08f), radius = r * 0.465f, style = Stroke(1.5f))
+            }
+            if (cover != null) {
+                Image(
+                    bitmap = cover,
+                    contentDescription = "专辑封面",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(size * 0.40f).clip(CircleShape),
+                )
+            } else {
+                Box(
+                    Modifier.size(size * 0.40f).clip(CircleShape).background(AmberSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "♪",
+                        color = Amber,
+                        fontSize = with(LocalDensity.current) { (size.value * 0.15f).sp },
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
-            drawArc(
-                color = Color.White.copy(alpha = 0.055f),
-                startAngle = -55f,
-                sweepAngle = 38f,
-                useCenter = true,
-            )
-            drawArc(
-                color = Color.White.copy(alpha = 0.035f),
-                startAngle = 125f,
-                sweepAngle = 38f,
-                useCenter = true,
-            )
-            drawCircle(Color(0xFF17191C), radius = r * 0.47f)
-            drawCircle(Color.White.copy(alpha = 0.08f), radius = r * 0.465f, style = Stroke(1.5f))
-        }
-        if (cover != null) {
-            Image(
-                bitmap = cover,
-                contentDescription = "专辑封面",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(size * 0.40f).clip(CircleShape),
-            )
-        } else {
             Box(
-                Modifier.size(size * 0.40f).clip(CircleShape).background(AmberSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "♪",
-                    color = Amber,
-                    fontSize = with(LocalDensity.current) { (size.value * 0.15f).sp },
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+                Modifier.size(size * 0.048f).clip(CircleShape).background(Color(0xFF08090A)),
+            )
         }
-        Box(
-            Modifier.size(size * 0.048f).clip(CircleShape).background(Color(0xFF08090A)),
-        )
     }
 }
 
@@ -700,6 +741,8 @@ private fun ControlsRow(
     vm: PlayerViewModel,
     playFocus: FocusRequester,
     onCycleMode: () -> Unit,
+    onOpenEffects: () -> Unit,
+    effectsOn: Boolean,
     onAddToPlaylist: () -> Unit,
     hasTrack: Boolean,
     compact: Boolean = false,
@@ -709,7 +752,11 @@ private fun ControlsRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
+            Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
+            EffectsIconButton(active = effectsOn, size = sideSize, onClick = onOpenEffects)
+        }
         Spacer(Modifier.weight(1f))
         BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 46.dp else 50.dp, hasTrack, vm::skipPrevious)
         Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
@@ -727,7 +774,7 @@ private fun ControlsRow(
 }
 
 @Composable
-private fun CircleButton(label: String, description: String, size: Dp, onClick: () -> Unit) {
+private fun CircleButton(icon: ImageVector, description: String, size: Dp, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
@@ -737,7 +784,12 @@ private fun CircleButton(label: String, description: String, size: Dp, onClick: 
         modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(label, color = TextMain, fontSize = 24.sp, lineHeight = 26.sp)
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = TextMain,
+                modifier = Modifier.size(size * 0.52f),
+            )
         }
     }
 }
@@ -812,6 +864,39 @@ fun PlayModeButton(
                 contentDescription = "播放模式：$label",
                 tint = tint,
                 modifier = Modifier.size(size * 0.48f),
+            )
+        }
+    }
+}
+
+/** Icon-only "sound effect" button; opens the effect chooser right on the player page. */
+@Composable
+private fun EffectsIconButton(active: Boolean, size: Dp, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = when {
+            focused -> FocusBg
+            active -> Amber.copy(alpha = 0.20f)
+            else -> Color.White.copy(alpha = 0.06f)
+        },
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            when {
+                focused -> if (active) TextMain else Amber
+                active -> Amber.copy(alpha = 0.70f)
+                else -> Color.White.copy(alpha = 0.14f)
+            },
+        ),
+        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = AppIcons.Tune,
+                contentDescription = if (active) "音效：已开启，点击更换" else "音效：原声，点击设置",
+                tint = if (active) Amber else TextMain.copy(alpha = 0.82f),
+                modifier = Modifier.size(size * 0.46f),
             )
         }
     }
@@ -1313,44 +1398,287 @@ private fun AddToPlaylistDialog(
     }
 }
 
+// ------------------------------------------------------------------ sound effect chooser
+
+@Composable
+private fun EffectsDialog(
+    currentId: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val current = SoundEffects.find(currentId) ?: SoundEffects.OFF
+    val scrollState = rememberScrollState()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(160)
+        runCatching { firstFocus.requestFocus() }
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val maxPanelHeight = maxHeight * 0.88f
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Surface1,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 760.dp)
+                .heightIn(max = maxPanelHeight),
+        ) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "选择音效",
+                            color = TextMain,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "当前：${current.name} · ${current.desc}",
+                            color = TextMain.copy(alpha = 0.58f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("关闭", color = TextMain.copy(alpha = 0.80f), fontSize = 14.sp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false)
+                        .verticalScroll(scrollState).tvDpadScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SoundEffects.all.chunked(2).forEachIndexed { rowIndex, row ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            row.forEachIndexed { colIndex, fx ->
+                                val isFirst = rowIndex == 0 && colIndex == 0
+                                EffectOption(
+                                    fx = fx,
+                                    selected = fx.id == current.id,
+                                    modifier = Modifier.weight(1f).then(
+                                        if (isFirst) Modifier.focusRequester(firstFocus) else Modifier,
+                                    ),
+                                    onClick = { onPick(fx.id) },
+                                )
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "音效通过系统均衡器 / 低音增强 / 环绕 / 混响实时处理，选择后立即生效。",
+                        color = TextMain.copy(alpha = 0.45f),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EffectOption(
+    fx: SoundEffectPreset,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            focused -> FocusBg
+            selected -> Amber.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.05f)
+        },
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            when {
+                focused -> Amber
+                selected -> Amber.copy(alpha = 0.65f)
+                else -> Color.White.copy(alpha = 0.10f)
+            },
+        ),
+        modifier = modifier.height(66.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    fx.name,
+                    color = if (selected) Amber else TextMain,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (selected) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = AppIcons.Check,
+                        contentDescription = "当前音效",
+                        tint = Amber,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                fx.desc,
+                color = TextMain.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 // ------------------------------------------------------------------ helpers
 
-private fun mix(a: Color, b: Color, fraction: Float): Color = Color(
-    red = a.red + (b.red - a.red) * fraction,
-    green = a.green + (b.green - a.green) * fraction,
-    blue = a.blue + (b.blue - a.blue) * fraction,
-    alpha = 1f,
+private data class CoverPalette(val top: Color, val mid: Color, val bottom: Color)
+
+private val DefaultPalette = CoverPalette(
+    top = Color(0xFF6B3F22),
+    mid = Color(0xFF35210F),
+    bottom = Color(0xFF120C08),
 )
 
-private fun averageColor(bitmap: ImageBitmap): Color {
-    val bmp = runCatching { bitmap.asAndroidBitmap() }.getOrNull() ?: return Color(0xFF3A2A1E)
+/** Picks a vivid cover colour (saturation-weighted hue mean) and builds a Kugou-style wash. */
+private fun coverPalette(bitmap: ImageBitmap): CoverPalette {
+    val bmp = runCatching { bitmap.asAndroidBitmap() }.getOrNull() ?: return DefaultPalette
+    val stepX = maxOf(1, bmp.width / 24)
+    val stepY = maxOf(1, bmp.height / 24)
+    var sumX = 0.0
+    var sumY = 0.0
+    var sumS = 0.0
+    var sumV = 0.0
+    var weight = 0.0
+    var y = stepY / 2
+    while (y < bmp.height) {
+        var x = stepX / 2
+        while (x < bmp.width) {
+            val px = bmp.getPixel(x, y)
+            if (((px ushr 24) and 0xFF) > 32) {
+                val r = ((px shr 16) and 0xFF) / 255f
+                val g = ((px shr 8) and 0xFF) / 255f
+                val b = (px and 0xFF) / 255f
+                val max = maxOf(r, g, b)
+                val min = minOf(r, g, b)
+                val v = max
+                val s = if (max > 0f) (max - min) / max else 0f
+                // Ignore near-black and near-grey pixels: they carry no usable hue.
+                if (v >= 0.18f && s >= 0.12f) {
+                    val delta = max - min
+                    val h = when (max) {
+                        r -> 60f * (((g - b) / delta) % 6f)
+                        g -> 60f * (((b - r) / delta) + 2f)
+                        else -> 60f * (((r - g) / delta) + 4f)
+                    }
+                    val w = s * v
+                    val rad = h * PI / 180.0
+                    sumX += w * cos(rad)
+                    sumY += w * sin(rad)
+                    sumS += s * w
+                    sumV += v * w
+                    weight += w
+                }
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    if (weight <= 0.0) {
+        // Fallback: derive a dull hue from the plain average of the cover.
+        val avg = averageRgb(bmp) ?: return DefaultPalette
+        return buildPalette(
+            hue = avg.first,
+            sat = avg.second,
+            value = avg.third,
+        )
+    }
+    var hue = atan2(sumY, sumX) * 180.0 / PI
+    if (hue < 0) hue += 360.0
+    return buildPalette(
+        hue = hue.toFloat(),
+        sat = (sumS / weight).toFloat(),
+        value = (sumV / weight).toFloat(),
+    )
+}
+
+private fun buildPalette(hue: Float, sat: Float, value: Float): CoverPalette {
+    val topSat = sat.coerceIn(0.32f, 0.80f)
+    val topVal = (value * 0.85f + 0.16f).coerceIn(0.42f, 0.84f)
+    val midVal = (value * 0.52f).coerceIn(0.22f, 0.46f)
+    val bottomVal = 0.09f
+    return CoverPalette(
+        top = hsvToColor(hue, topSat, topVal),
+        mid = hsvToColor(hue, (topSat * 0.92f).coerceIn(0.28f, 0.78f), midVal),
+        bottom = hsvToColor(hue, (topSat * 0.75f).coerceIn(0.20f, 0.62f), bottomVal),
+    )
+}
+
+private fun averageRgb(bmp: android.graphics.Bitmap): Triple<Float, Float, Float>? {
     val stepX = maxOf(1, bmp.width / 16)
     val stepY = maxOf(1, bmp.height / 16)
-    var r = 0L
-    var g = 0L
-    var b = 0L
+    var r = 0.0
+    var g = 0.0
+    var b = 0.0
     var n = 0L
     var y = stepY / 2
     while (y < bmp.height) {
         var x = stepX / 2
         while (x < bmp.width) {
             val px = bmp.getPixel(x, y)
-            val alpha = (px ushr 24) and 0xFF
-            if (alpha > 32) {
-                r += (px shr 16) and 0xFF
-                g += (px shr 8) and 0xFF
-                b += px and 0xFF
+            if (((px ushr 24) and 0xFF) > 32) {
+                r += ((px shr 16) and 0xFF) / 255.0
+                g += ((px shr 8) and 0xFF) / 255.0
+                b += (px and 0xFF) / 255.0
                 n++
             }
             x += stepX
         }
         y += stepY
     }
-    if (n == 0L) return Color(0xFF3A2A1E)
-    return Color(
-        red = (r / n).toFloat() / 255f,
-        green = (g / n).toFloat() / 255f,
-        blue = (b / n).toFloat() / 255f,
-        alpha = 1f,
-    )
+    if (n == 0L) return null
+    val rf = (r / n).toFloat()
+    val gf = (g / n).toFloat()
+    val bf = (b / n).toFloat()
+    val max = maxOf(rf, gf, bf)
+    val min = minOf(rf, gf, bf)
+    val delta = max - min
+    val s = if (max > 0f) delta / max else 0f
+    val h = when {
+        delta == 0f -> 28f
+        max == rf -> 60f * (((gf - bf) / delta) % 6f)
+        max == gf -> 60f * (((bf - rf) / delta) + 2f)
+        else -> 60f * (((rf - gf) / delta) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+    return Triple(h, s, max)
+}
+
+private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
+    val h = ((hue % 360f) + 360f) % 360f
+    val c = value * sat
+    val hp = h / 60f
+    val x = c * (1f - abs(hp % 2f - 1f))
+    val m = value - c
+    val (r1, g1, b1) = when (hp.toInt()) {
+        0 -> Triple(c, x, 0f)
+        1 -> Triple(x, c, 0f)
+        2 -> Triple(0f, c, x)
+        3 -> Triple(0f, x, c)
+        4 -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color((r1 + m).coerceIn(0f, 1f), (g1 + m).coerceIn(0f, 1f), (b1 + m).coerceIn(0f, 1f), 1f)
 }

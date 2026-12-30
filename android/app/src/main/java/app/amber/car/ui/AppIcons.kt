@@ -302,4 +302,13 @@ object AppIcons {
             close()
         }
     }
+
+    /** Collapse / close the player: a downward chevron (like Kugou's "v" button). */
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("ChevronDown", width = 2.4f) {
+            moveTo(5.5f, 9f)
+            lineTo(12f, 15.5f)
+            lineTo(18.5f, 9f)
+        }
+    }
 }
