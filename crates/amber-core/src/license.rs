@@ -97,6 +97,10 @@ pub struct LicenseStatus {
 pub enum Feature {
     AudioExport,
     TagWrite,
+    OnlineLyrics,
+    OnlineImages,
+    PlaylistIo,
+    UnlockExport,
 }
 
 impl Feature {
@@ -104,6 +108,10 @@ impl Feature {
         match self {
             Feature::AudioExport => "音频转码与批量导出",
             Feature::TagWrite => "批量标签编辑",
+            Feature::OnlineLyrics => "在线歌词",
+            Feature::OnlineImages => "在线搜索专辑 / 艺人图片",
+            Feature::PlaylistIo => "歌单导入与导出",
+            Feature::UnlockExport => "加密音乐解锁与导出",
         }
     }
 }
@@ -497,6 +505,13 @@ pub fn require(db: &Db, machine_code: &str, feature: Feature) -> Result<(), Stri
     require_with(&LICENSE_PUBKEY, db, machine_code, feature)
 }
 
+/// Whether `feature` is usable on this machine right now (activated or inside the trial).
+/// For callers that degrade gracefully instead of returning an error (online lookups).
+pub fn feature_allowed(db: &Db, machine_code: &str, feature: Feature) -> bool {
+    let st = status(db, machine_code, now_ms());
+    feature_unlocked(&st, feature)
+}
+
 fn require_with(pubkey: &[u8; 32], db: &Db, machine_code: &str, feature: Feature) -> Result<(), String> {
     let st = status_with(pubkey, db, machine_code, now_ms());
     if feature_unlocked(&st, feature) {
@@ -672,7 +687,7 @@ mod tests {
         let t0: i64 = 1_790_000_000_000; // ms
         let day = 86_400_000i64;
 
-        // First run starts the trial.
+        // First run starts the trial; every Pro feature works inside the trial.
         let pk = test_pubkey();
         let st = status_with(&pk, &db, &mc, t0);
         assert_eq!(st.state, "trial");
@@ -680,6 +695,17 @@ mod tests {
         assert_eq!(st.trial_days_left, TRIAL_DAYS);
         assert!(st.key_error.is_empty());
         assert_eq!(st.machine_code, mc);
+        for feature in [
+            Feature::AudioExport,
+            Feature::TagWrite,
+            Feature::OnlineLyrics,
+            Feature::OnlineImages,
+            Feature::PlaylistIo,
+            Feature::UnlockExport,
+        ] {
+            let st = status_with(&pk, &db, &mc, t0 + 1000);
+            assert!(feature_unlocked(&st, feature), "{feature:?} must work during the trial");
+        }
 
         // Winding the clock back does not extend the trial.
         let back = status_with(&pk, &db, &mc, t0 - 3 * day);
@@ -700,7 +726,18 @@ mod tests {
         let err = require_with(&pk, &db, &mc, Feature::AudioExport).unwrap_err();
         assert!(err.contains("音频转码与批量导出"), "{err}");
         assert!(err.contains("授权激活"), "{err}");
-        assert!(require_with(&pk, &db, &mc, Feature::TagWrite).is_err());
+        for (feature, label) in [
+            (Feature::TagWrite, "批量标签编辑"),
+            (Feature::OnlineLyrics, "在线歌词"),
+            (Feature::OnlineImages, "在线搜索专辑 / 艺人图片"),
+            (Feature::PlaylistIo, "歌单导入与导出"),
+            (Feature::UnlockExport, "加密音乐解锁与导出"),
+        ] {
+            let err = require_with(&pk, &db, &mc, feature).unwrap_err();
+            assert!(err.contains(label), "{feature:?}: {err}");
+            let st = status_with(&pk, &db, &mc, ended);
+            assert!(!feature_unlocked(&st, feature), "{feature:?} must be locked after the trial");
+        }
 
         // A key bound to another machine is rejected and never stored.
         let mut other = base_payload();
@@ -734,12 +771,17 @@ mod tests {
         assert!(st.key_error.is_empty());
         assert!(require_with(&pk, &db, &mc, Feature::AudioExport).is_ok());
         assert!(require_with(&pk, &db, &mc, Feature::TagWrite).is_ok());
+        assert!(require_with(&pk, &db, &mc, Feature::OnlineLyrics).is_ok());
+        assert!(require_with(&pk, &db, &mc, Feature::OnlineImages).is_ok());
+        assert!(require_with(&pk, &db, &mc, Feature::PlaylistIo).is_ok());
+        assert!(require_with(&pk, &db, &mc, Feature::UnlockExport).is_ok());
 
         // Removing the key returns to the expired state (trial does not restart).
         let st = remove_with(&pk, &db, &mc, ended + 2000);
         assert_eq!(st.state, "expired");
         assert!(!st.pro);
         assert!(st.key_error.is_empty());
+        assert!(require_with(&pk, &db, &mc, Feature::PlaylistIo).is_err());
 
         // Clock rollback after expiry cannot revive the trial.
         let st = status_with(&pk, &db, &mc, t0 + 1000);

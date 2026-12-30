@@ -124,6 +124,20 @@ fn e2s<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Whether a Pro feature is usable on this machine right now (activated or inside the 7-day
+/// trial). Used where a free user should degrade gracefully instead of getting an error
+/// (online lookups fall back to local/cached data).
+fn pro_feature_allowed(state: &AppState, feature: amber_core::license::Feature) -> bool {
+    let db = state.amber.db.lock().unwrap();
+    amber_core::license::feature_allowed(&db, &licensing::machine_code(), feature)
+}
+
+/// Blocks a Pro-only command with the standard message (expired trial / not activated).
+fn require_pro(state: &AppState, feature: amber_core::license::Feature) -> Result<(), String> {
+    let db = state.amber.db.lock().unwrap();
+    amber_core::license::require(&db, &licensing::machine_code(), feature)
+}
+
 fn normalize_folder(path: &str) -> PathBuf {
     let trimmed = path.trim().trim_matches('"');
     let p = PathBuf::from(trimmed);
@@ -357,7 +371,8 @@ async fn get_artist_image(
 ) -> CmdResult<ArtistImage> {
     // Network lookup is blocking; keep it off the async runtime's worker threads.
     let amber = state.amber.clone();
-    let allow_online = allow_online.unwrap_or(true);
+    // 在线搜索歌手图片是专业版功能；免费版仍会返回已缓存到本机的照片。
+    let allow_online = allow_online.unwrap_or(true) && pro_feature_allowed(&state, amber_core::license::Feature::OnlineImages);
     let force_refresh = force_refresh.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         Amber::resolve_artist_image(&amber.db, &artist, allow_online, force_refresh).map_err(e2s)
@@ -463,6 +478,7 @@ async fn export_playlist(
     state: State<'_, AppState>,
     req: amber_core::playlist_io::ExportRequest,
 ) -> CmdResult<amber_core::playlist_io::ExportResult> {
+    require_pro(&state, amber_core::license::Feature::PlaylistIo)?;
     let db = state.amber.db.lock().unwrap();
     amber_core::playlist_io::export_playlist(&db, &req).map_err(e2s)
 }
@@ -472,6 +488,7 @@ async fn preview_playlist_import(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> CmdResult<Vec<amber_core::playlist_io::ImportFilePreview>> {
+    require_pro(&state, amber_core::license::Feature::PlaylistIo)?;
     let db = state.amber.db.lock().unwrap();
     Ok(amber_core::playlist_io::preview_import(&db, &paths))
 }
@@ -481,6 +498,7 @@ async fn import_playlist_files(
     state: State<'_, AppState>,
     req: amber_core::playlist_io::ImportRequest,
 ) -> CmdResult<Vec<amber_core::playlist_io::ImportOutcome>> {
+    require_pro(&state, amber_core::license::Feature::PlaylistIo)?;
     let db = state.amber.db.lock().unwrap();
     Ok(amber_core::playlist_io::import_files(&db, &req))
 }
@@ -1319,6 +1337,7 @@ async fn unlock_export(
     state: State<'_, AppState>,
     req: amber_core::unlock::tool::UnlockExportRequest,
 ) -> CmdResult<amber_core::unlock::tool::UnlockExportResult> {
+    require_pro(&state, amber_core::license::Feature::UnlockExport)?;
     let data_dir = state.amber.db.lock().unwrap().data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || amber_core::unlock::tool::export_one(&data_dir, &req))
         .await
@@ -1602,13 +1621,20 @@ async fn get_lyrics(
     // `resolve_lyrics` may perform blocking HTTP requests (online sources), so it must
     // never run on the async runtime's worker threads.
     let amber = state.amber.clone();
-    let allow_online = allow_online.unwrap_or(true);
+    let requested_online = allow_online.unwrap_or(true);
+    // 在线歌词是专业版功能：免费版只查内嵌 / 同目录 .lrc / .krc 与本机缓存。
+    let online_locked = requested_online && !pro_feature_allowed(&state, amber_core::license::Feature::OnlineLyrics);
+    let allow_online = requested_online && !online_locked;
     let force_refresh = force_refresh.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut doc = tauri::async_runtime::spawn_blocking(move || {
         Amber::resolve_lyrics(&amber.db, track_id, allow_online, force_refresh).map_err(e2s)
     })
     .await
-    .map_err(|e| format!("歌词查找任务异常：{e}"))?
+    .map_err(|e| format!("歌词查找任务异常：{e}"))??;
+    if online_locked && doc.lines.is_empty() && doc.message.as_deref() == Some("本地没有歌词") {
+        doc.message = Some("在线歌词是专业版功能，7 天试用已结束，当前未激活。请到「设置 → 授权激活」输入激活码；本地歌词与手动导入不受影响。".into());
+    }
+    Ok(doc)
 }
 
 fn save_manual_lyrics(state: &AppState, track_id: i64, raw: &str) -> CmdResult<LyricsDoc> {

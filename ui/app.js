@@ -1188,7 +1188,8 @@ const SKIP_ARTIST_NAMES = new Set([
 ]);
 
 function artistImagesEnabled() {
-  return S.settings.online_artist_images !== '0';
+  // 在线搜索歌手照片是专业版功能；免费版仍会显示已缓存到本机的照片。
+  return proUnlocked() && S.settings.online_artist_images !== '0';
 }
 
 let artistIO = null;
@@ -2308,8 +2309,8 @@ function licenseTabHTML() {
   const stateHint = activated
     ? '已激活专业版，所有专业功能可用。如需更换激活码，在下方输入新的激活码并点击「激活新激活码」。'
     : lic.state === 'trial'
-      ? '专业功能（音频转码与批量导出、批量标签编辑）正在免费试用，试用结束后输入激活码即可继续使用。'
-      : '专业功能试用已结束，输入激活码后即可继续使用；曲库、播放、歌词、音效与歌单等免费功能不受影响。';
+      ? '专业功能（在线歌词、在线搜索专辑 / 艺人图片、音乐导出、歌单导入导出、批量标签编辑）正在免费试用，试用结束后输入激活码即可继续使用。'
+      : '专业功能试用已结束，输入激活码后即可继续使用；本地曲库、播放、本地歌词、音效与歌单管理等免费功能不受影响。';
   const actionRow = activated ? `<button class="btn ghost" data-action="license-remove">移除本机激活</button>` : '';
   return `<div class="cards">
     <div class="card">
@@ -2337,18 +2338,21 @@ function licenseTabHTML() {
           <div class="lic-feat-title">免费版（永久可用）</div>
           <ul>
             <li>本地曲库扫描，专辑 / 艺人 / 流派浏览与搜索</li>
-            <li>本地与加密音频播放、歌词与桌面歌词</li>
+            <li>本地与加密音频播放、本地歌词（内嵌 / 同目录 .lrc / .krc / 手动导入）与桌面歌词</li>
             <li>10 段均衡器、音效、可视化与皮肤</li>
-            <li>歌单管理、收藏、最近播放、曲库医生</li>
-            <li>加密音乐解密缓存与解锁导出页</li>
+            <li>歌单新建与管理、收藏、最近播放、曲库医生</li>
+            <li>加密音乐解密缓存与导入曲库</li>
           </ul>
         </div>
         <div class="lic-feat">
           <div class="lic-feat-title">专业版（激活后 / 7 天试用期内）</div>
           <ul>
-            <li>音频转码与批量导出（原样复制或转成 MP3、AAC、FLAC、Opus、WAV，可改写导出文件的标签与封面）</li>
+            <li>在线歌词（QQ 音乐 / 酷狗 / 网易云 / LRCLIB）</li>
+            <li>在线搜索专辑 / 艺人图片（自动搜索并获取歌手照片）</li>
+            <li>音乐导出：音频转码与批量导出（原样复制或转成 MP3、AAC、FLAC、Opus、WAV，可改写导出文件的标签与封面）</li>
+            <li>加密音乐解锁导出（解密为可播放的明文文件，或转为 MP3 / FLAC / WAV）</li>
+            <li>歌单导入与导出（M3U8 / JSON / CSV）</li>
             <li>批量标签编辑（写回标签与封面并同步曲库）</li>
-            <li>后续新增的专业功能</li>
           </ul>
         </div>
       </div>
@@ -2369,7 +2373,7 @@ function proLockedPage(title, desc) {
       <div class="lic-locked-ic">${icon('lock', 26)}</div>
       <h3>${esc(title)} · 专业版功能</h3>
       <p class="card-desc">${esc(desc)}</p>
-      <p class="card-desc">${esc(why)}输入激活码后即可使用，曲库、播放、歌词、音效与歌单等免费功能不受影响。</p>
+      <p class="card-desc">${esc(why)}输入激活码后即可使用，本地曲库、播放、本地歌词、音效与歌单管理等免费功能不受影响。</p>
       <div class="hero-actions" style="margin-top:12px">
         <button class="btn primary" data-action="go-license">${icon('key', 16)} 前往授权激活</button>
       </div>
@@ -2383,7 +2387,7 @@ async function ensurePro(featureLabel) {
   const extra = lic.keyError ? `（已保存的激活码未生效：${lic.keyError}）` : '';
   const ok = await confirmDialog({
     title: `「${featureLabel}」是专业版功能`,
-    desc: `专业功能试用已结束，当前未激活。${extra}输入激活码后即可继续使用，曲库、播放、歌词与歌单等免费功能不受影响。`,
+    desc: `专业功能试用已结束，当前未激活。${extra}输入激活码后即可继续使用，本地曲库、播放、本地歌词、音效与歌单管理等免费功能不受影响。`,
     okText: '去激活',
     cancelText: '暂不',
   });
@@ -2705,14 +2709,17 @@ function scTabHTML() {
 // ---- 歌词与联网
 
 function networkTabHTML() {
-  const online = S.settings.online_lyrics_enabled === '1';
-  const artistPhotos = S.settings.online_artist_images !== '0';
+  const pro = proUnlocked();
+  const online = pro && S.settings.online_lyrics_enabled === '1';
+  const artistPhotos = pro && S.settings.online_artist_images !== '0';
+  const proTag = pro ? '' : '<span class="nav-badge">专业版</span>';
   return `<div class="cards">
     <div class="card">
       <h3>${icon('lyrics', 18)} 歌词与联网</h3>
+      ${pro ? '' : `<p class="card-desc">${icon('lock', 14)} 在线歌词与在线搜索专辑 / 艺人图片是专业版功能，7 天试用期内可用；试用结束后输入激活码即可继续使用。</p>`}
       <div class="setting-row">
         <div class="sr-main">
-          <div class="sr-title">播放时自动在线查找缺失歌词</div>
+          <div class="sr-title">播放时自动在线查找缺失歌词${proTag}</div>
           <div class="sr-desc">仅当本地（内嵌、同目录 .lrc / .krc）没有歌词时，同时向 QQ 音乐、酷狗、网易云音乐、LRCLIB 查询并采用最先匹配到的结果。只发送曲名、艺人、专辑、时长；不发送音频文件、账号、Cookie 或设备标识。结果只保存在本机缓存，不改源文件。<br/>QQ 音乐、酷狗与网易云音乐为非官方接口，可能随时失效或调整；适配层可单独停用。LRCLIB 为公开接口。</div>
         </div>
         <div class="sr-side"><button class="switch ${online ? 'on' : ''}" data-action="toggle-online" role="switch" aria-checked="${online}" aria-label="在线查找歌词"></button></div>
@@ -2726,7 +2733,7 @@ function networkTabHTML() {
       </div>
       <div class="setting-row">
         <div class="sr-main">
-          <div class="sr-title">自动获取歌手照片</div>
+          <div class="sr-title">自动搜索并获取歌手照片${proTag}</div>
           <div class="sr-desc">打开艺人列表或艺人页时，按歌手名向 QQ 音乐搜索并下载头像（只发送歌手名），压缩后缓存在本机；找不到匹配时保留首字母头像。关闭后不再发起新的查询，已经缓存的照片仍会显示。</div>
         </div>
         <div class="sr-side"><button class="switch ${artistPhotos ? 'on' : ''}" data-action="toggle-artist-images" role="switch" aria-checked="${artistPhotos}" aria-label="自动获取歌手照片"></button></div>
@@ -2958,7 +2965,10 @@ function lyricsPanelHTML(track) {
       <button class="icon-btn" data-action="paste-lyrics" title="粘贴歌词">${icon('clipboard', 17)}</button>
     </div>`;
   if (loading && !hasLines) {
-    return `<div class="lyrics-panel">${head}<div class="lyrics-empty"><span class="spinner"></span><h3>正在找歌词…</h3><p>先查内嵌与同目录 .lrc / .krc，没有时再同时向 QQ 音乐、酷狗、网易云音乐、LRCLIB 在线查找。</p></div></div>`;
+    const loadingHint = proUnlocked()
+      ? '先查内嵌与同目录 .lrc / .krc，没有时再同时向 QQ 音乐、酷狗、网易云音乐、LRCLIB 在线查找。'
+      : '正在查找内嵌与同目录 .lrc / .krc 歌词…';
+    return `<div class="lyrics-panel">${head}<div class="lyrics-empty"><span class="spinner"></span><h3>正在找歌词…</h3><p>${loadingHint}</p></div></div>`;
   }
   if (!hasLines) {
     const msg = doc?.message || '可以手动找一次，或导入本地的 .lrc / .krc 文件、粘贴已有歌词。';
@@ -2970,6 +2980,7 @@ function lyricsPanelHTML(track) {
         <button class="btn primary sm" data-action="refresh-lyrics">${icon('search', 15)} 查找歌词</button>
         <button class="btn soft sm" data-action="import-lyrics">${icon('fileText', 15)} 导入 .lrc</button>
         <button class="btn soft sm" data-action="paste-lyrics">${icon('clipboard', 15)} 粘贴歌词</button>
+        ${!proUnlocked() ? `<button class="btn ghost sm" data-action="go-license">${icon('key', 15)} 激活专业版解锁在线歌词</button>` : ''}
       </div>
     </div></div>`;
   }
@@ -6098,6 +6109,7 @@ async function openAudioExportForRoute(quiet = false) {
 }
 
 async function openExportModal(opts = {}) {
+  if (!(await ensurePro('歌单导出'))) return;
   let { playlistId = null, trackIds = null, name = '' } = opts;
   let tracks = [];
   let pendingCount = 0;
@@ -6354,6 +6366,7 @@ function showImportOutcomes(outcomes, routeView) {
 }
 
 async function openImportFlow(inputPaths) {
+  if (!(await ensurePro('歌单导入'))) return;
   let paths = Array.isArray(inputPaths) ? inputPaths : [];
   if (!paths.length) {
     paths = await api.pickPlaylistFiles();
@@ -6640,6 +6653,7 @@ function updateUnlockProgressDom() {
 async function runUnlockExport(paths) {
   const u = S.unlock;
   if (!paths || !paths.length || u.busy) return;
+  if (!(await ensurePro('加密音乐解锁与导出'))) return;
   const ekey = (u.ekey || '').trim();
   const format = ['mp3', 'flac', 'wav'].includes(u.format) ? u.format : 'original';
   const destDir = (u.destDir || '').trim();
@@ -6859,7 +6873,12 @@ function renderScanHud() {
 }
 
 async function toggleOnlineLyricsFlow() {
-  const currentlyOn = S.settings.online_lyrics_enabled === '1';
+  const pro = proUnlocked();
+  const currentlyOn = pro && S.settings.online_lyrics_enabled === '1';
+  if (!currentlyOn && !pro) {
+    await ensurePro('在线歌词');
+    return;
+  }
   if (!currentlyOn) {
     const ok = await confirmDialog({
       title: '开启在线查找歌词？',
@@ -7745,7 +7764,13 @@ async function handleAction(action, el, e) {
         await toggleOnlineLyricsFlow();
         break;
       case 'toggle-artist-images': {
-        const next = !artistImagesEnabled();
+        const pro = proUnlocked();
+        const currentlyOn = pro && S.settings.online_artist_images !== '0';
+        if (!currentlyOn && !pro) {
+          await ensurePro('在线搜索专辑 / 艺人图片');
+          break;
+        }
+        const next = !currentlyOn;
         try {
           await api.setSetting('online_artist_images', next ? '1' : '0');
           S.settings.online_artist_images = next ? '1' : '0';
