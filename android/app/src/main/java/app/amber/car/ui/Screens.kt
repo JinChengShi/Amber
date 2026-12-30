@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import app.amber.car.R
+import app.amber.car.data.LibraryGroups
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
 import app.amber.car.data.Track
@@ -128,9 +129,9 @@ fun PermissionScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         if (tvFirst) {
-                            "读取本机与 U 盘里的音乐。许可证完全离线校验；只有在线歌词需要联网，不上传本地文件。"
+                            "读取本机与 U 盘里的音乐。许可证完全离线校验；只有在线歌词与歌手照片需要联网，不上传本地文件。"
                         } else {
-                            "读取本机、U 盘与存储卡里的音频和歌单（.m3u / .m3u8）。许可证完全离线校验；只有在线歌词需要联网，不上传本地文件。"
+                            "读取本机、U 盘与存储卡里的音频和歌单（.m3u / .m3u8）。许可证完全离线校验；只有在线歌词与歌手照片需要联网，不上传本地文件。"
                         },
                         color = TextMain,
                         fontSize = 16.sp,
@@ -256,10 +257,24 @@ fun DetailPane(
     likedPaths: Set<String> = emptySet(),
     onToggleLike: ((Track) -> Unit)? = null,
     onClearRecent: (() -> Unit)? = null,
+    tabBar: (@Composable () -> Unit)? = null,
+    searchable: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val tv = LocalTvMode.current
     val backFocus = remember { FocusRequester() }
+    val firstRowFocus = remember { FocusRequester() }
+    var query by remember(playlist.id) { mutableStateOf("") }
+    val trimmedQuery = query.trim()
+    // Pair each visible track with its index in the full playlist so playback / highlighting
+    // still refer to the original queue positions while searching.
+    val filtered = remember(playlist.tracks, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            playlist.tracks.withIndex().toList()
+        } else {
+            playlist.tracks.withIndex().filter { (_, track) -> LibraryGroups.trackMatches(track, trimmedQuery) }
+        }
+    }
     LaunchedEffect(playlist.id, playlist.kind, showBack, tv) {
         if (tv && showBack) {
             delay(180)
@@ -295,6 +310,10 @@ fun DetailPane(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            if (tabBar != null) {
+                Spacer(Modifier.height(6.dp))
+                tabBar()
             }
             Spacer(Modifier.height(14.dp))
             FlowRow(
@@ -337,7 +356,17 @@ fun DetailPane(
                     PlaylistKind.RECENT -> if (onClearRecent != null && playlist.tracks.isNotEmpty()) {
                         SoftButton("清空记录", onClick = onClearRecent, danger = true)
                     }
+                    PlaylistKind.GROUP -> Unit
                 }
+            }
+            if (searchable && playlist.tracks.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                ListSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "搜索歌名、艺人或专辑",
+                    onLeaveField = { runCatching { firstRowFocus.requestFocus() } },
+                )
             }
         }
         HorizontalDivider(color = Hairline)
@@ -356,6 +385,7 @@ fun DetailPane(
                         playlist.kind == PlaylistKind.M3U -> "这个 U 盘歌单里没有可播放的歌曲"
                         playlist.kind == PlaylistKind.LIKED -> "还没有喜欢的歌曲"
                         playlist.kind == PlaylistKind.RECENT -> "还没有播放记录"
+                        playlist.kind == PlaylistKind.GROUP -> "这个分类里没有歌曲"
                         else -> "还没有发现歌曲"
                     },
                     style = MaterialTheme.typography.titleMedium,
@@ -367,6 +397,7 @@ fun DetailPane(
                         playlist.kind == PlaylistKind.USER -> "点「选择歌曲」把喜欢的歌加进来。"
                         playlist.kind == PlaylistKind.LIKED -> "在歌曲列表或播放页点一下爱心，就能把喜欢的歌收藏到这里。"
                         playlist.kind == PlaylistKind.RECENT -> "播放任意歌曲后，会按最近听过的时间记录在这里。"
+                        playlist.kind == PlaylistKind.GROUP -> "歌单卡片里的歌曲可能已被移动或删除，请重新扫描曲库。"
                         playlist.missingCount > 0 -> "歌单里有 ${playlist.missingCount} 首歌曲的文件在存储中找不到，可能已被移动或 U 盘未插入。"
                         restricted -> "把歌曲拷入本机或 U 盘的 Music 等文件夹后点「重新扫描」；如果还是找不到 U 盘，点「选择 U 盘文件夹」授权 U 盘目录，或到「存储与扫描」查看诊断。"
                         else -> "把音乐文件和 playlist.m3u8 歌单放到 U 盘或本机，然后点「重新扫描」；U 盘没被识别时可点「选择 U 盘文件夹」手动授权 U 盘目录。"
@@ -415,7 +446,7 @@ fun DetailPane(
                             SoftButton("存储与扫描", onClick = onOpenStorage)
                         }
                     }
-                    PlaylistKind.LIKED, PlaylistKind.RECENT -> Unit
+                    PlaylistKind.LIKED, PlaylistKind.RECENT, PlaylistKind.GROUP -> Unit
                     else -> SoftButton("重新扫描", onClick = onRescan)
                 }
             }
@@ -428,23 +459,52 @@ fun DetailPane(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
             }
+            if (searchable && trimmedQuery.isNotEmpty()) {
+                Text(
+                    "匹配 ${filtered.size} 首 / 共 ${playlist.tracks.size} 首",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+                )
+            }
             val currentIndex = if (player.queuePlaylistId == playlist.id) player.currentIndex else -1
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 4.dp),
-            ) {
-                itemsIndexed(
-                    playlist.tracks,
-                    key = { index, t -> "$index|${t.path}" },
-                ) { index, track ->
-                    TrackRow(
-                        index = index,
-                        track = track,
-                        current = index == currentIndex,
-                        liked = track.path in likedPaths,
-                        onToggleLike = onToggleLike?.let { toggle -> { toggle(track) } },
-                        onClick = { onPlayIndex(index) },
-                    )
+            if (filtered.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "没有找到匹配「$trimmedQuery」的歌曲",
+                            color = TextMain,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "试试歌名、艺人或专辑名的一部分",
+                            color = TextDim,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    itemsIndexed(
+                        filtered,
+                        key = { _, entry -> "${entry.index}|${entry.value.path}" },
+                    ) { position, entry ->
+                        val track = entry.value
+                        TrackRow(
+                            index = entry.index,
+                            track = track,
+                            current = entry.index == currentIndex,
+                            liked = track.path in likedPaths,
+                            onToggleLike = onToggleLike?.let { toggle -> { toggle(track) } },
+                            onClick = { onPlayIndex(entry.index) },
+                            focusRequester = if (position == 0) firstRowFocus else null,
+                        )
+                    }
                 }
             }
         }
@@ -498,12 +558,14 @@ private fun TrackRow(
     onClick: () -> Unit,
     liked: Boolean = false,
     onToggleLike: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     Column(Modifier.fillMaxWidth().background(if (focused) FocusBg else Color.Transparent)) {
         Row(
             Modifier.fillMaxWidth().height(64.dp)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged { focused = it.isFocused }
                 .then(if (focused) Modifier.border(2.dp, Amber, shape) else Modifier)
                 .background(if (current) Amber.copy(alpha = 0.09f) else Color.Transparent)
@@ -570,6 +632,7 @@ private fun playlistMeta(p: Playlist): String {
                 PlaylistKind.M3U -> "U 盘歌单"
                 PlaylistKind.LIKED -> "我喜欢"
                 PlaylistKind.RECENT -> "最近播放"
+                PlaylistKind.GROUP -> "本地音乐"
             }
         },
     )
@@ -923,7 +986,7 @@ fun RenamePlaylistDialog(initial: String, onDismiss: () -> Unit, onRename: (Stri
 }
 
 /** On TV, lets D-pad down leave a single-line text field and land on a dialog action. */
-private fun Modifier.tvLeaveFieldOnDown(tv: Boolean, onDown: () -> Unit): Modifier =
+internal fun Modifier.tvLeaveFieldOnDown(tv: Boolean, onDown: () -> Unit): Modifier =
     if (!tv) this else this.onPreviewKeyEvent { event ->
         if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
             onDown()

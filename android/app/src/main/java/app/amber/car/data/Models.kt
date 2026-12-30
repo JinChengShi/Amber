@@ -16,7 +16,7 @@ data class Track(
     val displayArtist: String get() = artist.ifBlank { "未知艺人" }
 }
 
-enum class PlaylistKind { ALL, USER, M3U, LIKED, RECENT }
+enum class PlaylistKind { ALL, USER, M3U, LIKED, RECENT, GROUP }
 
 /** A playlist as presented in the UI. `tracks` only contains files that are currently present. */
 data class Playlist(

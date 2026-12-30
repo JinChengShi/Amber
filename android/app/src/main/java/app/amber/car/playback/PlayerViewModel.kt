@@ -17,6 +17,7 @@ import androidx.media3.session.SessionToken
 import app.amber.car.StorageAccess
 import app.amber.car.data.LibraryRepository
 import app.amber.car.data.LibraryState
+import app.amber.car.data.LibraryGroups
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
 import app.amber.car.data.SafStorage
@@ -507,7 +508,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
         restoreChecked = true
         val playlistId = prefs.getString(KEY_PLAYLIST_ID, null) ?: return
-        val playlist = repo.playlist(playlistId) ?: return
+        val playlist = repo.playlist(playlistId)
+            ?: LibraryGroups.groupPlaylist(playlistId, repo.state.value.allTracks)
+            ?: return
         if (playlist.tracks.isEmpty()) return
         val savedPath = prefs.getString(KEY_TRACK_PATH, null)
         val index = playlist.tracks.indexOfFirst { it.path == savedPath }.let { if (it >= 0) it else (prefs.getInt(KEY_TRACK_INDEX, 0)).coerceIn(0, playlist.tracks.lastIndex) }

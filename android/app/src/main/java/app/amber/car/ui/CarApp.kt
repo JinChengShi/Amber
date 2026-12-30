@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.amber.car.StorageAccess
+import app.amber.car.data.LibraryGroups
 import app.amber.car.data.MediaIndex
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
@@ -138,6 +139,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
 
     var page by rememberSaveable { mutableStateOf(PAGE_HOME) }
     var detailPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var localTab by rememberSaveable { mutableStateOf(LOCAL_TAB_SONGS) }
+    var groupKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var artistQuery by rememberSaveable { mutableStateOf("") }
+    var albumQuery by rememberSaveable { mutableStateOf("") }
     var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -291,6 +296,62 @@ private fun LibraryContent(vm: PlayerViewModel) {
     val detailPlaylist = detailPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
     val likedPaths = remember(lib.liked) { lib.liked.tracks.mapTo(HashSet()) { it.path } }
 
+    // 本地音乐 browse pages: 艺人 / 专辑 are derived from the live local library and refreshed
+    // whenever a scan changes the track list.
+    val libraryTracks = allPlaylist?.tracks.orEmpty()
+    val artistGroups = remember(libraryTracks) { LibraryGroups.artists(libraryTracks) }
+    val albumGroups = remember(libraryTracks) { LibraryGroups.albums(libraryTracks) }
+    val groupPlaylist: Playlist? = remember(groupKey, artistGroups, albumGroups) {
+        val key = groupKey ?: return@remember null
+        if (key.startsWith(LibraryGroups.ARTIST_ID_PREFIX)) {
+            val group = artistGroups.firstOrNull {
+                it.key == key.removePrefix(LibraryGroups.ARTIST_ID_PREFIX)
+            }
+            group?.let {
+                Playlist(
+                    id = key,
+                    name = it.name,
+                    kind = PlaylistKind.GROUP,
+                    subtitle = "本地音乐 · 艺人",
+                    tracks = it.tracks,
+                )
+            }
+        } else if (key.startsWith(LibraryGroups.ALBUM_ID_PREFIX)) {
+            val group = albumGroups.firstOrNull {
+                it.key == key.removePrefix(LibraryGroups.ALBUM_ID_PREFIX)
+            }
+            group?.let {
+                Playlist(
+                    id = key,
+                    name = it.name,
+                    kind = PlaylistKind.GROUP,
+                    subtitle = if (it.artist.isNotBlank()) "专辑 · ${it.artist}" else "本地音乐 · 专辑",
+                    tracks = it.tracks,
+                )
+            }
+        } else {
+            null
+        }
+    }
+    val resetLocal: () -> Unit = {
+        localTab = LOCAL_TAB_SONGS
+        groupKey = null
+        artistQuery = ""
+        albumQuery = ""
+    }
+    val localTabs: @Composable () -> Unit = {
+        LocalModeTabs(
+            mode = localTab,
+            trackCount = libraryTracks.size,
+            artistCount = artistGroups.size,
+            albumCount = albumGroups.size,
+            onSelect = { tab ->
+                groupKey = null
+                localTab = tab
+            },
+        )
+    }
+
     if (showLicense) {
         BackHandler {
             showLicense = false
@@ -406,10 +467,22 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
-    // Hardware / remote back: close a playlist detail back to the 歌单 list, otherwise any
-    // second-level page returns to the home card grid.
-    BackHandler(enabled = detailPlaylist != null) { detailPlaylistId = null }
-    BackHandler(enabled = detailPlaylist == null && page != PAGE_HOME) { page = PAGE_HOME }
+    // Hardware / remote back: 艺人/专辑 song list → the grid; grid → 本地音乐 songs tab;
+    // playlist detail → 歌单 list; otherwise any second-level page returns to home.
+    BackHandler(
+        enabled = detailPlaylist != null || groupPlaylist != null ||
+            (page == PAGE_LOCAL && localTab != LOCAL_TAB_SONGS) || page != PAGE_HOME,
+    ) {
+        when {
+            detailPlaylist != null -> detailPlaylistId = null
+            groupPlaylist != null -> groupKey = null
+            page == PAGE_LOCAL && localTab != LOCAL_TAB_SONGS -> resetLocal()
+            else -> {
+                page = PAGE_HOME
+                resetLocal()
+            }
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -428,7 +501,21 @@ private fun LibraryContent(vm: PlayerViewModel) {
                 ScanScreen(lib.scanMessage)
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (detailPlaylist != null) {
+                    if (groupPlaylist != null) {
+                        DetailPane(
+                            playlist = groupPlaylist,
+                            player = player,
+                            showBack = true,
+                            onBack = { groupKey = null },
+                            onPlayAll = { vm.playPlaylist(groupPlaylist, 0) },
+                            onShuffle = { vm.shufflePlay(groupPlaylist) },
+                            onPlayIndex = { index -> vm.playPlaylist(groupPlaylist, index) },
+                            onRescan = { vm.scanLibrary() },
+                            likedPaths = likedPaths,
+                            onToggleLike = { vm.toggleLike(it) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (detailPlaylist != null) {
                         DetailPane(
                             playlist = detailPlaylist,
                             player = player,
@@ -487,24 +574,48 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onClearRecent = { vm.clearRecent() },
                                 modifier = Modifier.fillMaxSize(),
                             )
-                            PAGE_LOCAL -> DetailPane(
-                                playlist = allPlaylist,
-                                player = player,
-                                showBack = true,
-                                onBack = { page = PAGE_HOME },
-                                onPlayAll = { vm.playPlaylist(allPlaylist, 0) },
-                                onShuffle = { vm.shufflePlay(allPlaylist) },
-                                onPlayIndex = { index -> vm.playPlaylist(allPlaylist, index) },
-                                onRescan = { vm.scanLibrary() },
-                                restricted = lib.restricted,
-                                manualFolders = lib.manualFolders,
-                                scannedRoots = lib.scannedRoots,
-                                onPickUsbFolder = onPickUsbFolder,
-                                onOpenStorage = openStorage,
-                                likedPaths = likedPaths,
-                                onToggleLike = { vm.toggleLike(it) },
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            PAGE_LOCAL -> when (localTab) {
+                                LOCAL_TAB_ARTISTS -> ArtistGridScreen(
+                                    artists = artistGroups,
+                                    totalTracks = libraryTracks.size,
+                                    query = artistQuery,
+                                    onQueryChange = { artistQuery = it },
+                                    onBack = { resetLocal() },
+                                    onOpen = { groupKey = LibraryGroups.ARTIST_ID_PREFIX + it.key },
+                                    tabs = localTabs,
+                                )
+                                LOCAL_TAB_ALBUMS -> AlbumGridScreen(
+                                    albums = albumGroups,
+                                    totalTracks = libraryTracks.size,
+                                    query = albumQuery,
+                                    onQueryChange = { albumQuery = it },
+                                    onBack = { resetLocal() },
+                                    onOpen = { groupKey = LibraryGroups.ALBUM_ID_PREFIX + it.key },
+                                    tabs = localTabs,
+                                )
+                                else -> DetailPane(
+                                    playlist = allPlaylist,
+                                    player = player,
+                                    showBack = true,
+                                    onBack = {
+                                        page = PAGE_HOME
+                                        resetLocal()
+                                    },
+                                    onPlayAll = { vm.playPlaylist(allPlaylist, 0) },
+                                    onShuffle = { vm.shufflePlay(allPlaylist) },
+                                    onPlayIndex = { index -> vm.playPlaylist(allPlaylist, index) },
+                                    onRescan = { vm.scanLibrary() },
+                                    restricted = lib.restricted,
+                                    manualFolders = lib.manualFolders,
+                                    scannedRoots = lib.scannedRoots,
+                                    onPickUsbFolder = onPickUsbFolder,
+                                    onOpenStorage = openStorage,
+                                    likedPaths = likedPaths,
+                                    onToggleLike = { vm.toggleLike(it) },
+                                    tabBar = localTabs,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                             PAGE_PLAYLISTS -> PlaylistHubScreen(
                                 playlists = hubPlaylists,
                                 player = player,
@@ -521,10 +632,22 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 licenseShort = license.shortLabel,
                                 skinName = (AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]).name,
                                 effectName = (SoundEffects.find(effectId) ?: SoundEffects.OFF).name,
-                                onOpenLiked = { page = PAGE_LIKED },
-                                onOpenRecent = { page = PAGE_RECENT },
-                                onOpenPlaylists = { page = PAGE_PLAYLISTS },
-                                onOpenLocal = { page = PAGE_LOCAL },
+                                onOpenLiked = {
+                                    resetLocal()
+                                    page = PAGE_LIKED
+                                },
+                                onOpenRecent = {
+                                    resetLocal()
+                                    page = PAGE_RECENT
+                                },
+                                onOpenPlaylists = {
+                                    resetLocal()
+                                    page = PAGE_PLAYLISTS
+                                },
+                                onOpenLocal = {
+                                    resetLocal()
+                                    page = PAGE_LOCAL
+                                },
                                 onOpenEffects = { settingsPage = PAGE_EFFECTS },
                                 onOpenSkin = { settingsPage = PAGE_SKIN },
                                 onOpenAbout = { settingsPage = PAGE_ABOUT },

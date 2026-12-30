@@ -17,8 +17,8 @@ android {
         // enforce scoped storage, under which USB volumes are completely invisible to third-party
         // apps (0 files from a folder that clearly has thousands of songs / the .lic file).
         targetSdk = 29
-        versionCode = 21
-        versionName = "0.4.6"
+        versionCode = 22
+        versionName = "0.4.7"
     }
 
     buildTypes {
@@ -72,5 +72,7 @@ dependencies {
     implementation("androidx.media3:media3-session:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
+    // Real org.json for unit tests (the android.jar stub throws on every call).
+    testImplementation("org.json:json:20231013")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -178,7 +178,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.6" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.7" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -223,6 +223,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         "隐私" to "没有账号、没有广告、没有遥测；不会上传音频文件、文件路径或机器码",
                         "授权校验" to "许可证完全离线校验（Ed25519），激活码与 .lic 许可文件只保存在本机",
                         "在线歌词" to "仅播放时按歌名、艺人、专辑、时长向公开歌词源查询；同目录同名 .lrc / .krc 优先离线显示",
+                        "歌手照片" to "本地音乐「艺人」页按歌手名向公开音乐源（QQ 音乐）查询照片并缓存在本机；占位名不会查询",
                     ),
                 )
                 Text(

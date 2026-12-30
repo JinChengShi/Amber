@@ -431,4 +431,38 @@ object AppIcons {
             moveTo(9f, 20f); horizontalLineTo(4f); verticalLineTo(15f)
         }
     }
+
+    /** 搜索: magnifier. */
+    val Search: ImageVector by lazy {
+        strokeIcon("Search", width = 2f) {
+            moveTo(11f, 4f)
+            arcTo(7f, 7f, 0f, false, true, 11f, 18f)
+            arcTo(7f, 7f, 0f, false, true, 11f, 4f)
+            moveTo(16.2f, 16.2f); lineTo(20f, 20f)
+        }
+    }
+
+    /** 艺人: head-and-shoulders silhouette used as the photo fallback. */
+    val Artist: ImageVector by lazy {
+        strokeIcon("Artist", width = 1.9f) {
+            moveTo(12f, 4f)
+            arcTo(3.6f, 3.6f, 0f, false, true, 12f, 11.2f)
+            arcTo(3.6f, 3.6f, 0f, false, true, 12f, 4f)
+            moveTo(5f, 20f)
+            curveTo(5f, 16.4f, 8.1f, 14f, 12f, 14f)
+            curveTo(15.9f, 14f, 19f, 16.4f, 19f, 20f)
+        }
+    }
+
+    /** 专辑: vinyl record with a centre hole. */
+    val Album: ImageVector by lazy {
+        strokeIcon("Album", width = 1.9f) {
+            moveTo(12f, 3f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 21f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 3f)
+            moveTo(12f, 9.4f)
+            arcTo(2.6f, 2.6f, 0f, false, true, 12f, 14.6f)
+            arcTo(2.6f, 2.6f, 0f, false, true, 12f, 9.4f)
+        }
+    }
 }
