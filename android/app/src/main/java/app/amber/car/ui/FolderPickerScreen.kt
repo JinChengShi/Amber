@@ -66,6 +66,13 @@ import java.util.Locale
 fun FolderPickerScreen(
     onPick: (String) -> Unit,
     onBack: () -> Unit,
+    title: String = "选择扫描文件夹",
+    hint: String = "进入 U 盘或本机文件夹，点「选择当前文件夹」后只扫描该文件夹里的歌曲，其他目录的歌曲会被移除；之后可在「存储与扫描」里恢复自动扫描。",
+    actionLabel: String = "选择当前文件夹",
+    restrictedHint: String = "当前是受限模式：有些系统会隐藏 U 盘里的歌曲文件（进得了文件夹却看不到歌）。请先点下面的「授予全部文件权限」，打开开关后返回即可。",
+    showAudioSummary: Boolean = true,
+    extraActionLabel: String? = null,
+    onExtraAction: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scanner = remember(context) { StorageScanner(context) }
@@ -117,7 +124,7 @@ fun FolderPickerScreen(
             }
             Spacer(Modifier.width(4.dp))
             Column(Modifier.weight(1f)) {
-                Text("选择扫描文件夹", style = MaterialTheme.typography.titleLarge, color = TextMain)
+                Text(title, style = MaterialTheme.typography.titleLarge, color = TextMain)
                 Text(
                     dir?.absolutePath ?: "未找到可浏览的存储目录",
                     color = TextDim,
@@ -135,7 +142,7 @@ fun FolderPickerScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             Text(
-                "进入 U 盘或本机文件夹，点「选择当前文件夹」后只扫描该文件夹里的歌曲，其他目录的歌曲会被移除；之后可在「存储与扫描」里恢复自动扫描。",
+                hint,
                 color = TextDim,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
@@ -143,7 +150,7 @@ fun FolderPickerScreen(
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PickerAction(
-                    label = "选择当前文件夹",
+                    label = actionLabel,
                     primary = true,
                     enabled = dir != null,
                     modifier = Modifier.focusRequester(firstFocus),
@@ -154,10 +161,14 @@ fun FolderPickerScreen(
                     PickerAction("上一级", onClick = { dir = parent })
                 }
             }
+            if (extraActionLabel != null && onExtraAction != null) {
+                Spacer(Modifier.height(8.dp))
+                PickerAction(label = extraActionLabel, onClick = onExtraAction)
+            }
             if (!fullAccess) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "当前是受限模式：有些系统会隐藏 U 盘里的歌曲文件（进得了文件夹却看不到歌）。请先点下面的「授予全部文件权限」，打开开关后返回即可。",
+                    restrictedHint,
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -185,7 +196,7 @@ fun FolderPickerScreen(
                 listing == null -> PickerNotice("无法读取该目录（可能没有「全部文件权限」）。可点上方「选择当前文件夹」仍尝试扫描，或先授予全部文件权限。")
                 listing.isEmpty() -> PickerNotice("该文件夹下没有子文件夹，可直接点上方「选择当前文件夹」扫描这里的歌曲。")
                 else -> listing.forEach { child ->
-                    PickerDirRow(dir = child, onClick = { dir = child })
+                    PickerDirRow(dir = child, showAudioSummary = showAudioSummary, onClick = { dir = child })
                     Spacer(Modifier.height(8.dp))
                 }
             }
@@ -234,7 +245,12 @@ private fun PickerAction(
 }
 
 @Composable
-private fun PickerDirRow(dir: File, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun PickerDirRow(
+    dir: File,
+    showAudioSummary: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Surface(
@@ -258,21 +274,25 @@ private fun PickerDirRow(dir: File, modifier: Modifier = Modifier, onClick: () -
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val summary by produceState<FolderSummary?>(initialValue = null, dir) {
-                    value = withContext(Dispatchers.IO) { summarizeFolder(dir) }
+                if (showAudioSummary) {
+                    val summary by produceState<FolderSummary?>(initialValue = null, dir) {
+                        value = withContext(Dispatchers.IO) { summarizeFolder(dir) }
+                    }
+                    val s = summary
+                    Text(
+                        when {
+                            s == null -> "正在统计歌曲数量…"
+                            s.unreadable -> "文件夹 · 无法读取（受系统限制）"
+                            s.audio > 0 -> "包含 ${s.audio} 首歌曲（含子文件夹）"
+                            s.otherFiles > 0 -> "未发现支持的歌曲（另有 ${s.otherFiles} 个文件）"
+                            else -> "文件夹 · 未发现歌曲"
+                        },
+                        color = if ((s?.audio ?: 0) > 0) Amber else TextDim,
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    Text("文件夹 · 可导出到这里", color = TextDim, fontSize = 11.sp)
                 }
-                val s = summary
-                Text(
-                    when {
-                        s == null -> "正在统计歌曲数量…"
-                        s.unreadable -> "文件夹 · 无法读取（受系统限制）"
-                        s.audio > 0 -> "包含 ${s.audio} 首歌曲（含子文件夹）"
-                        s.otherFiles > 0 -> "未发现支持的歌曲（另有 ${s.otherFiles} 个文件）"
-                        else -> "文件夹 · 未发现歌曲"
-                    },
-                    color = if ((s?.audio ?: 0) > 0) Amber else TextDim,
-                    fontSize = 11.sp,
-                )
             }
             Spacer(Modifier.width(8.dp))
             Text("进入", color = TextDim, fontSize = 12.sp)

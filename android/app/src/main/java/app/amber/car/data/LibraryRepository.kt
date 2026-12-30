@@ -37,31 +37,57 @@ class LibraryRepository(context: Context) {
     private var m3uImports: List<M3uImport> = emptyList()
     private var restricted = false
 
+    /** Signalled once the cached library has been restored (or found missing) off the main thread. */
+    private val preloadDone = java.util.concurrent.CountDownLatch(1)
+
     init {
         // Restore the last scan result right away (TV / car units should not re-walk storage on
-        // every launch). Missing / stale cache falls through to scannedAt == 0 and a normal scan.
-        runCatching { loadCachedLibrary() }
+        // every launch). Parsing the cache can hold a library of thousands of tracks, so it runs
+        // on a background thread: the activity can draw its first frame immediately instead of
+        // blocking onCreate / composition on low-end TV boxes.
+        Thread({
+            try {
+                runCatching { loadCachedLibrary() }
+            } finally {
+                preloadDone.countDown()
+            }
+        }, "amber-cache-load").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun loadCachedLibrary(): Boolean {
         val snap = cache.load() ?: return false
-        index = TrackIndex(snap.tracks)
-        m3uImports = snap.m3uImports
-        restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
-        publish(
-            allTracks = snap.tracks,
-            scannedRoots = snap.scannedRoots,
-            diagnostics = snap.diagnostics,
-            safTrees = snap.safTrees,
-            walkFound = snap.walkFound,
-            mediaStoreFound = snap.mediaStoreFound,
-            safFound = snap.safFound,
-            manualFolders = snap.manualFolders,
-            manualDirs = snap.manualDirs,
-            loading = false,
-            scanMessage = "",
-        )
+        synchronized(this) {
+            index = TrackIndex(snap.tracks)
+            m3uImports = snap.m3uImports
+            restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
+            publish(
+                allTracks = snap.tracks,
+                scannedRoots = snap.scannedRoots,
+                diagnostics = snap.diagnostics,
+                safTrees = snap.safTrees,
+                walkFound = snap.walkFound,
+                mediaStoreFound = snap.mediaStoreFound,
+                safFound = snap.safFound,
+                manualFolders = snap.manualFolders,
+                manualDirs = snap.manualDirs,
+                loading = false,
+                scanMessage = "",
+            )
+        }
         return true
+    }
+
+    /**
+     * Startup entry point: waits for the background cache restore and only walks storage when no
+     * usable cache exists. Explicit 「重新扫描」 keeps calling [scan] directly.
+     */
+    fun scanIfNeeded() {
+        preloadDone.await()
+        if (_state.value.scannedAt != 0L) return
+        scan()
     }
 
     /**
@@ -70,6 +96,7 @@ class LibraryRepository(context: Context) {
      * finish; only the final state swap is synchronised.
      */
     fun scan() {
+        preloadDone.await()
         _state.update { it.copy(loading = true, scanMessage = "准备扫描存储…") }
         val result = scanner.scan { msg -> _state.update { it.copy(scanMessage = msg) } }
         val newIndex = TrackIndex(result.allTracks)
@@ -256,6 +283,37 @@ class LibraryRepository(context: Context) {
             target.writeBytes(bytes)
             ExportResult(target.absolutePath, target.absolutePath)
         }.getOrNull()
+    }
+
+    /**
+     * Writes [playlist] as `<name>.m3u8` into an arbitrary folder picked in the in-app browser
+     * (internal storage or a USB drive root / sub folder). Returns the user-facing location.
+     */
+    @Synchronized
+    fun exportPlaylistToDirectory(dirPath: String, playlist: Playlist): ExportResult? {
+        val bytes = M3u.format(playlist.name, playlist.tracks).toByteArray(Charsets.UTF_8)
+        val baseName = exportFileName(playlist.name)
+        val dir = File(dirPath)
+        return runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            require(dir.isDirectory) { "not a directory" }
+            val target = File(dir, baseName)
+            target.writeBytes(bytes)
+            runCatching { target.setReadable(true, false) }
+            ExportResult(target.absolutePath, exportDirLabel(dir, baseName))
+        }.onFailure { Log.w(TAG, "dir export failed: ${it.message}") }.getOrNull()
+    }
+
+    private fun exportDirLabel(dir: File, baseName: String): String {
+        val primary = runCatching { Environment.getExternalStorageDirectory()?.absolutePath }
+            .getOrNull().orEmpty().trimEnd('/')
+        val abs = dir.absolutePath.trimEnd('/')
+        return when {
+            primary.isNotBlank() && abs == primary -> "内部存储/$baseName"
+            primary.isNotBlank() && abs.startsWith("$primary/") ->
+                "内部存储/" + abs.removePrefix("$primary/") + "/$baseName"
+            else -> "U盘 $abs/$baseName"
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)

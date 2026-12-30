@@ -703,7 +703,7 @@ class StorageScanner(private val context: Context) {
 
         /** Directories that never hold user music (system mounts, app-private storage). */
         val BLOCKED_ROOTS = listOf(
-            "/mnt/obb", "/mnt/asec", "/mnt/expand", "/mnt/runtime", "/mnt/user", "/mnt/data",
+            "/mnt/obb", "/mnt/asec", "/mnt/expand", "/mnt/runtime", "/mnt/user", "/mnt/data", "/mnt/androidwritable",
             "/mnt/vendor", "/mnt/product", "/mnt/system", "/mnt/installer", "/mnt/shell",
             "/mnt/pass_through", "/mnt/secure", "/mnt/appfuse", "/mnt/media_rw",
             "/proc", "/sys", "/dev", "/system", "/vendor", "/data", "/cache", "/apex",

@@ -187,6 +187,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Startup helper: uses the cached library when present, scans only when there is no cache. */
+    fun ensureLibrary() {
+        if (scanJob?.isActive == true) return
+        scanJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.scanIfNeeded() }
+            restoreSessionIfNeeded()
+        }
+    }
+
     fun createPlaylist(name: String, onCreated: (String) -> Unit) {
         val clean = name.trim()
         if (clean.isEmpty()) return
@@ -365,6 +374,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Export into a folder chosen in the in-app browser (internal storage or USB drive). */
+    fun exportPlaylistToDir(dirPath: String, playlist: Playlist) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                repo.exportPlaylistToDirectory(dirPath, playlist)
+            }
+            if (result == null) {
+                _messages.tryEmit("导出歌单失败：该文件夹无法写入，请换一个 U 盘文件夹或检查存储权限")
+            } else {
+                _messages.tryEmit("已导出「${playlist.name}」→ ${result.label}")
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ playback
 
     fun playPlaylist(playlist: Playlist, startIndex: Int = 0, shuffle: Boolean? = null) {
@@ -512,29 +535,47 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
         restoreChecked = true
         val playlistId = prefs.getString(KEY_PLAYLIST_ID, null) ?: return
-        val playlist = repo.playlist(playlistId)
-            ?: LibraryGroups.groupPlaylist(playlistId, repo.state.value.allTracks)
-            ?: DirectoryGroups.groupPlaylist(playlistId, repo.state.value.allTracks)
-            ?: return
-        if (playlist.tracks.isEmpty()) return
         val savedPath = prefs.getString(KEY_TRACK_PATH, null)
-        val index = playlist.tracks.indexOfFirst { it.path == savedPath }.let { if (it >= 0) it else (prefs.getInt(KEY_TRACK_INDEX, 0)).coerceIn(0, playlist.tracks.lastIndex) }
-        val position = prefs.getLong(KEY_POSITION, 0L).coerceAtLeast(0L)
-        queue = playlist.tracks
-        queuePlaylistId = playlist.id
-        c.shuffleModeEnabled = prefs.getBoolean(KEY_SHUFFLE, false)
-        c.repeatMode = prefs.getInt(KEY_REPEAT, Player.REPEAT_MODE_ALL)
-        c.setMediaItems(playlist.tracks.map { it.toMediaItem() }, index, position)
-        c.prepare()
-        _player.update {
-            it.copy(
-                queuePlaylistId = playlist.id,
-                shuffle = c.shuffleModeEnabled,
-                repeatMode = c.repeatMode,
-                positionMs = position,
-            )
+        val savedIndex = prefs.getInt(KEY_TRACK_INDEX, 0)
+        val savedPosition = prefs.getLong(KEY_POSITION, 0L).coerceAtLeast(0L)
+        val shuffle = prefs.getBoolean(KEY_SHUFFLE, false)
+        val repeat = prefs.getInt(KEY_REPEAT, Player.REPEAT_MODE_ALL)
+        // Rebuilding a full queue (「全部歌曲」 can hold thousands of tracks) used to happen on the
+        // main thread the moment the controller connected, freezing the first frame of the
+        // activity when reopening from background. Resolve the playlist and build the media
+        // items on a background thread, then attach them on the main thread.
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                val tracks = repo.state.value.allTracks
+                val playlist = repo.playlist(playlistId)
+                    ?: LibraryGroups.groupPlaylist(playlistId, tracks)
+                    ?: DirectoryGroups.groupPlaylist(playlistId, tracks)
+                    ?: return@withContext null
+                if (playlist.tracks.isEmpty()) return@withContext null
+                val index = playlist.tracks.indexOfFirst { it.path == savedPath }
+                    .let { if (it >= 0) it else savedIndex.coerceIn(0, playlist.tracks.lastIndex) }
+                Triple(playlist, index, playlist.tracks.map { it.toMediaItem() })
+            } ?: return@launch
+            val current = controller ?: return@launch
+            // A track picked by the user while restoring wins over the saved session.
+            if (current.mediaItemCount > 0) return@launch
+            val (playlist, index, items) = restored
+            queue = playlist.tracks
+            queuePlaylistId = playlist.id
+            current.shuffleModeEnabled = shuffle
+            current.repeatMode = repeat
+            current.setMediaItems(items, index, savedPosition)
+            current.prepare()
+            _player.update {
+                it.copy(
+                    queuePlaylistId = playlist.id,
+                    shuffle = current.shuffleModeEnabled,
+                    repeatMode = current.repeatMode,
+                    positionMs = savedPosition,
+                )
+            }
+            syncFromController()
         }
-        syncFromController()
     }
 
     private fun persistSessionThrottled(position: Long) {

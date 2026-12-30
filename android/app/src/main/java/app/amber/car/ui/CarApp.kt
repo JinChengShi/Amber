@@ -24,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.amber.car.StorageAccess
+import app.amber.car.data.AlbumGroup
+import app.amber.car.data.ArtistGroup
+import app.amber.car.data.DirectoryGroup
 import app.amber.car.data.DirectoryGroups
 import app.amber.car.data.LibraryGroups
 import app.amber.car.data.MediaIndex
@@ -83,7 +87,8 @@ fun CarApp(vm: PlayerViewModel) {
 
     LaunchedEffect(granted) {
         if (granted && vm.library.value.scannedAt == 0L) {
-            vm.scanLibrary()
+            // Uses the cached library when present (cache is parsed off the main thread).
+            vm.ensureLibrary()
         }
         if (granted && !notifAsked && Build.VERSION.SDK_INT >= 33) {
             notifAsked = true
@@ -149,6 +154,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
     var showFolderPicker by rememberSaveable { mutableStateOf(false) }
+    var exportPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var licenseNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var renameId by remember { mutableStateOf<String?>(null) }
@@ -158,7 +164,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     // otherwise a message emitted on a full-screen page would stay pending and pop up again
     // after the user leaves that page.
     val fullScreenPage = showLicense || showNowPlaying || showFolderPicker || showStorage ||
-        settingsPage != null || showPickerId != null
+        settingsPage != null || showPickerId != null || exportPlaylistId != null
     LaunchedEffect(fullScreenPage) {
         if (!fullScreenPage) vm.messages.collect { snackbar.showSnackbar(it) }
     }
@@ -183,28 +189,24 @@ private fun LibraryContent(vm: PlayerViewModel) {
     ) { uri ->
         if (uri != null) vm.importPlaylist(uri)
     }
-    var pendingExport by remember { mutableStateOf<Playlist?>(null) }
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
-    ) { uri ->
-        val target = pendingExport
-        pendingExport = null
-        if (uri != null && target != null) vm.exportPlaylist(uri, target)
-    }
     val scope = rememberCoroutineScope()
-    var pendingDirectExport by remember { mutableStateOf<Playlist?>(null) }
+    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
     val writePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { ok ->
-        val target = pendingDirectExport
-        pendingDirectExport = null
+        val target = pendingExport
+        pendingExport = null
         if (target != null) {
             val grantedNow = ok || ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
             if (grantedNow) {
-                vm.exportPlaylistDirect(target)
+                if (target.dirPath == null) {
+                    vm.exportPlaylistDirect(target.playlist)
+                } else {
+                    vm.exportPlaylistToDir(target.dirPath, target.playlist)
+                }
             } else {
                 scope.launch { snackbar.showSnackbar("未授予存储写入权限，无法导出歌单") }
             }
@@ -261,21 +263,31 @@ private fun LibraryContent(vm: PlayerViewModel) {
             }
         }
     }
-    val exportDirect: (Playlist) -> Unit = { playlist ->
+    // dirPath == null exports into the default Download/Amber folder; otherwise into the folder
+    // (internal storage or USB drive) picked in the in-app folder browser.
+    val startExport: (Playlist, String?) -> Unit = { playlist, dirPath ->
         val hasWrite = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.WRITE_EXTERNAL_STORAGE,
         ) == PackageManager.PERMISSION_GRANTED
         if (hasWrite) {
-            vm.exportPlaylistDirect(playlist)
+            if (dirPath == null) {
+                vm.exportPlaylistDirect(playlist)
+            } else {
+                vm.exportPlaylistToDir(dirPath, playlist)
+            }
         } else {
-            pendingDirectExport = playlist
+            pendingExport = PendingExport(playlist, dirPath)
             val asked = runCatching {
                 writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }.isSuccess
             if (!asked) {
-                pendingDirectExport = null
-                vm.exportPlaylistDirect(playlist)
+                pendingExport = null
+                if (dirPath == null) {
+                    vm.exportPlaylistDirect(playlist)
+                } else {
+                    vm.exportPlaylistToDir(dirPath, playlist)
+                }
             }
         }
     }
@@ -284,19 +296,9 @@ private fun LibraryContent(vm: PlayerViewModel) {
             lockFeature("歌单导出")
             return@onExport
         }
-        if (!canPickDocument) {
-            // TV / projector without a system save picker: export straight to Download/Amber.
-            exportDirect(playlist)
-            return@onExport
-        }
-        pendingExport = playlist
-        val launched = runCatching {
-            exportLauncher.launch(safeFileName(playlist.name) + ".m3u8")
-        }.isSuccess
-        if (!launched) {
-            pendingExport = null
-            exportDirect(playlist)
-        }
+        // Always let the user pick where to save: the in-app browser lists internal storage and
+        // every mounted USB drive (TVs / projectors usually have no usable system save picker).
+        exportPlaylistId = playlist.id
     }
 
     val playlists = lib.playlists
@@ -308,9 +310,17 @@ private fun LibraryContent(vm: PlayerViewModel) {
     // 本地音乐 browse pages: 艺人 / 专辑 are derived from the live local library and refreshed
     // whenever a scan changes the track list.
     val libraryTracks = allPlaylist?.tracks.orEmpty()
-    val artistGroups = remember(libraryTracks) { LibraryGroups.artists(libraryTracks) }
-    val albumGroups = remember(libraryTracks) { LibraryGroups.albums(libraryTracks) }
-    val directoryGroups = remember(libraryTracks) { DirectoryGroups.directories(libraryTracks) }
+    // Grouping a full library (artists / albums / directories) is done off the main thread so a
+    // large cache restored while reopening from background never delays the first frame.
+    val artistGroups by produceState(emptyList<ArtistGroup>(), libraryTracks) {
+        value = withContext(Dispatchers.Default) { LibraryGroups.artists(libraryTracks) }
+    }
+    val albumGroups by produceState(emptyList<AlbumGroup>(), libraryTracks) {
+        value = withContext(Dispatchers.Default) { LibraryGroups.albums(libraryTracks) }
+    }
+    val directoryGroups by produceState(emptyList<DirectoryGroup>(), libraryTracks) {
+        value = withContext(Dispatchers.Default) { DirectoryGroups.directories(libraryTracks) }
+    }
     val dirPlaylist: Playlist? = remember(dirKey, directoryGroups) {
         val key = dirKey ?: return@remember null
         directoryGroups.firstOrNull { it.path == key }?.let { DirectoryGroups.playlistFor(it) }
@@ -366,6 +376,29 @@ private fun LibraryContent(vm: PlayerViewModel) {
                 localTab = tab
             },
         )
+    }
+
+    val exportPlaylist = exportPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
+    if (exportPlaylistId != null && exportPlaylist != null) {
+        BackHandler { exportPlaylistId = null }
+        FolderPickerScreen(
+            onPick = { path ->
+                exportPlaylistId = null
+                startExport(exportPlaylist, path)
+            },
+            onBack = { exportPlaylistId = null },
+            title = "选择导出位置",
+            hint = "进入 U 盘或本机文件夹，点「导出到当前文件夹」把《${exportPlaylist.name}》保存为 .m3u8 歌单文件（桌面版、车机、电视都能导入）；也可以直接导出到默认目录。",
+            actionLabel = "导出到当前文件夹",
+            restrictedHint = "当前不是完整存储权限：可能无法写入 U 盘目录。请先点下面的「授予全部文件权限」，打开开关后返回即可。",
+            showAudioSummary = false,
+            extraActionLabel = "导出到默认目录（Download/Amber）",
+            onExtraAction = {
+                exportPlaylistId = null
+                startExport(exportPlaylist, null)
+            },
+        )
+        return
     }
 
     if (showLicense) {
@@ -759,6 +792,8 @@ private const val PAGE_EFFECTS = "effects"
 private const val PAGE_SKIN = "skin"
 private const val PAGE_ABOUT = "about"
 private const val KEY_SKIN = "skin"
+
+private data class PendingExport(val playlist: Playlist, val dirPath: String?)
 
 private fun safeFileName(raw: String): String =
     raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(60).ifBlank { "歌单" }
