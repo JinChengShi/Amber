@@ -53,14 +53,11 @@ fun SettingsScreen(
 ) {
     val activeFx = SoundEffects.find(effectId) ?: SoundEffects.OFF
     val activeSkin = AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]
-    val tv = LocalTvMode.current
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(tv) {
-        if (tv) {
-            delay(180)
-            runCatching { firstFocus.requestFocus() }
-        }
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { firstFocus.requestFocus() }
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {

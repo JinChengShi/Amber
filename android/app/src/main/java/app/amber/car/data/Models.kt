@@ -67,6 +67,8 @@ data class LibraryState(
     val safFound: Int = 0,
     /** True when folders were picked manually: only their songs are in the library. */
     val manualFolders: Boolean = false,
+    /** Raw directory paths picked in the in-app folder browser (projectors without SAF). */
+    val manualDirs: List<String> = emptyList(),
 )
 
 /** Stored user playlist row, before resolving its tracks against the live library. */

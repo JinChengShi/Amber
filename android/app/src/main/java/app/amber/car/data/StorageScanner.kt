@@ -11,11 +11,6 @@ import android.provider.MediaStore
 import android.util.Log
 import app.amber.car.StorageAccess
 import java.io.File
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.attribute.BasicFileAttributes
 import kotlin.math.abs
 
 data class ScanResult(
@@ -31,6 +26,8 @@ data class ScanResult(
     val safTreeCount: Int = 0,
     /** True when the user picked folders manually: only those folders are scanned / listed. */
     val manualFolders: Boolean = false,
+    /** Raw directory paths picked in the in-app folder browser (used when SAF is unavailable). */
+    val manualDirs: List<String> = emptyList(),
 )
 
 /**
@@ -72,15 +69,24 @@ class StorageScanner(private val context: Context) {
         diag += "全部文件访问：${yesNo(fullAccess)}"
         diag += "受限模式：${yesNo(restricted && StorageAccess.isRestrictedMode(context))}"
         diag += "媒体权限（${StorageAccess.mediaPermission().substringAfterLast('.')}）：${yesNo(StorageAccess.hasMediaPermission(context))}"
+        // Once the user picks scan folders by hand (SAF tree grants or in-app raw folder picks), only
+        // those folders are used: automatic walks / MediaStore results from other directories are
+        // dropped, so the library contains exactly what the user chose.
+        val safTreeCount = SafStorage.trees(context).size
+        val manualDirs = StorageAccess.manualDirs(context)
+        val manual = safTreeCount > 0 || manualDirs.isNotEmpty()
         diag += "系统文件夹选择器：${yesNo(StorageAccess.hasDocumentTreePicker(context))}"
-        // Once the user picks scan folders by hand (SAF tree grants), only those folders are used:
-        // automatic walks / MediaStore results from other directories are dropped, so the library
-        // contains exactly what the user chose.
-        val manual = SafStorage.trees(context).isNotEmpty()
         diag += "扫描模式：${if (manual) "仅已选文件夹（手动选择，忽略自动扫描）" else "自动扫描全部存储"}"
+        if (manualDirs.isNotEmpty()) {
+            diag += "手动选择的文件夹（目录）：${manualDirs.joinToString("、")}"
+        }
         diag += ""
 
-        val roots = if (manual) emptyList() else storageRoots()
+        val roots = if (manual) {
+            manualDirs.map { File(it) }
+        } else {
+            storageRoots()
+        }
         Log.i(TAG, "scan roots (${roots.size}): " + roots.joinToString { it.absolutePath })
         val audioFiles = LinkedHashMap<String, File>()
         val m3uFiles = LinkedHashMap<String, File>()
@@ -90,7 +96,7 @@ class StorageScanner(private val context: Context) {
 
         for (root in roots) {
             if (!root.isDirectory) {
-                rootStats += "· ${root.absolutePath}（不是目录）"
+                rootStats += "· ${root.absolutePath}（不是目录或无法访问）"
                 continue
             }
             if (!root.canRead()) {
@@ -101,55 +107,49 @@ class StorageScanner(private val context: Context) {
             var rootAudio = 0
             onProgress("正在扫描 ${root.displayName()}…")
             var walkError: String? = null
-            try {
-                Files.walkFileTree(
-                    root.toPath(),
-                    emptySet(),
-                    MAX_DEPTH,
-                    object : SimpleFileVisitor<Path>() {
-                        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                            if (dir != root.toPath()) {
-                                val name = dir.fileName?.toString().orEmpty()
-                                if (shouldSkipDir(name)) return FileVisitResult.SKIP_SUBTREE
-                            }
-                            if (visited >= MAX_VISITED) return FileVisitResult.TERMINATE
-                            return FileVisitResult.CONTINUE
+            // Plain java.io traversal instead of Files.walkFileTree: some TV / projector firmware
+            // ships FUSE-backed USB mounts where NIO throws (or silently reports nothing), while
+            // File.listFiles() still works (the in-app file browser relies on it).
+            val stack = ArrayDeque<Pair<File, Int>>()
+            stack.add(root to 0)
+            while (stack.isNotEmpty() && visited < MAX_VISITED) {
+                val (dir, depth) = stack.removeLast()
+                val children = runCatching { dir.listFiles() }.getOrNull()
+                if (children == null) {
+                    if (dir == root) walkError = "无法列出目录"
+                    continue
+                }
+                for (f in children) {
+                    if (visited >= MAX_VISITED) break
+                    val name = f.name
+                    if (name.startsWith(".")) continue
+                    if (f.isDirectory) {
+                        if (depth < MAX_DEPTH && !shouldSkipDir(name)) {
+                            stack.add(f to (depth + 1))
                         }
-
-                        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                            visited++
-                            if (visited % 400 == 0) {
-                                onProgress("正在扫描存储…已发现 $discovered 首歌曲")
-                            }
-                            if (visited > MAX_VISITED) return FileVisitResult.TERMINATE
-                            if (!attrs.isRegularFile) return FileVisitResult.CONTINUE
-                            val f = file.toFile()
-                            val name = f.name
-                            if (name.startsWith(".")) return FileVisitResult.CONTINUE
-                            val ext = name.substringAfterLast('.', "").lowercase()
-                            when (ext) {
-                                in AUDIO_EXTENSIONS -> {
-                                    if (f.length() > 0) {
-                                        val key = pathKey(f.absolutePath)
-                                        if (audioFiles.putIfAbsent(key, f) == null) {
-                                            discovered++
-                                            rootAudio++
-                                        }
-                                    }
-                                }
-                                "m3u", "m3u8" -> if (f.length() in 1..MAX_M3U_BYTES) {
-                                    m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
+                        continue
+                    }
+                    if (!f.isFile) continue
+                    visited++
+                    if (visited % 400 == 0) {
+                        onProgress("正在扫描存储…已发现 $discovered 首歌曲")
+                    }
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    when (ext) {
+                        in AUDIO_EXTENSIONS -> {
+                            if (f.length() > 0) {
+                                val key = pathKey(f.absolutePath)
+                                if (audioFiles.putIfAbsent(key, f) == null) {
+                                    discovered++
+                                    rootAudio++
                                 }
                             }
-                            return FileVisitResult.CONTINUE
                         }
-
-                        override fun visitFileFailed(file: Path, exc: java.io.IOException?): FileVisitResult =
-                            FileVisitResult.CONTINUE
-                    },
-                )
-            } catch (e: Exception) {
-                walkError = e.javaClass.simpleName
+                        "m3u", "m3u8" -> if (f.length() in 1..MAX_M3U_BYTES) {
+                            m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
+                        }
+                    }
+                }
             }
             rootStats += "· ${root.absolutePath} · 列出 $listed 项 · 音频 $rootAudio 首" +
                 (walkError?.let { " · 中断：$it" } ?: "")
@@ -281,6 +281,7 @@ class StorageScanner(private val context: Context) {
             safFound = safAdded,
             safTreeCount = safResult.treeCount,
             manualFolders = manual,
+            manualDirs = manualDirs,
         )
     }
 

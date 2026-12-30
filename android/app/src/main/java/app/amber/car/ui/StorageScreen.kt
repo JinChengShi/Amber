@@ -64,6 +64,7 @@ fun StorageScreen(
     onRescan: () -> Unit,
     onPickUsbFolder: () -> Unit,
     onRemoveTree: (Uri) -> Unit,
+    onRemoveManualDir: (String) -> Unit,
     onClearTrees: () -> Unit,
     onGrantAllFiles: () -> Unit,
     onBack: () -> Unit,
@@ -73,14 +74,14 @@ fun StorageScreen(
         context.getSystemService(android.content.ClipboardManager::class.java)
     }
     var copied by remember { mutableStateOf(false) }
-    val tv = LocalTvMode.current
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(tv) {
-        if (tv) {
-            delay(200)
-            runCatching { firstFocus.requestFocus() }
-        }
+    // Always grab focus on entry: on some TV / projector firmwares LocalTvMode is false and the
+    // button that opened this page is gone, which would leave no key-focus owner at all (so the
+    // remote could not scroll). Requesting focus unconditionally is harmless on touch devices.
+    LaunchedEffect(Unit) {
+        delay(160)
+        runCatching { firstFocus.requestFocus() }
     }
     val safLabels = remember(state.safTrees) {
         state.safTrees.associateWith { raw ->
@@ -163,7 +164,6 @@ fun StorageScreen(
                 if (!fullAccess) StorageAction("授予全部文件权限", onClick = onGrantAllFiles)
                 StorageAction(
                     "选择 U 盘文件夹",
-                    enabled = canPickTree,
                     onClick = onPickUsbFolder,
                 )
                 StorageAction(
@@ -176,15 +176,17 @@ fun StorageScreen(
                     },
                 )
             }
-            if (!canPickTree) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "当前系统没有可用的文件夹选择器，无法手动选择 U 盘。可尝试「授予全部文件权限」，或复制下方诊断信息发给客服。",
-                    color = TextDim,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                )
-            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (canPickTree) {
+                    "「选择 U 盘文件夹」会打开系统文件夹选择器；选中 U 盘目录后只显示该目录里的歌曲，其他目录的歌曲会被移除。"
+                } else {
+                    "当前系统没有系统文件夹选择器，点「选择 U 盘文件夹」会打开应用内文件夹浏览，直接进入 U 盘目录选中即可；选中后其他目录的歌曲会被移除。"
+                },
+                color = TextDim,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            )
 
             if (state.manualFolders) {
                 Spacer(Modifier.height(16.dp))
@@ -260,6 +262,57 @@ fun StorageScreen(
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
                     )
+                }
+            }
+
+            if (state.manualDirs.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "已选择的文件夹",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextMain,
+                    lineHeight = 26.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                for (path in state.manualDirs) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Surface1,
+                        border = BorderStroke(1.dp, Hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    path.substringAfterLast('/').ifBlank { path },
+                                    color = TextMain,
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    path,
+                                    color = TextDim,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            StorageAction(
+                                "移除",
+                                danger = true,
+                                onClick = { onRemoveManualDir(path) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
 

@@ -14,6 +14,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import app.amber.car.StorageAccess
 import app.amber.car.data.LibraryRepository
 import app.amber.car.data.LibraryState
 import app.amber.car.data.Playlist
@@ -244,12 +245,36 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Stores a folder picked in the in-app browser (no system picker) and rescans only it. */
+    fun addManualDir(path: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                StorageAccess.addManualDir(getApplication(), path)
+                repo.scan()
+            }
+            restoreSessionIfNeeded()
+            _messages.tryEmit("已选择文件夹并重新扫描曲库")
+        }
+    }
+
+    fun removeManualDir(path: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                StorageAccess.removeManualDir(getApplication(), path)
+                repo.scan()
+            }
+            restoreSessionIfNeeded()
+            _messages.tryEmit("已移除文件夹")
+        }
+    }
+
     /** Drops every manually picked folder so automatic scanning of all storage resumes. */
     fun clearSafTrees() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 val app = getApplication<Application>()
                 SafStorage.trees(app).forEach { SafStorage.removeTree(app, it) }
+                StorageAccess.clearManualDirs(app)
                 repo.scan()
             }
             restoreSessionIfNeeded()

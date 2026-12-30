@@ -1,0 +1,350 @@
+package app.amber.car.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.amber.car.StorageAccess
+import app.amber.car.data.StorageScanner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+/**
+ * In-app folder picker used on TVs / projectors that ship no system folder picker (SAF). The user
+ * browses the storage roots (internal + USB drives) with the D-pad and picks a folder; only that
+ * folder is scanned afterwards. Mirrors the manual-folder behaviour of a SAF tree grant.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FolderPickerScreen(
+    onPick: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scanner = remember(context) { StorageScanner(context) }
+    val roots = remember(scanner) { scanner.storageRoots() }
+    val initial = remember(roots) {
+        roots.firstOrNull { runCatching { it.isDirectory && it.canRead() }.getOrDefault(false) }
+            ?: roots.firstOrNull()
+    }
+    var dir by remember { mutableStateOf(initial) }
+    val fullAccess = remember { StorageAccess.hasFullAccess(context) }
+    val listing = remember(dir) { dir?.let { subDirs(it) } }
+    val scrollState = rememberScrollState()
+    val firstFocus = remember { FocusRequester() }
+
+    val root = roots.firstOrNull { r ->
+        val d = dir ?: return@firstOrNull false
+        d == r || d.absolutePath == r.absolutePath ||
+            d.absolutePath.startsWith(r.absolutePath.trimEnd('/') + "/")
+    }
+    val parent = dir?.parentFile
+    val canGoUp = dir != null && root != null && dir != root && parent != null &&
+        parent.absolutePath.startsWith(root.absolutePath.trimEnd('/'))
+
+    LaunchedEffect(dir, listing) {
+        delay(140)
+        runCatching { firstFocus.requestFocus() }
+    }
+    LaunchedEffect(dir) { scrollState.scrollTo(0) }
+
+    BackHandler { onBack() }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRing(CircleShape)) {
+                Text("←", color = TextMain, fontSize = 26.sp)
+            }
+            Spacer(Modifier.width(4.dp))
+            Column(Modifier.weight(1f)) {
+                Text("选择扫描文件夹", style = MaterialTheme.typography.titleLarge, color = TextMain)
+                Text(
+                    dir?.absolutePath ?: "未找到可浏览的存储目录",
+                    color = TextDim,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        HorizontalDivider(color = Hairline)
+
+        Column(
+            Modifier.weight(1f).fillMaxWidth().clipToBounds()
+                .verticalScroll(scrollState).tvDpadScroll(scrollState)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+        ) {
+            Text(
+                "进入 U 盘或本机文件夹，点「选择当前文件夹」后只扫描该文件夹里的歌曲，其他目录的歌曲会被移除；之后可在「存储与扫描」里恢复自动扫描。",
+                color = TextDim,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PickerAction(
+                    label = "选择当前文件夹",
+                    primary = true,
+                    enabled = dir != null,
+                    modifier = Modifier.focusRequester(firstFocus),
+                    onClick = { dir?.let { onPick(it.absolutePath) } },
+                )
+                if (canGoUp) {
+                    Spacer(Modifier.width(10.dp))
+                    PickerAction("上一级", onClick = { dir = parent })
+                }
+            }
+            if (!fullAccess) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "当前是受限模式：若下面的目录打不开或看不到歌曲，请先在「存储与扫描」里授予全部文件权限。",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (r in roots) {
+                    PickerChip(rootLabel(r), selected = dir == r) { dir = r }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            when {
+                dir == null -> PickerNotice("没有找到可读取的存储目录。请插入 U 盘后重新打开，或授予全部文件权限。")
+                listing == null -> PickerNotice("无法读取该目录（可能没有「全部文件权限」）。可点上方「选择当前文件夹」仍尝试扫描，或先授予全部文件权限。")
+                listing.isEmpty() -> PickerNotice("该文件夹下没有子文件夹，可直接点上方「选择当前文件夹」扫描这里的歌曲。")
+                else -> listing.forEach { child ->
+                    PickerDirRow(dir = child, onClick = { dir = child })
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun PickerAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = when {
+            !enabled -> Surface2.copy(alpha = 0.5f)
+            primary -> Amber
+            focused -> FocusBg
+            else -> Surface2
+        },
+        border = when {
+            focused -> BorderStroke(2.dp, if (primary) TextMain else Amber)
+            primary -> null
+            else -> BorderStroke(1.dp, Hairline)
+        },
+        modifier = modifier.height(50.dp).onFocusChanged { focused = it.isFocused }.focusRing(shape),
+    ) {
+        Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) (if (primary) OnAccent else TextMain) else TextDim.copy(alpha = 0.6f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PickerDirRow(dir: File, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = if (focused) FocusBg else Surface1,
+        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Amber else Hairline),
+        modifier = modifier.fillMaxWidth().heightIn(min = 54.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("▸", color = Amber, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(34.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    dir.name,
+                    color = TextMain,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val audio by produceState(initialValue = -1, dir) {
+                    value = withContext(Dispatchers.IO) { countAudioShallow(dir) }
+                }
+                Text(
+                    when {
+                        audio > 0 -> "包含 $audio 首歌曲（含子文件夹）"
+                        audio == 0 -> "文件夹 · 未发现歌曲"
+                        else -> "文件夹"
+                    },
+                    color = if (audio > 0) Amber else TextDim,
+                    fontSize = 11.sp,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text("进入", color = TextDim, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun PickerChip(label: String, selected: Boolean = false, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = when {
+            selected -> AmberSoft
+            focused -> FocusBg
+            else -> Surface2
+        },
+        border = BorderStroke(
+            if (focused || selected) 2.dp else 1.dp,
+            if (focused || selected) Amber else Hairline,
+        ),
+        modifier = Modifier.height(40.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                color = if (selected) Amber else TextMain,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PickerNotice(text: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Surface1,
+        border = BorderStroke(1.dp, Hairline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(text, color = TextMain, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(16.dp))
+    }
+}
+
+private fun subDirs(dir: File): List<File>? {
+    val files = runCatching { dir.listFiles() }.getOrNull() ?: return null
+    return files
+        .filter { f ->
+            val name = f.name
+            f.isDirectory && !name.startsWith(".") &&
+                !name.equals("Android", ignoreCase = true) &&
+                !name.equals("lost.dir", ignoreCase = true)
+        }
+        .sortedBy { it.name.lowercase(Locale.US) }
+}
+
+private fun rootLabel(root: File): String {
+    val primary = android.os.Environment.getExternalStorageDirectory()?.absolutePath
+    return when {
+        primary != null && root.absolutePath == primary -> "本机存储"
+        root.absolutePath.startsWith("/storage/emulated/") -> "本机存储"
+        else -> "U盘 / 存储卡 " + root.name
+    }
+}
+
+/** Shallow bounded audio count shown under each folder name to help pick the USB music folder. */
+private fun countAudioShallow(root: File): Int {
+    val audioExt = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
+    var count = 0
+    var visited = 0
+    val stack = ArrayDeque<Pair<File, Int>>()
+    stack.add(root to 0)
+    while (stack.isNotEmpty() && visited < 800) {
+        val (dir, depth) = stack.removeLast()
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+        for (f in children) {
+            if (++visited >= 800) break
+            val name = f.name
+            if (name.startsWith(".")) continue
+            if (f.isDirectory) {
+                if (depth < 4 && !name.equals("Android", ignoreCase = true) &&
+                    !name.equals("lost.dir", ignoreCase = true)
+                ) {
+                    stack.add(f to (depth + 1))
+                }
+            } else if (f.isFile) {
+                val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                if (ext in audioExt) count++
+            }
+        }
+    }
+    return count
+}

@@ -137,6 +137,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
+    var showFolderPicker by rememberSaveable { mutableStateOf(false) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var licenseNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var renameId by remember { mutableStateOf<String?>(null) }
@@ -179,13 +180,12 @@ private fun LibraryContent(vm: PlayerViewModel) {
         if (uri != null) vm.addSafTree(uri)
     }
     val onPickUsbFolder: () -> Unit = onPick@{
-        if (!canPickTree) {
-            scope.launch {
-                snackbar.showSnackbar("此系统没有文件夹选择器，无法选择 U 盘目录；可到「存储与扫描」复制诊断信息")
-            }
-            return@onPick
+        if (canPickTree) {
+            runCatching { treeLauncher.launch(null) }.onFailure { showFolderPicker = true }
+        } else {
+            // Projector / TV without DocumentsUI: browse the storage roots in-app and pick a folder.
+            showFolderPicker = true
         }
-        treeLauncher.launch(null)
     }
     val openStorage: () -> Unit = {
         showStorage = true
@@ -289,6 +289,17 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
+    if (showFolderPicker) {
+        FolderPickerScreen(
+            onPick = { path ->
+                showFolderPicker = false
+                vm.addManualDir(path)
+            },
+            onBack = { showFolderPicker = false },
+        )
+        return
+    }
+
     if (showStorage) {
         BackHandler { showStorage = false }
         StorageScreen(
@@ -299,6 +310,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onRescan = { vm.scanLibrary() },
             onPickUsbFolder = onPickUsbFolder,
             onRemoveTree = { uri -> vm.removeSafTree(uri) },
+            onRemoveManualDir = { path -> vm.removeManualDir(path) },
             onClearTrees = { vm.clearSafTrees() },
             onGrantAllFiles = { StorageAccess.openAllFilesSettings(context) },
             onBack = { showStorage = false },

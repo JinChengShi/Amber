@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 object StorageAccess {
     private const val PREFS = "amber_car"
     private const val KEY_RESTRICTED = "restricted_mode"
+    private const val KEY_MANUAL_DIRS = "manual_dirs"
 
     fun mediaPermission(): String =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -30,6 +31,33 @@ object StorageAccess {
         } else {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
+
+    /** Absolute directory paths the user picked in the in-app folder browser (for projectors without SAF). */
+    fun manualDirs(context: Context): List<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_MANUAL_DIRS, emptySet())
+            .orEmpty()
+            .filter { it.isNotBlank() }
+            .sorted()
+
+    fun addManualDir(context: Context, path: String) {
+        val clean = path.trimEnd('/').ifBlank { "/" }
+        val next = (manualDirs(context) + clean).distinct()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_MANUAL_DIRS, next.toSet()).apply()
+    }
+
+    fun removeManualDir(context: Context, path: String) {
+        val clean = path.trimEnd('/').ifBlank { "/" }
+        val next = manualDirs(context).filter { it != clean }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_MANUAL_DIRS, next.toSet()).apply()
+    }
+
+    fun clearManualDirs(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_MANUAL_DIRS).apply()
+    }
 
     fun hasMediaPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, mediaPermission()) == PackageManager.PERMISSION_GRANTED

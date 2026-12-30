@@ -78,7 +78,6 @@ fun LicenseScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var showBrowser by remember { mutableStateOf(false) }
-    val tv = LocalTvMode.current
     val importFocus = remember { FocusRequester() }
     val scanner = remember(context) { StorageScanner(context) }
     val roots = remember(scanner) {
@@ -90,7 +89,7 @@ fun LicenseScreen(
     val activateFromText: (String?) -> Unit = { text ->
         when {
             text == null -> {
-                error = "读取许可文件失败，请确认已授予「全部文件权限」后重试，或手动粘贴激活码"
+                error = "读取许可文件失败，请重新选择文件，或手动粘贴激活码"
                 info = null
             }
             text.isBlank() -> {
@@ -122,11 +121,11 @@ fun LicenseScreen(
         activateFromText(readLicenseUri(context, uri))
     }
 
-    LaunchedEffect(tv, showBrowser) {
-        if (tv && !showBrowser) {
-            delay(180)
-            runCatching { importFocus.requestFocus() }
-        }
+    // Always focus the import button on entry so the D-pad / remote has a focus owner even on
+    // projectors that are not detected as TV mode (and so scrolling with keys keeps working).
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { importFocus.requestFocus() }
     }
 
     if (showBrowser) {

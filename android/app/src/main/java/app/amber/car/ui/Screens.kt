@@ -256,79 +256,96 @@ fun Sidebar(
             initialFocusDone = true
         }
     }
-    Column(modifier.background(MaterialTheme.colorScheme.background).padding(top = 16.dp)) {
-        Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(42.dp))
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Text("琥珀 Amber", style = MaterialTheme.typography.titleLarge, color = TextMain)
-                Text("车机 · 电视 · 投影", color = Amber, fontSize = 12.sp, letterSpacing = 1.sp)
+    // One scrollable list for the whole sidebar: on small-height projector screens (dense TV
+    // density + 1.25x TV font scale) the fixed top controls used to leave the playlist list only a
+    // sliver, clipping 「全部歌曲」 against the player bar. Everything scrolls now, with bottom
+    // padding so the last row stays fully above the bar.
+    LazyColumn(
+        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
+    ) {
+        item(key = "header") {
+            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(42.dp))
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("琥珀 Amber", style = MaterialTheme.typography.titleLarge, color = TextMain)
+                    Text("车机 · 电视 · 投影", color = Amber, fontSize = 12.sp, letterSpacing = 1.sp)
+                }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(
-            Modifier.padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SidebarAction(
-                label = "新建歌单",
-                primary = true,
-                onClick = onCreate,
-                modifier = Modifier.weight(1f),
-            )
-            SidebarAction(
-                label = if (loading) "扫描中…" else "重新扫描",
-                enabled = !loading,
-                onClick = onRescan,
-                modifier = Modifier.weight(1f),
-            )
+        item(key = "gap1") { Spacer(Modifier.height(10.dp)) }
+        item(key = "new_rescan") {
+            Row(
+                Modifier.padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SidebarAction(
+                    label = "新建歌单",
+                    primary = true,
+                    onClick = onCreate,
+                    modifier = Modifier.weight(1f),
+                )
+                SidebarAction(
+                    label = if (loading) "扫描中…" else "重新扫描",
+                    enabled = !loading,
+                    onClick = onRescan,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
         if (onImport != null) {
-            Spacer(Modifier.height(8.dp))
+            item(key = "import") {
+                Spacer(Modifier.height(6.dp))
+                SidebarAction(
+                    label = if (proUnlocked) "导入歌单 (.m3u8)" else "导入歌单 · 专业版",
+                    onClick = onImport,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                )
+            }
+        }
+        item(key = "settings") {
+            Spacer(Modifier.height(6.dp))
             SidebarAction(
-                label = if (proUnlocked) "导入歌单 (.m3u8)" else "导入歌单 · 专业版",
-                onClick = onImport,
+                label = "音效 · 皮肤",
+                onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             )
         }
-        Spacer(Modifier.height(8.dp))
-        SidebarAction(
-            label = "音效 · 皮肤",
-            onClick = onOpenSettings,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-        )
         if (onOpenStorage != null) {
-            Spacer(Modifier.height(8.dp))
-            SidebarAction(
-                label = "存储与扫描",
-                onClick = onOpenStorage,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            )
+            item(key = "storage") {
+                Spacer(Modifier.height(6.dp))
+                SidebarAction(
+                    label = "存储与扫描",
+                    onClick = onOpenStorage,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                )
+            }
         }
         if (onOpenLicense != null) {
-            Spacer(Modifier.height(8.dp))
-            SidebarAction(
-                label = licenseLabel ?: "授权激活",
-                onClick = onOpenLicense,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            )
+            item(key = "license") {
+                Spacer(Modifier.height(6.dp))
+                SidebarAction(
+                    label = licenseLabel ?: "授权激活",
+                    onClick = onOpenLicense,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                )
+            }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("我的歌单", color = TextDim, fontSize = 12.sp, letterSpacing = 1.2.sp)
-            Spacer(Modifier.weight(1f))
-            Text("${playlists.size} 个", color = TextDim, fontSize = 12.sp)
+        item(key = "playlists_head") {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("我的歌单", color = TextDim, fontSize = 12.sp, letterSpacing = 1.2.sp)
+                Spacer(Modifier.weight(1f))
+                Text("${playlists.size} 个", color = TextDim, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(4.dp))
         }
-        Spacer(Modifier.height(6.dp))
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            items(playlists, key = { it.id }) { p ->
+        items(playlists, key = { it.id }) { p ->
+            Box(Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
                 SidebarPlaylistRow(
                     playlist = p,
                     selected = p.id == selectedId,
@@ -337,16 +354,16 @@ fun Sidebar(
                     focusRequester = if (p.id == selectedId) initialFocus else null,
                 )
             }
-            if (loading) {
-                item {
-                    Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(color = Amber, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("正在扫描存储…", color = TextDim, fontSize = 13.sp)
-                    }
+        }
+        if (loading) {
+            item(key = "loading") {
+                Row(
+                    Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(color = Amber, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("正在扫描存储…", color = TextDim, fontSize = 13.sp)
                 }
             }
         }
@@ -377,7 +394,7 @@ private fun SidebarAction(
             primary -> null
             else -> BorderStroke(1.dp, Hairline)
         },
-        modifier = modifier.height(46.dp).onFocusChanged { focused = it.isFocused },
+        modifier = modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(

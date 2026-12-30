@@ -44,6 +44,7 @@ class LibraryRepository(context: Context) {
             mediaStoreFound = result.mediaStoreFound,
             safFound = result.safFound,
             manualFolders = result.manualFolders,
+            manualDirs = result.manualDirs,
         )
     }
 
@@ -190,6 +191,7 @@ class LibraryRepository(context: Context) {
         mediaStoreFound: Int = _state.value.mediaStoreFound,
         safFound: Int = _state.value.safFound,
         manualFolders: Boolean = _state.value.manualFolders,
+        manualDirs: List<String> = _state.value.manualDirs,
     ) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
@@ -268,6 +270,7 @@ class LibraryRepository(context: Context) {
             mediaStoreFound = mediaStoreFound,
             safFound = safFound,
             manualFolders = manualFolders,
+            manualDirs = manualDirs,
         )
     }
 

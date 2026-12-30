@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -70,10 +71,12 @@ fun LicenseFileBrowser(
     onCancel: () -> Unit,
 ) {
     val context = LocalContext.current
-    val tv = LocalTvMode.current
     val initial = remember(roots) {
-        roots.firstOrNull { runCatching { it.isDirectory && it.canRead() }.getOrDefault(false) }
-            ?: roots.firstOrNull()
+        roots.firstOrNull { root ->
+            runCatching {
+                root.isDirectory && root.canRead() && !root.list().isNullOrEmpty()
+            }.getOrDefault(false)
+        } ?: roots.firstOrNull()
     }
     var dir by remember { mutableStateOf(initial) }
     var hint by remember { mutableStateOf<String?>(null) }
@@ -91,6 +94,15 @@ fun LicenseFileBrowser(
     val listing = remember(dir, fullAccess) { dir?.let { listEntries(it) } }
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
+
+    // If the license file already sits somewhere on a root (often the USB stick), start there so the
+    // user does not have to hunt through folders with the remote.
+    LaunchedEffect(roots) {
+        val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            findLicenseDir(roots)
+        }
+        if (found != null && dir == initial) dir = found
+    }
 
     val root = roots.firstOrNull { r ->
         val d = dir ?: return@firstOrNull false
@@ -111,10 +123,8 @@ fun LicenseFileBrowser(
     BackHandler { goUp() }
 
     LaunchedEffect(dir, listing) {
-        if (tv) {
-            delay(120)
-            runCatching { firstFocus.requestFocus() }
-        }
+        delay(120)
+        runCatching { firstFocus.requestFocus() }
     }
     LaunchedEffect(dir) {
         scrollState.scrollTo(0)
@@ -143,7 +153,8 @@ fun LicenseFileBrowser(
         HorizontalDivider(color = Hairline)
 
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollState).tvDpadScroll(scrollState)
+            Modifier.weight(1f).fillMaxWidth().clipToBounds()
+                .verticalScroll(scrollState).tvDpadScroll(scrollState)
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             FlowRow(
@@ -186,7 +197,7 @@ fun LicenseFileBrowser(
 
             Spacer(Modifier.height(10.dp))
             Text(
-                "系统没有文件选择器，已改为应用内浏览。进入 U 盘或本机文件夹，点选客服发来的 .lic 许可文件即可激活。",
+                "进入 U 盘或本机文件夹，点选客服发来的许可文件（.lic / .txt 均可，其他小文件也会列出）即可激活。",
                 color = TextDim,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
@@ -201,7 +212,7 @@ fun LicenseFileBrowser(
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Text(
-                            "当前没有「全部文件权限」：系统会隐藏 .lic / .txt 文件，只能看到音乐等媒体文件。请先授予全部文件权限后再选文件；也可以把 .lic 放到 App 目录（/sdcard/Android/data/app.amber.car/files/）后点上方「App 目录」。",
+                            "当前没有「全部文件权限」：部分系统会限制读取 U 盘目录。若下面的目录打不开或看不到许可文件，可先点「授予全部文件权限」后返回重试；也可以把 .lic 放到 App 目录（/sdcard/Android/data/app.amber.car/files/）后点上方「App 目录」，或返回授权页直接粘贴激活码。",
                             color = TextMain,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -244,9 +255,9 @@ fun LicenseFileBrowser(
             } else if (listing.isEmpty()) {
                 EmptyBrowserNotice(
                     text = if (!fullAccess) {
-                        "当前为受限模式，系统隐藏了 .lic / .txt 文件。请先点「授予全部文件权限」后返回本目录；或把许可文件放到 App 目录后再选择。"
+                        "当前受限模式下此文件夹里没有可选的许可文件（.lic / .txt 或 64KB 内的小文件）。若 U 盘里明明有 .lic 却看不到，可点上方「授予全部文件权限」后返回重试，或换一个目录（上方 U 盘标签 / 本机存储 / Download）；也可返回授权页直接粘贴激活码。"
                     } else {
-                        "此文件夹里没有 .lic / .txt 许可文件，可点上方目录按钮或「上一级」进入其他文件夹查找。"
+                        "此文件夹里没有可选的许可文件（列出所有 .lic / .txt 及 64KB 内的小文件）。可点上方目录按钮或「上一级」进入其他文件夹查找。"
                     },
                 )
             } else {
@@ -287,12 +298,18 @@ private fun BrowserRow(entry: BrowserEntry, modifier: Modifier = Modifier, onCli
             Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val ext = entry.file.name.substringAfterLast('.', "").lowercase(Locale.US)
+            val isLicense = ext == "lic" || ext == "txt"
             Text(
-                if (entry.isDir) "▸" else "LIC",
-                color = Amber,
+                when {
+                    entry.isDir -> "▸"
+                    isLicense -> "LIC"
+                    else -> "文件"
+                },
+                color = if (isLicense || entry.isDir) Amber else TextDim,
                 fontSize = if (entry.isDir) 18.sp else 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.width(34.dp),
+                modifier = Modifier.width(40.dp),
             )
             Column(Modifier.weight(1f)) {
                 Text(
@@ -389,18 +406,62 @@ private fun listEntries(dir: File): List<BrowserEntry>? {
             if (name.equals("lost.dir", ignoreCase = true)) continue
             out.add(BrowserEntry(f, true))
         } else if (f.isFile) {
-            val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-            if (ext != "lic" && ext != "txt") continue
+            // Show every small file, not only .lic/.txt: sellers sometimes name the file
+            // differently (or Windows hides the extension), and the activation step parses the
+            // content anyway. Large media files are hidden to keep the list usable.
             val len = runCatching { f.length() }.getOrDefault(-1L)
             if (len <= 0L || len > LICENSE_FILE_MAX_BYTES) continue
             out.add(BrowserEntry(f, false))
         }
         if (out.size >= MAX_BROWSER_ENTRIES) break
     }
+    fun rank(f: BrowserEntry): Int {
+        if (f.isDir) return 0
+        val ext = f.file.name.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "lic" -> 1
+            "txt" -> 2
+            else -> 3
+        }
+    }
     return out.sortedWith(
-        compareBy<BrowserEntry> { !it.isDir }
+        compareBy<BrowserEntry> { rank(it) }
             .thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name },
     )
+}
+
+/** Breadth-first bounded search for a `.lic` (or small `.txt`) file under the storage roots. */
+private fun findLicenseDir(roots: List<File>): File? {
+    var visited = 0
+    for (root in roots) {
+        if (visited >= 2500) break
+        val queue = ArrayDeque<Pair<File, Int>>()
+        queue.add(root to 0)
+        while (queue.isNotEmpty() && visited < 2500) {
+            val (dir, depth) = queue.removeFirst()
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (f in files) {
+                if (++visited >= 2500) break
+                val name = f.name
+                if (name.startsWith(".")) continue
+                if (f.isDirectory) {
+                    if (depth < 3 && !name.equals("Android", ignoreCase = true) &&
+                        !name.equals("lost.dir", ignoreCase = true)
+                    ) {
+                        queue.add(f to (depth + 1))
+                    }
+                    continue
+                }
+                if (!f.isFile) continue
+                val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                if (ext != "lic" && ext != "txt") continue
+                val len = runCatching { f.length() }.getOrDefault(-1L)
+                if (len !in 1..LICENSE_FILE_MAX_BYTES) continue
+                return dir
+            }
+        }
+    }
+    return null
 }
 
 private fun rootLabel(root: File): String {
