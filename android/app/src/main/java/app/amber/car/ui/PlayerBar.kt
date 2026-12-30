@@ -20,12 +20,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -42,14 +39,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import app.amber.car.data.CoverArt
-import app.amber.car.data.formatTime
 import app.amber.car.playback.PlayerUiState
 import app.amber.car.playback.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
@@ -62,8 +57,6 @@ import kotlinx.coroutines.withContext
 @Composable
 fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit = {}) {
     val hasTrack = player.hasQueue && player.title.isNotBlank()
-    var dragMs by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(player.currentPath) { dragMs = null }
     val context = LocalContext.current
     val tv = LocalTvMode.current
     val cover by produceState<ImageBitmap?>(initialValue = null, player.currentPath) {
@@ -140,46 +133,16 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
                     TransportButton(AppIcons.SkipNext, "下一首", 54.dp, hasTrack, vm::skipNext)
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val dur = player.durationMs.coerceAtLeast(0L)
-                    val shownPos = (dragMs?.toLong() ?: player.positionMs).coerceIn(0L, if (dur > 0) dur else 0L)
-                    Text(
-                        formatTime(shownPos),
-                        fontSize = 12.sp,
-                        color = TextDim,
-                        modifier = Modifier.width(52.dp),
-                    )
-                    val sliderValue = if (dur > 0) {
-                        (dragMs ?: player.positionMs.toFloat()).coerceIn(0f, dur.toFloat())
-                    } else 0f
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = { if (dur > 0) dragMs = it },
-                        onValueChangeFinished = {
-                            val target = dragMs
-                            dragMs = null
-                            if (target != null && dur > 0) vm.seekTo(target.toLong())
-                        },
-                        valueRange = 0f..maxOf(dur.toFloat(), 1f),
-                        enabled = dur > 0,
-                        modifier = Modifier.weight(1f).height(32.dp).focusRing(RoundedCornerShape(12.dp)),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Amber,
-                            activeTrackColor = Amber,
-                            inactiveTrackColor = Hairline,
-                            disabledThumbColor = Amber.copy(alpha = 0.4f),
-                            disabledActiveTrackColor = Amber.copy(alpha = 0.3f),
-                            disabledInactiveTrackColor = Hairline.copy(alpha = 0.6f),
-                        ),
-                    )
-                    Text(
-                        formatTime(dur),
-                        fontSize = 12.sp,
-                        color = TextDim,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.width(52.dp),
-                    )
-                }
+                SeekBar(
+                    positionMs = player.positionMs,
+                    durationMs = player.durationMs,
+                    currentPath = player.currentPath,
+                    onSeek = vm::seekTo,
+                    labelWidth = 52.dp,
+                    timeColor = TextDim,
+                    inactiveTrack = Hairline,
+                    sliderHeight = 32.dp,
+                )
             }
         }
     }

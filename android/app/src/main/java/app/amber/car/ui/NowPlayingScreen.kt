@@ -34,8 +34,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -715,50 +713,16 @@ private fun VinylDisc(cover: ImageBitmap?, size: Dp, rotationDeg: Float) {
 
 @Composable
 private fun ProgressRow(player: PlayerUiState, vm: PlayerViewModel) {
-    var dragMs by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(player.currentPath) { dragMs = null }
-    val dur = player.durationMs.coerceAtLeast(0L)
-    val shownPos = (dragMs?.toLong() ?: player.positionMs).coerceIn(0L, if (dur > 0) dur else 0L)
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            formatTime(shownPos),
-            fontSize = 12.sp,
-            color = TextMain.copy(alpha = 0.62f),
-            modifier = Modifier.width(44.dp),
-        )
-        val sliderValue = if (dur > 0) {
-            (dragMs ?: player.positionMs.toFloat()).coerceIn(0f, dur.toFloat())
-        } else {
-            0f
-        }
-        Slider(
-            value = sliderValue,
-            onValueChange = { if (dur > 0) dragMs = it },
-            onValueChangeFinished = {
-                val target = dragMs
-                dragMs = null
-                if (target != null && dur > 0) vm.seekTo(target.toLong())
-            },
-            valueRange = 0f..maxOf(dur.toFloat(), 1f),
-            enabled = dur > 0,
-            modifier = Modifier.weight(1f).height(28.dp).focusRing(RoundedCornerShape(12.dp)),
-            colors = SliderDefaults.colors(
-                thumbColor = Amber,
-                activeTrackColor = Amber,
-                inactiveTrackColor = Color.White.copy(alpha = 0.18f),
-                disabledThumbColor = Amber.copy(alpha = 0.4f),
-                disabledActiveTrackColor = Amber.copy(alpha = 0.3f),
-                disabledInactiveTrackColor = Color.White.copy(alpha = 0.10f),
-            ),
-        )
-        Text(
-            formatTime(dur),
-            fontSize = 12.sp,
-            color = TextMain.copy(alpha = 0.62f),
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(44.dp),
-        )
-    }
+    SeekBar(
+        positionMs = player.positionMs,
+        durationMs = player.durationMs,
+        currentPath = player.currentPath,
+        onSeek = { vm.seekTo(it) },
+        labelWidth = 44.dp,
+        timeColor = TextMain.copy(alpha = 0.62f),
+        inactiveTrack = Color.White.copy(alpha = 0.18f),
+        sliderHeight = 28.dp,
+    )
 }
 
 @Composable
