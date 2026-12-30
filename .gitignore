@@ -19,3 +19,6 @@ seller.key
 
 # 淘宝上架材料（本地使用，不提交）
 /taobao-listing/
+
+# WorkBuddy 画布/预览附属文件（自动生成，与项目无关）
+*.miora
