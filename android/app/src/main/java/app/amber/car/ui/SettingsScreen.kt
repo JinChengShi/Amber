@@ -1,6 +1,7 @@
 package app.amber.car.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,45 +36,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.amber.car.R
 import app.amber.car.playback.SoundEffectPreset
 import app.amber.car.playback.SoundEffects
 import kotlinx.coroutines.delay
 
-/** Full-screen 「音效与皮肤」 settings, shared by phones, car head units and Android TV. */
+/** Shared header for the three former-settings pages (音效 / 皮肤 / 关于). */
 @Composable
-fun SettingsScreen(
-    skinId: String,
-    effectId: String,
-    onSelectSkin: (String) -> Unit,
-    onSelectEffect: (String) -> Unit,
+private fun SettingsPageHeader(
+    title: String,
+    subtitle: String,
     onBack: () -> Unit,
+    focusRequester: FocusRequester? = null,
 ) {
-    val activeFx = SoundEffects.find(effectId) ?: SoundEffects.OFF
-    val activeSkin = AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]
-    val scrollState = rememberScrollState()
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(180)
-        runCatching { firstFocus.requestFocus() }
-    }
-
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRing(CircleShape)) {
-                Text("←", color = TextMain, fontSize = 26.sp)
-            }
+            HubBackButton(onBack, focusRequester)
             Spacer(Modifier.width(4.dp))
             Column(Modifier.weight(1f)) {
-                Text("音效与皮肤", style = MaterialTheme.typography.titleLarge, color = TextMain)
+                Text(title, style = MaterialTheme.typography.titleLarge, color = TextMain)
                 Text(
-                    "选择后立即生效并记住上次设置",
+                    subtitle,
                     color = TextDim,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -81,14 +74,36 @@ fun SettingsScreen(
             }
         }
         HorizontalDivider(color = Hairline)
+    }
+}
+
+/** Full-screen 音效 page: 原声 + 15 presets, applied immediately and remembered. */
+@Composable
+fun EffectsScreen(
+    effectId: String,
+    onSelectEffect: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val activeFx = SoundEffects.find(effectId) ?: SoundEffects.OFF
+    val scrollState = rememberScrollState()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        SettingsPageHeader(
+            title = "音效",
+            subtitle = "当前：${activeFx.name} · ${activeFx.desc}",
+            onBack = onBack,
+        )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val columns = if (maxWidth >= 720.dp) 3 else 2
             Column(
                 Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
-                SettingsSectionHeader("音效", "当前：${activeFx.name} · ${activeFx.desc}")
-                Spacer(Modifier.height(10.dp))
                 SettingsGrid(SoundEffects.all, columns) { index, fx ->
                     EffectCard(
                         fx = fx,
@@ -96,17 +111,9 @@ fun SettingsScreen(
                         modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
                     ) { onSelectEffect(fx.id) }
                 }
-
-                Spacer(Modifier.height(26.dp))
-                SettingsSectionHeader("皮肤", "当前：${activeSkin.name} · ${activeSkin.desc}")
-                Spacer(Modifier.height(10.dp))
-                SettingsGrid(AmberSkins, columns) { _, skin ->
-                    SkinCard(skin = skin, selected = skin.id == activeSkin.id) { onSelectSkin(skin.id) }
-                }
-
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 Text(
-                    "音效通过系统音频效果（均衡器 / 低音增强 / 环绕 / 混响）实时处理，部分车机系统可能不支持其中个别效果；皮肤只改变界面配色，不影响播放。",
+                    "音效通过系统音频效果（均衡器 / 低音增强 / 环绕 / 混响）实时处理，部分车机系统可能不支持其中个别效果；切换不中断播放，选择后立即生效并记住。正在播放页的音效图标也能直接切换。",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -117,21 +124,141 @@ fun SettingsScreen(
     }
 }
 
+/** Full-screen 皮肤 page: 6 color themes, applied immediately and remembered. */
 @Composable
-private fun SettingsSectionHeader(title: String, subtitle: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(4.dp).height(18.dp).clip(RoundedCornerShape(2.dp)).background(Amber))
-        Spacer(Modifier.width(10.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, color = TextMain)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            subtitle,
-            color = TextDim,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+fun SkinScreen(
+    skinId: String,
+    onSelectSkin: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val activeSkin = AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]
+    val scrollState = rememberScrollState()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        SettingsPageHeader(
+            title = "皮肤",
+            subtitle = "当前：${activeSkin.name} · ${activeSkin.desc}",
+            onBack = onBack,
         )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val columns = if (maxWidth >= 720.dp) 3 else 2
+            Column(
+                Modifier.fillMaxSize().verticalScroll(scrollState).tvDpadScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
+                SettingsGrid(AmberSkins, columns) { index, skin ->
+                    SkinCard(
+                        skin = skin,
+                        selected = skin.id == activeSkin.id,
+                        modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                    ) { onSelectSkin(skin.id) }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "皮肤只改变界面配色（背景、面板、强调色与文字），不影响播放与音效；选中立即换色并记住。",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+/** Full-screen 关于 page: app identity, version, data & license notes. */
+@Composable
+fun AboutScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "0.4.1" }
+    }
+    val backFocus = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(Unit) {
+        delay(180)
+        runCatching { backFocus.requestFocus() }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        SettingsPageHeader(
+            title = "关于",
+            subtitle = "琥珀 Amber · 车机 / 电视 / 投影本地音乐播放器",
+            onBack = onBack,
+            focusRequester = backFocus,
+        )
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.fillMaxSize().widthIn(max = 820.dp)
+                    .verticalScroll(scrollState).tvDpadScroll(scrollState)
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painterResource(R.mipmap.ic_launcher),
+                        contentDescription = null,
+                        modifier = Modifier.size(64.dp),
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("琥珀 Amber", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text("车机 · 电视 · 投影", color = Amber, fontSize = 13.sp, letterSpacing = 1.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text("版本 $versionName", color = TextDim, fontSize = 13.sp)
+                    }
+                }
+                AboutInfoCard(
+                    rows = listOf(
+                        "适用设备" to "Android 8.0 及以上的安卓车机、平板、电视与投影仪",
+                        "曲库与数据" to "曲库、自建歌单、我喜欢与最近播放只保存在本机；不移动、不删除音频文件",
+                        "隐私" to "没有账号、没有广告、没有遥测；不会上传音频文件、文件路径或机器码",
+                        "授权校验" to "许可证完全离线校验（Ed25519），激活码与 .lic 许可文件只保存在本机",
+                        "在线歌词" to "仅播放时按歌名、艺人、专辑、时长向公开歌词源查询；同目录同名 .lrc / .krc 优先离线显示",
+                    ),
+                )
+                Text(
+                    "琥珀 Amber · 只做歌单播放的本地音乐播放器",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutInfoCard(rows: List<Pair<String, String>>) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Surface1,
+        border = BorderStroke(1.dp, Hairline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+            rows.forEachIndexed { index, (label, value) ->
+                if (index > 0) HorizontalDivider(color = Hairline)
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        value,
+                        fontSize = 13.sp,
+                        color = TextDim,
+                        lineHeight = 19.sp,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -209,13 +336,18 @@ private fun EffectCard(
 }
 
 @Composable
-private fun SkinCard(skin: AmberSkin, selected: Boolean, onClick: () -> Unit) {
+private fun SkinCard(
+    skin: AmberSkin,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = if (selected) AmberSoft else Surface1,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) Amber else Hairline),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp).focusRing(RoundedCornerShape(14.dp)),
+        modifier = modifier.fillMaxWidth().heightIn(min = 100.dp).focusRing(RoundedCornerShape(14.dp)),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

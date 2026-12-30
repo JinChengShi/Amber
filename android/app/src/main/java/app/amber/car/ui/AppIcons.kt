@@ -384,4 +384,41 @@ object AppIcons {
             moveTo(4.5f, 15.5f); verticalLineTo(20f); horizontalLineTo(19.5f); verticalLineTo(15.5f)
         }
     }
+
+    /** 皮肤: artist palette with paint dots. */
+    val Palette: ImageVector by lazy {
+        strokeIcon("Palette", width = 1.8f) {
+            moveTo(12f, 3f)
+            curveTo(7f, 3f, 3f, 7f, 3f, 12f)
+            curveToRelative(0f, 5f, 4f, 9f, 9f, 9f)
+            curveToRelative(1.3f, 0f, 2.2f, -0.9f, 2.2f, -2f)
+            curveToRelative(0f, -0.5f, -0.2f, -0.9f, -0.5f, -1.3f)
+            curveToRelative(-0.3f, -0.4f, -0.5f, -0.8f, -0.5f, -1.2f)
+            curveToRelative(0f, -1.1f, 0.9f, -2f, 2f, -2f)
+            horizontalLineTo(18f)
+            curveToRelative(1.7f, 0f, 3f, -1.3f, 3f, -3f)
+            curveTo(21f, 6.4f, 17f, 3f, 12f, 3f)
+            close()
+            moveTo(7.2f, 11.2f)
+            arcTo(0.9f, 0.9f, 0f, false, true, 9f, 11.2f)
+            arcTo(0.9f, 0.9f, 0f, false, true, 7.2f, 11.2f)
+            moveTo(10f, 7.4f)
+            arcTo(0.9f, 0.9f, 0f, false, true, 11.8f, 7.4f)
+            arcTo(0.9f, 0.9f, 0f, false, true, 10f, 7.4f)
+            moveTo(14.4f, 7.6f)
+            arcTo(0.9f, 0.9f, 0f, false, true, 16.2f, 7.6f)
+            arcTo(0.9f, 0.9f, 0f, false, true, 14.4f, 7.6f)
+        }
+    }
+
+    /** 关于: circled "i". */
+    val Info: ImageVector by lazy {
+        strokeIcon("Info", width = 1.9f) {
+            moveTo(12f, 3f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 21f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 3f)
+            moveTo(12f, 11f); verticalLineTo(16.4f)
+            moveTo(12f, 7.6f); verticalLineTo(7.9f)
+        }
+    }
 }

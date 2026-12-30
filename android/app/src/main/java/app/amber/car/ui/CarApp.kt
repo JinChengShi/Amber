@@ -140,7 +140,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var detailPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showStorage by rememberSaveable { mutableStateOf(false) }
     var showFolderPicker by rememberSaveable { mutableStateOf(false) }
@@ -320,22 +320,28 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
-    if (showSettings) {
-        BackHandler { showSettings = false }
-        SettingsScreen(
-            skinId = skinId,
-            effectId = effectId,
-            onSelectSkin = { id ->
-                skinId = id
-                applySkin(id)
-                prefs.edit().putString(KEY_SKIN, id).apply()
-            },
-            onSelectEffect = { id ->
-                effectId = id
-                prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
-            },
-            onBack = { showSettings = false },
-        )
+    if (settingsPage != null) {
+        BackHandler { settingsPage = null }
+        when (settingsPage) {
+            PAGE_EFFECTS -> EffectsScreen(
+                effectId = effectId,
+                onSelectEffect = { id ->
+                    effectId = id
+                    prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
+                },
+                onBack = { settingsPage = null },
+            )
+            PAGE_SKIN -> SkinScreen(
+                skinId = skinId,
+                onSelectSkin = { id ->
+                    skinId = id
+                    applySkin(id)
+                    prefs.edit().putString(KEY_SKIN, id).apply()
+                },
+                onBack = { settingsPage = null },
+            )
+            else -> AboutScreen(onBack = { settingsPage = null })
+        }
         return
     }
 
@@ -466,21 +472,19 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onOpen = { detailPlaylistId = it },
                                 onExport = onExport,
                             )
-                            PAGE_SETTINGS -> SettingsHubScreen(
-                                skinId = skinId,
-                                effectId = effectId,
-                                onOpenSoundSkin = { showSettings = true },
-                                onBack = { page = PAGE_HOME },
-                            )
                             else -> HomeScreen(
                                 lib = lib,
                                 player = player,
                                 licenseShort = license.shortLabel,
+                                skinName = (AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]).name,
+                                effectName = (SoundEffects.find(effectId) ?: SoundEffects.OFF).name,
                                 onOpenLiked = { page = PAGE_LIKED },
                                 onOpenRecent = { page = PAGE_RECENT },
                                 onOpenPlaylists = { page = PAGE_PLAYLISTS },
                                 onOpenLocal = { page = PAGE_LOCAL },
-                                onOpenSettings = { page = PAGE_SETTINGS },
+                                onOpenEffects = { settingsPage = PAGE_EFFECTS },
+                                onOpenSkin = { settingsPage = PAGE_SKIN },
+                                onOpenAbout = { settingsPage = PAGE_ABOUT },
                                 onOpenLicense = {
                                     licenseNotice = null
                                     license = licenseStore.status()
@@ -547,7 +551,9 @@ private const val PAGE_LIKED = "liked"
 private const val PAGE_RECENT = "recent"
 private const val PAGE_PLAYLISTS = "playlists"
 private const val PAGE_LOCAL = "local"
-private const val PAGE_SETTINGS = "settings"
+private const val PAGE_EFFECTS = "effects"
+private const val PAGE_SKIN = "skin"
+private const val PAGE_ABOUT = "about"
 private const val KEY_SKIN = "skin"
 
 private fun safeFileName(raw: String): String =
