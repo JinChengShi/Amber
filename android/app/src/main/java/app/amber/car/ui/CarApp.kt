@@ -1,0 +1,276 @@
+package app.amber.car.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.amber.car.StorageAccess
+import app.amber.car.data.Playlist
+import app.amber.car.data.PlaylistKind
+import app.amber.car.playback.PlayerViewModel
+import kotlinx.coroutines.launch
+
+@Composable
+fun CarApp(vm: PlayerViewModel) {
+    val context = LocalContext.current
+    var granted by remember { mutableStateOf(StorageAccess.hasAccess(context)) }
+    var notifAsked by rememberSaveable { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = StorageAccess.hasAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val legacyPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { ok ->
+        granted = ok || StorageAccess.hasAccess(context)
+    }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    LaunchedEffect(granted) {
+        if (granted && vm.library.value.scannedAt == 0L) {
+            vm.scanLibrary()
+        }
+        if (granted && !notifAsked && Build.VERSION.SDK_INT >= 33) {
+            notifAsked = true
+            val has = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!has) notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    AmberCarTheme {
+        if (!granted) {
+            PermissionScreen(
+                onRequest = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        StorageAccess.openAllFilesSettings(context)
+                    } else {
+                        legacyPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
+                },
+                onRecheck = { granted = StorageAccess.hasAccess(context) },
+            )
+        } else {
+            LibraryContent(vm)
+        }
+    }
+}
+
+@Composable
+private fun LibraryContent(vm: PlayerViewModel) {
+    val lib by vm.library.collectAsStateWithLifecycle()
+    val player by vm.player.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        vm.messages.collect { snackbar.showSnackbar(it) }
+    }
+
+    var selectedId by rememberSaveable { mutableStateOf(Playlist.ID_ALL) }
+    var restoredSelection by rememberSaveable { mutableStateOf(false) }
+    var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var narrowDetail by rememberSaveable { mutableStateOf(false) }
+    var showCreate by remember { mutableStateOf(false) }
+    var renameId by remember { mutableStateOf<String?>(null) }
+    var deleteId by remember { mutableStateOf<String?>(null) }
+
+    val playlists = lib.playlists
+    val selected = playlists.firstOrNull { it.id == selectedId } ?: playlists.firstOrNull()
+
+    // After a cold start, land on the playlist that owns the restored queue so the driver sees
+    // (and can resume) the same list they left off on.
+    LaunchedEffect(lib.scannedAt, player.queuePlaylistId, playlists) {
+        if (!restoredSelection && lib.scannedAt != 0L) {
+            val queueId = player.queuePlaylistId
+            if (selectedId == Playlist.ID_ALL && queueId != null && playlists.any { it.id == queueId }) {
+                selectedId = queueId
+            }
+            restoredSelection = true
+        }
+    }
+
+    // Full-screen picker for adding/removing songs of a user playlist.
+    val pickerPlaylist = showPickerId?.let { id ->
+        playlists.firstOrNull { it.id == id && it.kind == PlaylistKind.USER }
+    }
+    if (pickerPlaylist != null) {
+        TrackPickerScreen(
+            playlist = pickerPlaylist,
+            allTracks = lib.allTracks,
+            onBack = { showPickerId = null },
+            onSave = { tracks ->
+                vm.setPlaylistTracks(pickerPlaylist.id, tracks)
+                showPickerId = null
+            },
+        )
+        return
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (lib.loading) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                    color = Amber,
+                    trackColor = Surface2,
+                )
+            }
+            if (selected == null) {
+                ScanScreen(lib.scanMessage)
+            } else {
+                androidx.compose.foundation.layout.BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    val wide = maxWidth >= 640.dp
+                    val detail: @Composable (Boolean, Modifier) -> Unit = { showBack, modifier ->
+                        DetailPane(
+                            playlist = selected,
+                            player = player,
+                            showBack = showBack,
+                            onBack = { narrowDetail = false },
+                            onPlayAll = { vm.playPlaylist(selected, 0) },
+                            onShuffle = { vm.shufflePlay(selected) },
+                            onPlayIndex = { index -> vm.playPlaylist(selected, index) },
+                            onRescan = { vm.scanLibrary() },
+                            onEditTracks = if (selected.kind == PlaylistKind.USER) {
+                                { showPickerId = selected.id }
+                            } else null,
+                            onRename = if (selected.kind == PlaylistKind.USER) {
+                                { renameId = selected.id }
+                            } else null,
+                            onDelete = if (selected.kind == PlaylistKind.USER) {
+                                { deleteId = selected.id }
+                            } else null,
+                            modifier = modifier,
+                        )
+                    }
+                    if (wide) {
+                        Row(Modifier.fillMaxSize()) {
+                            Sidebar(
+                                playlists = playlists,
+                                selectedId = selected.id,
+                                player = player,
+                                loading = lib.loading,
+                                onSelect = { selectedId = it },
+                                onCreate = { showCreate = true },
+                                onRescan = { vm.scanLibrary() },
+                                modifier = Modifier.width(300.dp).fillMaxHeight(),
+                            )
+                            VerticalDivider(color = Hairline)
+                            detail(false, Modifier.weight(1f).fillMaxHeight())
+                        }
+                    } else if (!narrowDetail) {
+                        Sidebar(
+                            playlists = playlists,
+                            selectedId = selected.id,
+                            player = player,
+                            loading = lib.loading,
+                            onSelect = {
+                                selectedId = it
+                                narrowDetail = true
+                            },
+                            onCreate = { showCreate = true },
+                            onRescan = { vm.scanLibrary() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        detail(true, Modifier.fillMaxSize())
+                    }
+                }
+                PlayerBar(player, vm)
+            }
+        }
+    }
+
+    if (showCreate) {
+        CreatePlaylistDialog(
+            onDismiss = { showCreate = false },
+            onCreate = { name ->
+                showCreate = false
+                vm.createPlaylist(name) { id ->
+                    selectedId = id
+                    showPickerId = id
+                }
+            },
+        )
+    }
+
+    val renameTarget = renameId?.let { id ->
+        playlists.firstOrNull { it.id == id && it.kind == PlaylistKind.USER }
+    }
+    if (renameTarget != null) {
+        RenamePlaylistDialog(
+            initial = renameTarget.name,
+            onDismiss = { renameId = null },
+            onRename = { name ->
+                vm.renamePlaylist(renameTarget.id, name)
+                renameId = null
+            },
+        )
+    }
+
+    val deleteTarget = deleteId?.let { id ->
+        playlists.firstOrNull { it.id == id && it.kind == PlaylistKind.USER }
+    }
+    if (deleteTarget != null) {
+        DeletePlaylistDialog(
+            name = deleteTarget.name,
+            onDismiss = { deleteId = null },
+            onDelete = {
+                vm.deletePlaylist(deleteTarget.id)
+                if (selectedId == deleteTarget.id) {
+                    selectedId = Playlist.ID_ALL
+                    narrowDetail = false
+                }
+                deleteId = null
+            },
+        )
+    }
+}
