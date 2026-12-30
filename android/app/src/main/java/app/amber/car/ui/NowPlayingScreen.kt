@@ -152,6 +152,11 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             notice = null
         }
     }
+    // Player-wide messages (playback errors, add-to-playlist results …) are shown right here
+    // instead of being queued for the home snackbar that is not composed on this page.
+    LaunchedEffect(Unit) {
+        vm.messages.collect { notice = it }
+    }
 
     val trackKey = listOf(
         path.orEmpty(), player.title, player.artist, player.album, player.durationMs.toString(),
@@ -309,7 +314,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         if (track != null) {
             val next = !liked
             optimisticLiked = next
-            vm.toggleLike(track)
+            vm.toggleLike(track, notify = false)
             notice = if (next) "已添加到「我喜欢」" else "已取消喜欢"
         }
     }

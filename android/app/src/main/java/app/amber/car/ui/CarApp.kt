@@ -134,9 +134,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
     val lib by vm.library.collectAsStateWithLifecycle()
     val player by vm.player.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) {
-        vm.messages.collect { snackbar.showSnackbar(it) }
-    }
 
     var page by rememberSaveable { mutableStateOf(PAGE_HOME) }
     var detailPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -156,6 +153,15 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var licenseNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var renameId by remember { mutableStateOf<String?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
+    // Full-screen pages below return before the Scaffold, so its SnackbarHost is not composed.
+    // Collect player messages only while the main screen (and its snackbar host) is visible;
+    // otherwise a message emitted on a full-screen page would stay pending and pop up again
+    // after the user leaves that page.
+    val fullScreenPage = showLicense || showNowPlaying || showFolderPicker || showStorage ||
+        settingsPage != null || showPickerId != null
+    LaunchedEffect(fullScreenPage) {
+        if (!fullScreenPage) vm.messages.collect { snackbar.showSnackbar(it) }
+    }
     val context = LocalContext.current
     val licenseStore = remember { LicenseStore(context) }
     var license by remember { mutableStateOf(licenseStore.status()) }

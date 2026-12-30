@@ -58,33 +58,46 @@ class LibraryRepository(context: Context) {
             safFound = snap.safFound,
             manualFolders = snap.manualFolders,
             manualDirs = snap.manualDirs,
+            loading = false,
+            scanMessage = "",
         )
         return true
     }
 
-    @Synchronized
+    /**
+     * Walks storage and republishes the library. The (potentially slow) walk itself runs outside
+     * the monitor so that quick user actions such as liking a track do not wait for a rescan to
+     * finish; only the final state swap is synchronised.
+     */
     fun scan() {
         _state.update { it.copy(loading = true, scanMessage = "准备扫描存储…") }
         val result = scanner.scan { msg -> _state.update { it.copy(scanMessage = msg) } }
-        index = TrackIndex(result.allTracks)
-        restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
-        m3uImports = result.m3uPlaylists + importedPlaylists()
+        val newIndex = TrackIndex(result.allTracks)
+        val newRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
+        val newImports = result.m3uPlaylists + importedPlaylists()
         val safTrees = SafStorage.trees(appContext).map { it.toString() }
-        publish(
-            allTracks = result.allTracks,
-            scannedRoots = result.scannedRoots,
-            diagnostics = result.diagnostics,
-            safTrees = safTrees,
-            walkFound = result.walkFound,
-            mediaStoreFound = result.mediaStoreFound,
-            safFound = result.safFound,
-            manualFolders = result.manualFolders,
-            manualDirs = result.manualDirs,
-        )
+        synchronized(this) {
+            index = newIndex
+            restricted = newRestricted
+            m3uImports = newImports
+            publish(
+                allTracks = result.allTracks,
+                scannedRoots = result.scannedRoots,
+                diagnostics = result.diagnostics,
+                safTrees = safTrees,
+                walkFound = result.walkFound,
+                mediaStoreFound = result.mediaStoreFound,
+                safFound = result.safFound,
+                manualFolders = result.manualFolders,
+                manualDirs = result.manualDirs,
+                loading = false,
+                scanMessage = "",
+            )
+        }
         cache.save(
             LibraryCache.Snapshot(
                 tracks = result.allTracks,
-                m3uImports = m3uImports,
+                m3uImports = newImports,
                 scannedRoots = result.scannedRoots,
                 diagnostics = result.diagnostics,
                 safTrees = safTrees,
@@ -150,11 +163,12 @@ class LibraryRepository(context: Context) {
     }
 
     /** Removes an imported playlist copy. Refuses paths outside the app's import folder. */
-    @Synchronized
     fun deleteM3uPlaylist(path: String): Boolean {
-        val canonical = runCatching { File(path).canonicalFile }.getOrNull() ?: return false
-        if (canonical.parentFile != runCatching { importedDir().canonicalFile }.getOrNull()) return false
-        val removed = canonical.delete()
+        val removed = synchronized(this) {
+            val canonical = runCatching { File(path).canonicalFile }.getOrNull() ?: return false
+            if (canonical.parentFile != runCatching { importedDir().canonicalFile }.getOrNull()) return false
+            canonical.delete()
+        }
         if (removed) scan()
         return removed
     }
@@ -364,6 +378,10 @@ class LibraryRepository(context: Context) {
         safFound: Int = _state.value.safFound,
         manualFolders: Boolean = _state.value.manualFolders,
         manualDirs: List<String> = _state.value.manualDirs,
+        // Quick actions (like / recent / playlist edits) keep a running scan's progress intact;
+        // only the scan itself (and cache restore) clears it.
+        loading: Boolean = _state.value.loading,
+        scanMessage: String = _state.value.scanMessage,
     ) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
@@ -444,8 +462,8 @@ class LibraryRepository(context: Context) {
             )
         }
         _state.value = LibraryState(
-            loading = false,
-            scanMessage = "",
+            loading = loading,
+            scanMessage = scanMessage,
             allTracks = allTracks,
             playlists = playlists,
             scannedAt = System.currentTimeMillis(),

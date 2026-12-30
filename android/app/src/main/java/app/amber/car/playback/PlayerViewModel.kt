@@ -324,12 +324,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Toggles the track in 我喜欢. */
-    fun toggleLike(track: Track) {
+    /**
+     * Toggles the track in 我喜欢. [notify] is false when the caller already shows its own
+     * in-page feedback (the now-playing screen), so no duplicate toast is queued for later.
+     */
+    fun toggleLike(track: Track, notify: Boolean = true) {
         if (track.path.isBlank()) return
         viewModelScope.launch {
             val liked = withContext(Dispatchers.IO) { repo.toggleLike(track.path) }
-            _messages.tryEmit(if (liked) "已添加到「我喜欢」" else "已取消喜欢")
+            if (notify) _messages.tryEmit(if (liked) "已添加到「我喜欢」" else "已取消喜欢")
         }
     }
 
