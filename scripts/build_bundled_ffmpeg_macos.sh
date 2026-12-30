@@ -37,13 +37,11 @@ if [ "$CROSS" = 1 ]; then
   export CC="clang -arch arm64" CXX="clang++ -arch arm64"
   export CFLAGS="-arch arm64" LDFLAGS="-arch arm64"
   FF_CROSS="--enable-cross-compile --arch=arm64 --target-os=darwin --cc=clang"
-  FF_CFLAGS="-I$PREFIX/include -arch arm64"
-  FF_LDFLAGS="-L$PREFIX/lib -arch arm64"
+  FF_ARCH_FLAG="-arch arm64"
 else
   AUTOCONF_ARGS=""
   FF_CROSS=""
-  FF_CFLAGS="-I$PREFIX/include"
-  FF_LDFLAGS="-L$PREFIX/lib"
+  FF_ARCH_FLAG=""
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -52,6 +50,8 @@ PREFIX="$WORK/prefix"
 SRC="$WORK/src"
 OUT="$ROOT/src-tauri/vendor/ffmpeg/macos/$ARCH"
 mkdir -p "$SRC" "$PREFIX" "$OUT"
+FF_CFLAGS="-I$PREFIX/include $FF_ARCH_FLAG"
+FF_LDFLAGS="-L$PREFIX/lib $FF_ARCH_FLAG"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
