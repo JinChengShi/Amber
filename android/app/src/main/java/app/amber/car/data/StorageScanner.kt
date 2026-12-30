@@ -232,7 +232,7 @@ class StorageScanner(private val context: Context) {
             } else {
                 tracksByPath[key] = Track(
                     path = file.absolutePath,
-                    title = m?.title?.takeIf { it.isNotBlank() } ?: TrackTitles.fromFileName(file.name),
+                    title = m?.title?.takeIf { it.isNotBlank() } ?: TrackTitles.fallbackTitle(file.name),
                     artist = m?.artist.orEmpty(),
                     album = m?.album.orEmpty(),
                     durationMs = m?.durationMs ?: 0L,
@@ -429,7 +429,7 @@ class StorageScanner(private val context: Context) {
                 val path = (if (preferContentUri) contentUri else data ?: contentUri) ?: continue
                 val display = (if (displayIdx >= 0) c.str(displayIdx) else null).orEmpty()
                     .ifBlank { data?.substringAfterLast('/') ?: path.substringAfterLast('/') }
-                val base = display.substringBeforeLast('.', display).ifBlank { display }
+                val base = TrackTitles.fallbackTitle(display).ifBlank { display }
                 val title = (if (titleIdx >= 0) c.str(titleIdx) else null)?.cleanTagValue()
                     ?.takeIf { it.isNotBlank() } ?: base
                 val artist = (if (artistIdx >= 0) c.str(artistIdx) else null)?.cleanTagValue().orEmpty()
@@ -615,15 +615,17 @@ class StorageScanner(private val context: Context) {
         trim().takeUnless { it.isEmpty() || it.equals("<unknown>", ignoreCase = true) }.orEmpty()
 
     /**
-     * Fills title / artist / album from embedded tags when the system media library has no artist
-     * (or only a filename-derived title). Walks the same sources the desktop scanner reads with
-     * lofty: ID3v2 / ID3v1, Vorbis comments, MP4 ilst atoms and RIFF INFO. `content://` tracks
-     * (MediaStore in restricted mode / SAF) go through MediaMetadataRetriever instead since they
-     * cannot be opened as plain files.
+     * Fills title / artist / album from embedded tags when the track has no title tag or the
+     * system media library only supplied file-name placeholders. Title is treated exactly like
+     * artist / album: the embedded tag wins; the file name (without extension) is only the
+     * fallback when the file carries no title tag. Walks the same sources the desktop scanner
+     * reads with lofty: ID3v2 / ID3v1, Vorbis comments, MP4 ilst atoms and RIFF INFO. `content://`
+     * tracks (MediaStore in restricted mode / SAF) go through MediaMetadataRetriever instead since
+     * they cannot be opened as plain files.
      */
     private fun enrichTrackTags(track: Track): Track {
-        val name = track.fileName.ifBlank { track.path.substringAfterLast('/') }
-        val titleIsFallback = track.title.isBlank() || TrackTitles.isFileNameLike(track.title, name)
+        val name = track.fileName.ifBlank { track.path.substringAfterLast('/').substringAfterLast('\\') }
+        val titleIsFallback = TrackTitles.isFallbackTitle(track.title, name)
         if (track.artist.isNotBlank() && track.album.isNotBlank() && !titleIsFallback) return track
         val info = if (track.path.startsWith("content://")) {
             readTagsFromUri(track.path)
@@ -632,16 +634,11 @@ class StorageScanner(private val context: Context) {
         }
         val newArtist = track.artist.ifBlank { info?.artist.orEmpty() }
         val newAlbum = track.album.ifBlank { info?.album.orEmpty() }
+        val tagTitle = info?.title?.trim().orEmpty()
         val newTitle = if (!titleIsFallback) {
             track.title
         } else {
-            val tagTitle = info?.title.orEmpty()
-            if (tagTitle.isNotBlank() && !TrackTitles.isFileNameLike(tagTitle, name)) {
-                tagTitle
-            } else {
-                // No usable tag title: turn the file name into the song name ("01-歌手-稻香" → "稻香").
-                TrackTitles.fromFileName(name, newArtist)
-            }
+            tagTitle.ifBlank { TrackTitles.fallbackTitle(name) }.ifBlank { track.title }
         }
         if (newTitle == track.title && newArtist == track.artist && newAlbum == track.album) return track
         return track.copy(title = newTitle, artist = newArtist, album = newAlbum)

@@ -151,7 +151,7 @@ object SafStorage {
                                 tracks.add(
                                     Track(
                                         path = docUri.toString(),
-                                        title = name.substringBeforeLast('.').ifBlank { name },
+                                        title = TrackTitles.fallbackTitle(name),
                                         fileName = name,
                                     ),
                                 )

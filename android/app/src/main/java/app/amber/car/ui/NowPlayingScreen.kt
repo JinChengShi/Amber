@@ -69,6 +69,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -116,8 +118,13 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     val path = player.currentPath
     val currentTrack = player.queue.getOrNull(player.currentIndex)
         ?: if (hasTrack) Track(path.orEmpty(), player.title, player.artist, player.album, player.durationMs) else null
-    val likedPaths = remember(library.liked) { library.liked.tracks.mapTo(HashSet()) { it.path } }
-    val liked = currentTrack?.path?.let { it in likedPaths } == true
+    val likedPaths = library.liked.tracks.mapTo(HashSet()) { it.path }
+    val likedFromLibrary = currentTrack?.path?.let { it in likedPaths } == true
+    // Optimistic heart state: lights up immediately on tap (the repository update is async) and
+    // syncs back once the library flow catches up.
+    var optimisticLiked by remember(currentTrack?.path) { mutableStateOf<Boolean?>(null) }
+    val liked = optimisticLiked ?: likedFromLibrary
+    LaunchedEffect(likedFromLibrary, currentTrack?.path) { optimisticLiked = null }
 
     val cover by produceState<ImageBitmap?>(initialValue = null, path) {
         value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
@@ -237,6 +244,15 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     var immersive by remember { mutableStateOf(false) }
     var immersiveFocused by remember { mutableStateOf(false) }
     var controlsFocused by remember { mutableStateOf(false) }
+    // Idle auto full-screen: any remote key / touch restarts the countdown; when the page sits
+    // untouched for [AUTO_IMMERSIVE_MS] it enters the Kugou-style full-screen lyrics mode.
+    var idleTick by remember { mutableStateOf(0) }
+    LaunchedEffect(idleTick, immersive, hasTrack, showQueue, addTarget, createFor, showEffects) {
+        if (immersive || !hasTrack) return@LaunchedEffect
+        if (showQueue || addTarget != null || createFor != null || showEffects) return@LaunchedEffect
+        delay(AUTO_IMMERSIVE_MS)
+        immersive = true
+    }
     BackHandler(enabled = immersive && createFor == null && addTarget == null && showQueue == false && !showEffects) {
         immersive = false
     }
@@ -244,21 +260,36 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     val playFocus = remember { FocusRequester() }
     val immersiveFocus = remember { FocusRequester() }
     // Retry briefly: the first frames after switching layouts may still be laying out on a slow
-    // TV, so the focus target might not be attached yet on the first attempt.
+    // TV, so the focus target might not be attached yet on the first attempt. Reset the stale
+    // "still focused" flag before requesting so switching layouts always re-acquires focus.
     LaunchedEffect(immersive) {
-        delay(150)
         if (immersive) {
+            immersiveFocused = false
+            delay(150)
             repeat(15) {
                 if (immersiveFocused) return@LaunchedEffect
                 runCatching { immersiveFocus.requestFocus() }
                 delay(120)
             }
         } else {
+            controlsFocused = false
+            delay(150)
             repeat(15) {
                 if (controlsFocused) return@LaunchedEffect
                 runCatching { playFocus.requestFocus() }
                 delay(120)
             }
+        }
+    }
+    // If the focused control disappears (e.g. 「重新搜索歌词」 while lyrics finish loading), pull
+    // focus back to a stable control so the remote keeps driving the page and the idle timer works.
+    LaunchedEffect(immersive, controlsFocused, immersiveFocused, lyrics, hasTrack, showQueue, addTarget, createFor, showEffects) {
+        if (showQueue || addTarget != null || createFor != null || showEffects) return@LaunchedEffect
+        delay(180)
+        if (immersive) {
+            if (!immersiveFocused) runCatching { immersiveFocus.requestFocus() }
+        } else if (!controlsFocused && hasTrack) {
+            runCatching { playFocus.requestFocus() }
         }
     }
     // Icon-only mode button: show the resulting mode as a short notice after each tap so the
@@ -277,25 +308,36 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         val track = currentTrack
         if (track != null) {
             val next = !liked
+            optimisticLiked = next
             vm.toggleLike(track)
             notice = if (next) "已添加到「我喜欢」" else "已取消喜欢"
         }
     }
 
     Box(
-        Modifier.fillMaxSize().background(Ink).onPreviewKeyEvent { ev ->
-            // Extra fallback for remotes: even if the full-screen surface lost focus, OK / Enter
-            // anywhere on the page brings the controls back.
-            if (immersive && ev.type == KeyEventType.KeyDown && (
-                    ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
-                    )
-            ) {
-                immersive = false
-                true
-            } else {
-                false
+        Modifier.fillMaxSize().background(Ink)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        idleTick++
+                    }
+                }
             }
-        },
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) idleTick++
+                // Extra fallback for remotes: even if the full-screen surface lost focus, OK / Enter
+                // anywhere on the page brings the controls back.
+                if (immersive && ev.type == KeyEventType.KeyDown && (
+                        ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                        )
+                ) {
+                    immersive = false
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         // Kugou-style backdrop: colours sampled from the cover itself (vivid hue near the top,
         // falling off to a deep tinted black at the bottom) instead of displaying the cover image.
@@ -1846,6 +1888,9 @@ private fun EffectOption(
 }
 
 // ------------------------------------------------------------------ helpers
+
+/** Idle time on the now-playing page before it automatically enters full-screen lyrics mode. */
+private const val AUTO_IMMERSIVE_MS = 15_000L
 
 private data class CoverPalette(val top: Color, val mid: Color, val bottom: Color)
 

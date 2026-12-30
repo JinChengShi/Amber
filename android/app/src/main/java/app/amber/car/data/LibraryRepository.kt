@@ -399,7 +399,7 @@ class LibraryRepository(context: Context) {
             for (st in stored) {
                 val track = index.findExact(st.path) ?: continue
                 val base = File(track.path).nameWithoutExtension
-                val titleFallback = TrackTitles.isFileNameLike(track.title, base)
+                val titleFallback = TrackTitles.isFallbackTitle(track.title, base)
                 val untagged = track.artist.isBlank() || titleFallback
                 live.add(
                     if (untagged) {

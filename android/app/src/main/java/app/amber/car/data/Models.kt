@@ -17,14 +17,13 @@ data class Track(
 ) {
     val displayArtist: String get() = artist.ifBlank { "未知艺人" }
 
-    /** Song title for display: never the raw file name when a cleaner title can be derived. */
+    /** Song title for display: the embedded tag title (never a filename heuristic). */
     val displayTitle: String get() {
         val name = fileName.ifBlank {
             if (path.startsWith("content://")) "" else path.substringAfterLast('/').substringAfterLast('\\')
         }
-        if (title.isNotBlank() && !TrackTitles.isFileNameLike(title, name)) return title
-        if (name.isBlank()) return title
-        return TrackTitles.fromFileName(name, artist)
+        if (title.isNotBlank() && !TrackTitles.isFallbackTitle(title, name)) return title
+        return TrackTitles.fallbackTitle(name).ifBlank { title }
     }
 }
 

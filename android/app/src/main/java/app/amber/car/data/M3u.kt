@@ -146,7 +146,7 @@ object M3u {
     /** Uses `#EXTINF` text when the library has no tags for the file (e.g. USB not indexed yet). */
     private fun applyExtinfFallback(track: Track, entry: M3uEntry): Track {
         val base = track.path.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.')
-        val titleFallback = TrackTitles.isFileNameLike(track.title, base)
+        val titleFallback = TrackTitles.isFallbackTitle(track.title, base)
         val untagged = track.artist.isBlank() || titleFallback
         if (!untagged) return track
         val title = if (titleFallback) {
