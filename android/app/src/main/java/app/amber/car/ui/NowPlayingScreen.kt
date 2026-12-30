@@ -42,11 +42,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -307,7 +309,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     hasTrack = hasTrack,
                     listState = listState,
                     wide = wide,
-                    rotationDeg = if (hasTrack) ((player.positionMs % 42000L) / 42000f) * 360f else 0f,
+                    playing = hasTrack && player.isPlaying,
                     onRetry = { retry++ },
                     focusRequester = immersiveFocus,
                     onImmersiveFocused = { immersiveFocused = it },
@@ -477,7 +479,6 @@ private fun WidePlayer(
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val discSize = minOf(maxHeight * 0.82f, maxWidth * 0.34f).coerceIn(200.dp, 420.dp)
-            val rotation = if (hasTrack) ((player.positionMs % 42000L) / 42000f) * 360f else 0f
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     TrackHeader(
@@ -521,7 +522,7 @@ private fun WidePlayer(
                     VinylDisc(
                         cover = cover,
                         size = discSize,
-                        rotationDeg = rotation,
+                        playing = hasTrack && player.isPlaying,
                     )
                 }
             }
@@ -575,8 +576,7 @@ private fun CompactPlayer(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            val rotation = if (hasTrack) ((player.positionMs % 42000L) / 42000f) * 360f else 0f
-            VinylDisc(cover = cover, size = 124.dp, rotationDeg = rotation)
+            VinylDisc(cover = cover, size = 124.dp, playing = hasTrack && player.isPlaying)
         }
         Spacer(Modifier.height(8.dp))
         LyricsPanel(
@@ -723,11 +723,25 @@ private fun TagChip(text: String) {
 }
 
 @Composable
-private fun VinylDisc(cover: ImageBitmap?, size: Dp, rotationDeg: Float) {
+private fun VinylDisc(cover: ImageBitmap?, size: Dp, playing: Boolean) {
+    // Frame-driven spin: the player position is only polled a few times per second, which made the
+    // disc advance in visible steps; withFrameNanos gives a smooth vsync-paced rotation while
+    // playing and freezes at the current angle when paused.
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val dtMs = (now - last) / 1_000_000f
+            last = now
+            angle = (angle + dtMs * (360f / 42000f)) % 360f
+        }
+    }
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         // The whole record — grooves, cover label and spindle hole — spins together, like Kugou.
         Box(
-            Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDeg },
+            Modifier.fillMaxSize().graphicsLayer { rotationZ = angle },
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -815,7 +829,7 @@ private fun ImmersivePlayer(
     hasTrack: Boolean,
     listState: LazyListState,
     wide: Boolean,
-    rotationDeg: Float,
+    playing: Boolean,
     onRetry: () -> Unit,
     focusRequester: FocusRequester,
     onImmersiveFocused: (Boolean) -> Unit,
@@ -868,7 +882,7 @@ private fun ImmersivePlayer(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     Spacer(Modifier.width(40.dp))
-                    VinylDisc(cover = cover, size = discSize, rotationDeg = rotationDeg)
+                    VinylDisc(cover = cover, size = discSize, playing = playing)
                 }
             }
         } else {
@@ -876,7 +890,7 @@ private fun ImmersivePlayer(
                 Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                VinylDisc(cover = cover, size = 190.dp, rotationDeg = rotationDeg)
+                VinylDisc(cover = cover, size = 190.dp, playing = playing)
                 Spacer(Modifier.height(18.dp))
                 LyricsPanel(
                     lyrics = lyrics,

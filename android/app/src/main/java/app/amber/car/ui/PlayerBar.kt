@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import app.amber.car.data.CoverArt
+import app.amber.car.lyrics.LyricsRepository
+import app.amber.car.lyrics.LyricsState
 import app.amber.car.playback.PlayerUiState
 import app.amber.car.playback.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +66,36 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
         value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
             CoverArt.load(context, path)?.asImageBitmap()
         }
+    }
+    // Show the lyric line being sung right now in the bottom bar (same cache key as the
+    // now-playing page so an already-fetched lyric is reused without a second request).
+    val trackKey = listOf(
+        player.currentPath.orEmpty(), player.title, player.artist, player.album, player.durationMs.toString(),
+    ).joinToString("|")
+    val lyrics by produceState<LyricsState>(initialValue = LyricsState.Idle, trackKey, hasTrack) {
+        if (!hasTrack) {
+            value = LyricsState.Idle
+            return@produceState
+        }
+        val cached = LyricsRepository.cached(trackKey)
+        value = cached ?: withContext(Dispatchers.IO) {
+            LyricsRepository.fetch(
+                cacheKey = trackKey,
+                title = player.title,
+                artist = player.artist,
+                album = player.album,
+                durationMs = player.durationMs,
+                path = player.currentPath,
+            )
+        }
+    }
+    val lyricDoc = (lyrics as? LyricsState.Ready)?.document
+    val activeLyric = if (hasTrack && lyricDoc?.synced == true) {
+        lyricDoc.lines.indexOfLast { it.timeMs in 0..player.positionMs }
+            .takeIf { it >= 0 }
+            ?.let { lyricDoc.lines.getOrNull(it)?.text?.takeIf(String::isNotBlank) }
+    } else {
+        null
     }
 
     Surface(color = Surface2) {
@@ -110,8 +142,12 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     if (hasTrack) {
-                                        player.artist.ifBlank { "未知艺人" } +
-                                            if (tv) " · 确定键展开歌词" else " · 点击展开封面与歌词"
+                                        val artist = player.artist.ifBlank { "未知艺人" }
+                                        when {
+                                            activeLyric != null -> "$artist · $activeLyric"
+                                            tv -> "$artist · 确定键展开歌词"
+                                            else -> "$artist · 点击展开封面与歌词"
+                                        }
                                     } else {
                                         "选择一个歌单，开始播放"
                                     },

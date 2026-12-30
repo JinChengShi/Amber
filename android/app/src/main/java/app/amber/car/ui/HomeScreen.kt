@@ -168,7 +168,7 @@ fun HomeScreen(
         ),
         HomeCardSpec(
             title = "关于",
-            subtitle = "版本 ${versionName.ifBlank { "0.4.4" }} · Amber",
+            subtitle = "版本 ${versionName.ifBlank { "0.4.5" }} · Amber",
             icon = AppIcons.Info,
             tint = Color(0xFF4FB3D9),
             onClick = onOpenAbout,
@@ -332,12 +332,13 @@ private fun HomeMusicCard(
             Modifier.align(Alignment.TopEnd).offset(x = 18.dp, y = (-30).dp).size(72.dp)
                 .clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
         )
-        // Title on the left, icon at the right end of the same row; the caption sits alone on the line below.
+        // Title on the left with the icon tucked right next to it (not pushed to the far edge);
+        // the caption sits alone on the line below.
         Column(
             Modifier.fillMaxSize().padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     title,
                     color = Color.White,
@@ -345,9 +346,9 @@ private fun HomeMusicCard(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+                Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
                 Icon(
                     icon,
                     contentDescription = null,
@@ -395,7 +396,8 @@ private fun HomeActionCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(20.dp)
-    // Title on the left, icon at the right end of the same row; the caption sits alone on the line below.
+    // Title on the left with the icon tucked right next to it (not pushed to the far edge);
+    // the caption sits alone on the line below.
     Column(
         modifier = modifier
             .height(height)
@@ -411,7 +413,7 @@ private fun HomeActionCard(
             .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
                 color = TextMain,
@@ -419,9 +421,9 @@ private fun HomeActionCard(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+            Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
             Box(
                 Modifier.size(if (compact) 30.dp else 34.dp).clip(RoundedCornerShape(10.dp))
                     .background(tint.copy(alpha = 0.18f)),
