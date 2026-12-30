@@ -52,7 +52,14 @@ pub fn is_playable_format(path: &Path) -> bool {
 }
 
 fn is_hidden_dir(name: &str) -> bool {
-    name.starts_with('.') || name == "$RECYCLE.BIN" || name == "System Volume Information"
+    // Hidden / system folders plus build-artifact folders from common dev toolchains:
+    // a music library should never contain these, and walking them can mean millions
+    // of files (a single `node_modules` or Rust `target` can stall a scan for minutes).
+    name.starts_with('.')
+        || matches!(
+            name,
+            "$RECYCLE.BIN" | "System Volume Information" | "node_modules" | "target" | "__MACOSX"
+        )
 }
 
 /// Heuristic sniff for audio content in files that have no extension (e.g. leftovers from
@@ -369,6 +376,9 @@ pub fn scan_library(
         let mut files: Vec<PathBuf> = Vec::new();
         let mut other_files = 0usize;
         let mut extless_audio = 0usize;
+        // Directory walking of a large folder can take minutes. Heartbeat the UI while
+        // walking so the scan overlay shows live counts instead of a frozen spinner.
+        let mut last_walk_emit = Instant::now();
         for entry in WalkDir::new(root_path)
             .follow_links(false)
             .into_iter()
@@ -394,6 +404,16 @@ pub fn scan_library(
                     if p.extension().is_none() && sniff_audio_magic(p) {
                         extless_audio += 1;
                     }
+                }
+                if last_walk_emit.elapsed().as_millis() >= 250 {
+                    let mut beat = total.clone();
+                    beat.current = format!(
+                        "正在检查文件夹…已发现 {} 个音频文件",
+                        files.len()
+                    );
+                    beat.total_found = total.total_found + files.len();
+                    progress(beat);
+                    last_walk_emit = Instant::now();
                 }
             }
         }

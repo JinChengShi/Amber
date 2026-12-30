@@ -6578,7 +6578,7 @@ function renderScanHud() {
   fileEl.classList.toggle('wrap', showMessage);
   fileEl.style.display = fileText ? '' : 'none';
   el.querySelector('.sh-fill').style.width = `${pct}%`;
-  setHudText(el.querySelector('.sh-left'), `${p.processed} / ${p.totalFound} 个文件`);
+  setHudText(el.querySelector('.sh-left'), p.processed === 0 && !done ? `已发现 ${p.totalFound} 个文件` : `${p.processed} / ${p.totalFound} 个文件`);
   setHudText(el.querySelector('.sh-right'), `新增 ${p.added} · 更新 ${p.updated} · 跳过 ${p.skipped}${unlockFailed ? ` · 无法解码 ${unlockFailed}` : ''}`);
 }
 

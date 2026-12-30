@@ -1,6 +1,6 @@
 # 琥珀 Amber 使用说明
 
-> 版本 0.1.0 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2026-12-30
+> 版本 0.1.2 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2026-12-30
 
 > Windows 与 macOS 版界面和操作一致，差异只有系统相关部分：数据目录（`%APPDATA%` 与 `~/Library/Application Support`）、独占输出（仅 Windows WASAPI）、内置 FFmpeg（Windows 内嵌；macOS 需系统安装 ffmpeg 才能转码）与「打开方式」自动注册（Windows）。
 
@@ -38,15 +38,15 @@
 
 | 包 | 说明 |
 | --- | --- |
-| `Amber_0.1.0_x64-setup.exe` | NSIS 安装版（推荐），按提示安装，缺失 WebView2 会自动补齐 |
-| `Amber_0.1.0_x64_zh-CN.msi` | MSI 安装包，适合批量部署 |
-| `Amber_0.1.0_x64_portable.exe` | 便携版，单个 exe，免安装 |
+| `Amber_0.1.2_x64-setup.exe` | NSIS 安装版（推荐），按提示安装，缺失 WebView2 会自动补齐 |
+| `Amber_0.1.2_x64_zh-CN.msi` | MSI 安装包，适合批量部署 |
+| `Amber_0.1.2_x64_portable.exe` | 便携版，单个 exe，免安装 |
 
 安装后从开始菜单或桌面快捷方式启动「琥珀 Amber」。
 
 ### macOS
 
-下载 `Amber_0.1.0_universal.dmg`（Intel 与 Apple Silicon 通用），打开后把 Amber 拖进「应用程序」。
+下载 `Amber_0.1.2_universal.dmg`（Intel 与 Apple Silicon 通用），打开后把 Amber 拖进「应用程序」。
 
 > **关于「Apple 无法验证 Amber.app」提示**：琥珀目前使用 ad-hoc 签名（没有 Apple 开发者证书，也未做公证），浏览器下载的文件都会带 quarantine 隔离标记，因此 macOS 会拦截首次打开。应用本身不含恶意代码，以下任一方法放行一次即可：
 
@@ -520,7 +520,7 @@ macOS 版未内嵌 ffmpeg，请先 `brew install ffmpeg` 或在设置中指定�
 
 ---
 
-*本说明基于 v0.1.0 的实际界面编写。界面细节可能随版本变化，以软件内实际显示为准。*
+*本说明基于 v0.1.2 的实际界面编写。界面细节可能随版本变化，以软件内实际显示为准。*
 
 ---
 
