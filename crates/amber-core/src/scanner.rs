@@ -486,29 +486,64 @@ pub fn scan_library(
                     .chunks(per)
                     .map(|idx| idx.iter().map(|&i| (i, chunk[i].clone())).collect())
                     .collect();
-                let done: Vec<(usize, Result<NewTrack, String>)> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = parts
-                        .into_iter()
-                        .map(|part| {
-                            let covers_dir = &covers_dir;
-                            let data_dir = &data_dir;
-                            scope.spawn(move || {
-                                let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
-                                let opts = UnlockOptions::default();
-                                part.into_iter()
-                                    .map(|(i, p)| (i, read_track(&p, covers_dir, data_dir, &opts, &mut cache)))
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    let mut out = Vec::new();
-                    for h in handles {
-                        if let Ok(v) = h.join() {
-                            out.extend(v);
+                let part_count = parts.len();
+
+                // Workers report through a channel instead of join(): a single malformed or
+                // dataless file (e.g. an iCloud placeholder) can block a read forever, and a
+                // join() would then stall the whole scan. With a timeout the scan finishes
+                // and the stuck files are reported as failed reads.
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                for part in parts {
+                    let covers_dir = covers_dir.clone();
+                    let data_dir = data_dir.clone();
+                    let done_tx = done_tx.clone();
+                    std::thread::spawn(move || {
+                        let mut cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+                        let opts = UnlockOptions::default();
+                        let out: Vec<(usize, Result<NewTrack, String>)> = part
+                            .into_iter()
+                            .map(|(i, p)| (i, read_track(&p, &covers_dir, &data_dir, &opts, &mut cache)))
+                            .collect();
+                        let _ = done_tx.send(out);
+                    });
+                }
+                drop(done_tx);
+
+                let mut done: Vec<(usize, Result<NewTrack, String>)> = Vec::new();
+                let mut finished: std::collections::HashSet<usize> = std::collections::HashSet::new();
+                let mut timed_out = false;
+                for _ in 0..part_count {
+                    match done_rx.recv_timeout(std::time::Duration::from_secs(90)) {
+                        Ok(v) => {
+                            for (i, _) in &v {
+                                finished.insert(*i);
+                            }
+                            done.extend(v);
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            timed_out = true;
+                            break;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                if timed_out {
+                    // Harvest whatever other workers already finished, then report the rest.
+                    while let Ok(v) = done_rx.try_recv() {
+                        for (i, _) in &v {
+                            finished.insert(*i);
+                        }
+                        done.extend(v);
+                    }
+                    for &i in &todo {
+                        if !finished.contains(&i) {
+                            failed.push((
+                                i,
+                                "读取超时（90 秒）：文件可能损坏，或位于响应缓慢的存储上（如尚未下载的 iCloud 文件）".into(),
+                            ));
                         }
                     }
-                    out
-                });
+                }
                 for (i, res) in done {
                     match res {
                         Ok(nt) => {

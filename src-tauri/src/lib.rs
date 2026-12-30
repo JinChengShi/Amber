@@ -183,8 +183,14 @@ async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> CmdResult<(
     std::thread::Builder::new()
         .name("amber-scan".into())
         .spawn(move || {
-            let result = {
-                let db = amber.db.lock().unwrap();
+            let scan_started = std::time::Instant::now();
+            startup_log(&format!("scan: begin ({} roots)", roots.len()));
+            // catch_unwind so a panic inside the scan can't leave the UI overlay spinning
+            // forever with the `scanning` flag stuck at true.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Tolerate a poisoned mutex: a panic from an unrelated earlier command
+                // must not permanently brick the whole library.
+                let db = amber.db.lock().unwrap_or_else(|e| e.into_inner());
                 let cancel = AtomicBool::new(false);
                 scanner::scan_library(
                     &db,
@@ -194,14 +200,23 @@ async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> CmdResult<(
                     },
                     &cancel,
                 )
-            };
+            }));
             match result {
-                Ok(p) => {
+                Ok(Ok(p)) => {
+                    startup_log(&format!(
+                        "scan: ok in {} ms (phase={}, found={}, added={}, updated={})",
+                        scan_started.elapsed().as_millis(),
+                        p.phase,
+                        p.total_found,
+                        p.added,
+                        p.updated
+                    ));
                     if p.phase == "done" {
                         let _ = app_handle.emit("library:changed", ());
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
+                    startup_log(&format!("scan: error after {} ms: {e}", scan_started.elapsed().as_millis()));
                     let p = ScanProgress {
                         phase: "error".into(),
                         message: Some(format!("扫描失败：{e}")),
@@ -209,8 +224,26 @@ async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> CmdResult<(
                     };
                     let _ = app_handle.emit("scan:progress", &p);
                 }
+                Err(panic) => {
+                    let detail = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "未知 panic".into());
+                    startup_log(&format!(
+                        "scan: PANICKED after {} ms: {detail}",
+                        scan_started.elapsed().as_millis()
+                    ));
+                    let p = ScanProgress {
+                        phase: "error".into(),
+                        message: Some(format!("扫描内部错误（已记录日志）：{detail}")),
+                        ..Default::default()
+                    };
+                    let _ = app_handle.emit("scan:progress", &p);
+                }
             }
             scanning.store(false, Ordering::SeqCst);
+            startup_log("scan: finished");
         })
         .map_err(e2s)?;
     Ok(())
@@ -1628,14 +1661,26 @@ async fn app_info() -> HashMap<String, String> {
     m
 }
 
-/// Appends a line to `%APPDATA%\app.amber.player\startup.log`. The debug build owns a console
+/// Appends a line to the app data dir's `startup.log`. The debug build owns a console
 /// that vanishes when Explorer starts it, so without this trace a "flashes and exits" launch
 /// leaves no evidence of how far startup got.
 pub fn startup_log(msg: &str) {
     use std::io::Write;
 
-    let Some(dir) = std::env::var_os("APPDATA").map(|v| PathBuf::from(v).join("app.amber.player")) else {
-        return;
+    let dir = match std::env::var_os("APPDATA") {
+        Some(v) => PathBuf::from(v).join("app.amber.player"),
+        None => {
+            // Windows-less platforms: mirror the layout of Tauri's app_data_dir so the
+            // log sits next to the database the user already knows how to find.
+            let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+                return;
+            };
+            if cfg!(target_os = "macos") {
+                home.join("Library/Application Support/app.amber.player")
+            } else {
+                home.join(".local/share/app.amber.player")
+            }
+        }
     };
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -1662,7 +1707,7 @@ pub fn startup_log(msg: &str) {
 /// paused state so the app opens on the song the user last listened to. Tracks that were removed
 /// from the library or whose files vanished are skipped and the index is remapped.
 fn restore_last_session(amber: &Amber) -> bool {
-    let raw = match amber.db.lock().unwrap().get_setting("last_session") {
+    let raw = match amber.db.lock().unwrap_or_else(|e| e.into_inner()).get_setting("last_session") {
         Ok(v) => v,
         Err(_) => None,
     };
@@ -1671,7 +1716,7 @@ fn restore_last_session(amber: &Amber) -> bool {
     if sess.queue.is_empty() {
         return false;
     }
-    let fetched = match amber.db.lock().unwrap().playables_for_ids(&sess.queue) {
+    let fetched = match amber.db.lock().unwrap_or_else(|e| e.into_inner()).playables_for_ids(&sess.queue) {
         Ok(v) => v,
         Err(_) => return false,
     };
