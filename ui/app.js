@@ -2323,13 +2323,14 @@ function licenseTabHTML() {
       <div class="kv lic-kv">${rows.join('')}</div>
       <div class="lic-activate">
         <label class="lic-label" for="licKeyInput">输入激活码</label>
-        <textarea class="input lic-key-input" id="licKeyInput" spellcheck="false" autocomplete="off" placeholder="粘贴以 AMBER- 开头的激活码（在店铺购买后由客服提供）"></textarea>
+        <textarea class="input lic-key-input" id="licKeyInput" spellcheck="false" autocomplete="off" placeholder="粘贴以 AMBER- 开头的激活码，或整份许可文件内容（在店铺购买后由客服提供）"></textarea>
         <div class="lic-actions">
           <button class="btn primary" data-action="license-activate">${icon('shield', 16)} ${activated ? '激活新激活码' : '激活'}</button>
+          <button class="btn ghost" data-action="license-import">${icon('import', 16)} 从文件导入</button>
           ${actionRow}
         </div>
       </div>
-      <p class="lic-note">激活码使用 Ed25519 签名离线校验，只保存在本机数据库，不联网、不上传机器码与任何使用数据。</p>
+      <p class="lic-note">收到客服发来的 <code>.lic</code> 许可文件时，点「从文件导入」选择该文件即可，无需手动输入长激活码；也可把文件内容整段粘贴到输入框。激活码使用 Ed25519 签名离线校验，只保存在本机数据库，不联网、不上传机器码与任何使用数据。</p>
     </div>
     <div class="card">
       <h3>${icon('info', 18)} 版本功能说明</h3>
@@ -7724,6 +7725,44 @@ async function handleAction(action, el, e) {
         } catch (e) {
           toast(e?.message || String(e), 'err', 6500);
         }
+        break;
+      }
+      case 'license-import': {
+        // Native file picker: read a .lic license file produced by LicenseStudio and activate
+        // its key. The backend ignores `#` comment lines, so the whole file text is sent.
+        const picker = document.createElement('input');
+        picker.type = 'file';
+        picker.accept = '.lic,.amberlic,.txt,text/plain';
+        picker.style.display = 'none';
+        picker.addEventListener('change', async () => {
+          const file = picker.files && picker.files[0];
+          picker.remove();
+          if (!file) return;
+          if (file.size > 64 * 1024) {
+            toast('文件过大，不像许可文件（应小于 64 KB）', 'err');
+            return;
+          }
+          try {
+            const text = await file.text();
+            if (!text.trim()) {
+              toast('许可文件是空的', 'err');
+              return;
+            }
+            const st = await api.licenseActivate(text);
+            S.license = st;
+            toast('已从文件导入并激活，专业功能已解锁', 'ok', 2600);
+            renderSidebar();
+            if (S.route.view === 'settings') {
+              rerenderSettingsPane();
+            } else if (S.route.view === 'tagedit') {
+              await render();
+            }
+          } catch (e) {
+            toast(e?.message || String(e), 'err', 6500);
+          }
+        });
+        document.body.appendChild(picker);
+        picker.click();
         break;
       }
       case 'license-remove': {

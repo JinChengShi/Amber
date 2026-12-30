@@ -495,9 +495,19 @@ pub fn encode_key(payload_bytes: &[u8], sig: &[u8; SIG_LEN]) -> String {
     out
 }
 
+/// Extracts the activation key from user input: a bare key or the text of a `.lic` license file
+/// (lines starting with `#` are comments, blank lines are ignored, wrapped lines are joined).
+pub fn extract_key(text: &str) -> String {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
 /// Strips the `AMBER` prefix, separators and whitespace, returning the base32 body.
 fn compact_key_body(key: &str) -> String {
-    let clean: String = key
+    let clean: String = extract_key(key)
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_uppercase())
@@ -881,6 +891,21 @@ mod tests {
         for junk in ["", "hello", "AMBER-", "AMBER-0000-0000", "激活码：不是码"] {
             assert!(verify_key_with(&pk, junk, "", payload.issued_at).is_err(), "junk={junk}");
         }
+    }
+
+    #[test]
+    fn license_file_text_is_accepted_as_a_key() {
+        let pk = test_pubkey();
+        let payload = base_payload();
+        let key = sign_key(&payload);
+        let file = format!("# Amber 专业版授权文件（离线校验，不联网）\n# 备注：tb-123456\n{key}\n");
+        assert_eq!(extract_key(&file), key);
+        assert_eq!(verify_key_with(&pk, &file, "", payload.issued_at).unwrap(), payload);
+        // Windows CRLF line endings and pasted comment lines do not disturb parsing.
+        let crlf = file.replace('\n', "\r\n");
+        assert_eq!(verify_key_with(&pk, &crlf, "", payload.issued_at).unwrap(), payload);
+        assert_eq!(extract_key("# only comments\n\n"), "");
+        assert!(verify_key_with(&pk, "# only comments", "", payload.issued_at).is_err());
     }
 
     #[test]

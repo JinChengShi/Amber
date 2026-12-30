@@ -91,10 +91,11 @@ class LicenseStore(context: Context) {
         )
     }
 
-    /** Verifies and stores [rawKey]; returns null on success or the rejection message. */
+    /** Verifies and stores [rawKey] (a key or a license file's text); returns null or the error. */
     fun activate(rawKey: String, nowMs: Long = System.currentTimeMillis()): String? {
-        val key = rawKey.trim()
-        if (key.isEmpty()) return "请输入激活码"
+        if (rawKey.isBlank()) return "请输入激活码"
+        val key = License.extractKey(rawKey)
+        if (key.isEmpty()) return "没有找到激活码：请粘贴激活码，或选择许可文件（.lic）"
         status(nowMs)
         val effectiveNow = maxOf(nowMs, prefs.getLong(KEY_LAST_SEEN, 0L))
         return when (val check = License.checkKey(key, machineCode, effectiveNow / 1000)) {

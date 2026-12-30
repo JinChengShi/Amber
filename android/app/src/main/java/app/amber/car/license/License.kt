@@ -178,8 +178,19 @@ object License {
         return format.format(Date(unixSecs * 1000))
     }
 
+    /**
+     * Extracts the activation key from user input: a bare key or the text of a `.lic` license
+     * file produced by LicenseStudio. Lines starting with `#` are comments, blank lines are
+     * ignored and remaining lines are joined (so a key wrapped across lines still works).
+     */
+    fun extractKey(text: String): String =
+        text.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .joinToString("")
+
     private fun compactBody(key: String): String {
-        val clean = key.uppercase().filter { it in '0'..'9' || it in 'A'..'Z' }
+        val clean = extractKey(key).uppercase().filter { it in '0'..'9' || it in 'A'..'Z' }
         return if (clean.startsWith(PREFIX)) clean.substring(PREFIX.length) else clean
     }
 

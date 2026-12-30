@@ -79,6 +79,24 @@ class LicenseTest {
     }
 
     @Test
+    fun licenseFileTextImportsLikeABareKey() {
+        val file =
+            "# Amber 专业版授权文件（离线校验，不联网）\r\n" +
+                "# 导入方法：打开 Amber → 设置 → 授权激活 → 点「从文件导入」选择本文件\r\n" +
+                "# 备注：tb-20261230-0001\r\n" +
+                "$unboundPerpetual\r\n"
+        assertEquals(unboundPerpetual, License.extractKey(file))
+        val check = License.checkKey(file, mc, issuedAt + 100)
+        assertTrue(check is License.KeyCheck.Valid)
+        assertEquals("tb-20261230-0001", (check as License.KeyCheck.Valid).payload.reference)
+        // A key wrapped across lines still joins back into the same key.
+        assertEquals(unboundPerpetual, License.extractKey(unboundPerpetual.chunked(40).joinToString("\n")))
+        // A file with only comments carries no key and is rejected.
+        assertEquals("", License.extractKey("# only comments\n\n"))
+        assertTrue(License.checkKey("# only comments", mc, issuedAt) is License.KeyCheck.Invalid)
+    }
+
+    @Test
     fun deviceBoundKeyOnlyWorksOnThatMachine() {
         val payload = License.verifySignature(boundToC712D)
         assertEquals(mc, payload?.machine)

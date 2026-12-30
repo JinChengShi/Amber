@@ -3,6 +3,8 @@ package app.amber.car.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +68,43 @@ fun LicenseScreen(
     var keyInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
+    // 「从文件导入」: pick the `.lic` license file sent by the seller and activate its key.
+    val licenseFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val bytes = input.readBytes()
+                if (bytes.size > 64 * 1024) null else bytes.toString(Charsets.UTF_8)
+            }
+        }.getOrNull()
+        when {
+            text == null -> {
+                error = "读取许可文件失败，请重新选择文件"
+                info = null
+            }
+            text.isBlank() -> {
+                error = "许可文件是空的"
+                info = null
+            }
+            License.extractKey(text).isEmpty() -> {
+                error = "文件里没有找到激活码，请确认选择的是客服发来的 .lic 许可文件"
+                info = null
+            }
+            else -> {
+                val err = onActivate(text)
+                if (err == null) {
+                    keyInput = ""
+                    error = null
+                    info = "已从文件导入并激活，专业版功能已解锁"
+                } else {
+                    error = err
+                    info = null
+                }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -154,6 +193,13 @@ fun LicenseScreen(
                 Spacer(Modifier.height(16.dp))
                 Text("输入激活码", color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
+                Text(
+                    "收到客服发来的 .lic 许可文件时，直接点下方「从文件导入」选择文件即可；也可以把激活码或整份许可文件内容粘贴到这里。",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(8.dp))
                 KeyInputField(
                     value = keyInput,
                     onValueChange = {
@@ -191,17 +237,27 @@ fun LicenseScreen(
                         } else {
                             keyInput = pasted.trim()
                             error = null
-                            info = "已粘贴，请点击「激活」"
+                            info = "已粘贴，请点击「激活」（整份许可文件内容也可以直接粘贴）"
                         }
                     })
-                    if (state.hasKey) {
-                        Spacer(Modifier.width(8.dp))
-                        LicButton(label = "移除本机激活", danger = true, onClick = {
-                            onRemove()
-                            error = null
-                            info = "已移除本机激活（7 天试用不会重置）"
-                        })
-                    }
+                    Spacer(Modifier.width(8.dp))
+                    LicButton(label = "从文件导入", onClick = {
+                        val launched = runCatching {
+                            licenseFilePicker.launch(arrayOf("*/*"))
+                        }.isSuccess
+                        if (!launched) {
+                            error = "此设备没有文件选择器，无法导入许可文件，请手动粘贴激活码"
+                            info = null
+                        }
+                    })
+                }
+                if (state.hasKey) {
+                    Spacer(Modifier.height(8.dp))
+                    LicButton(label = "移除本机激活", danger = true, onClick = {
+                        onRemove()
+                        error = null
+                        info = "已移除本机激活（7 天试用不会重置）"
+                    })
                 }
                 if (error != null) {
                     Spacer(Modifier.height(10.dp))
@@ -345,7 +401,7 @@ private fun KeyInputField(value: String, onValueChange: (String) -> Unit) {
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        "粘贴以 AMBER- 开头的激活码（在店铺购买后由客服提供）",
+                        "粘贴以 AMBER- 开头的激活码，或整份许可文件内容；也可用下方「从文件导入」选择 .lic 文件",
                         color = TextDim,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
