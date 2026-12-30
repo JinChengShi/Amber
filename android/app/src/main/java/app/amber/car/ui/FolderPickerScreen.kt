@@ -264,7 +264,7 @@ private fun PickerDirRow(dir: File, modifier: Modifier = Modifier, onClick: () -
                 val s = summary
                 Text(
                     when {
-                        s == null -> "文件夹"
+                        s == null -> "正在统计歌曲数量…"
                         s.unreadable -> "文件夹 · 无法读取（受系统限制）"
                         s.audio > 0 -> "包含 ${s.audio} 首歌曲（含子文件夹）"
                         s.otherFiles > 0 -> "未发现支持的歌曲（另有 ${s.otherFiles} 个文件）"
@@ -346,19 +346,22 @@ private fun rootLabel(root: File): String {
 private data class FolderSummary(val audio: Int, val otherFiles: Int, val unreadable: Boolean)
 
 /**
- * Shallow bounded audio count shown under each folder name to help pick the USB music folder.
+ * Recursive audio count shown under each folder name to help pick the USB music folder.
  * Does not rely on File.isFile: in Android 11 restricted mode stat on USB files can fail while
  * readdir still returns the names, so non-directory entries are classified by extension.
+ * The entry limit is deliberately high: music folders on a car USB stick routinely hold several
+ * thousand files (a 4,271-track folder used to be capped at 799 by an earlier 800-entry budget).
  */
 private fun summarizeFolder(root: File): FolderSummary {
     val audioExt = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
     var audio = 0
     var other = 0
     var visited = 0
+    val maxEntries = 100_000
     val stack = ArrayDeque<Pair<File, Int>>()
     stack.add(root to 0)
     var rootListed = false
-    while (stack.isNotEmpty() && visited < 800) {
+    while (stack.isNotEmpty() && visited < maxEntries) {
         val (dir, depth) = stack.removeLast()
         val children = runCatching { dir.listFiles() }.getOrNull()
         if (children == null) {
@@ -367,11 +370,11 @@ private fun summarizeFolder(root: File): FolderSummary {
         }
         if (dir == root) rootListed = true
         for (f in children) {
-            if (++visited >= 800) break
+            if (++visited >= maxEntries) break
             val name = f.name
             if (name.startsWith(".")) continue
             if (runCatching { f.isDirectory }.getOrDefault(false)) {
-                if (depth < 4 && !name.equals("Android", ignoreCase = true) &&
+                if (depth < 6 && !name.equals("Android", ignoreCase = true) &&
                     !name.equals("lost.dir", ignoreCase = true)
                 ) {
                     stack.add(f to (depth + 1))

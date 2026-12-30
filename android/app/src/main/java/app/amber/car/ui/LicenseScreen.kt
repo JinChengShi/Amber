@@ -3,9 +3,6 @@ package app.amber.car.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -83,7 +80,6 @@ fun LicenseScreen(
     val roots = remember(scanner) {
         (scanner.storageRoots() + StorageAccess.appDirs(context)).distinctBy { it.absolutePath }
     }
-    val pickerKind = remember(context) { StorageAccess.documentPickerKind(context) }
     val scrollState = rememberScrollState()
     val activateFromText: (String?) -> Unit = { text ->
         when {
@@ -112,21 +108,6 @@ fun LicenseScreen(
             }
         }
     }
-    // 「从文件导入」: pick the `.lic` license file sent by the seller and activate its key.
-    val licenseFilePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        activateFromText(readLicenseUri(context, uri))
-    }
-    // OEM file managers on some TVs / projectors only register ACTION_GET_CONTENT.
-    val licenseGetContentPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        activateFromText(readLicenseUri(context, uri))
-    }
-
     // Always focus the import button on entry so the D-pad / remote has a focus owner even on
     // projectors that are not detected as TV mode (and so scrolling with keys keeps working).
     LaunchedEffect(Unit) {
@@ -135,7 +116,8 @@ fun LicenseScreen(
     }
 
     if (showBrowser) {
-        // No system document picker (projector / TV): browse internal storage and USB drives in-app.
+        // Always browse in-app: many car head units / TVs either have no document picker or hand
+        // .lic files to a system "open with" chooser that cannot read them.
         LicenseFileBrowser(
             roots = roots,
             onPick = { file ->
@@ -239,7 +221,7 @@ fun LicenseScreen(
                 Text("输入激活码", color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "收到客服发来的 .lic 许可文件时，直接点下方「从文件导入」选择文件即可；也可以把激活码或整份许可文件内容粘贴到这里。",
+                    "收到客服发来的 .lic 许可文件时，点下方「从文件导入」会在应用内打开文件浏览，直接点选文件即可激活；也可以把激活码或整份许可文件内容粘贴到这里。",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -289,14 +271,8 @@ fun LicenseScreen(
                     LicButton(label = "从文件导入", modifier = Modifier.focusRequester(importFocus), onClick = {
                         error = null
                         info = null
-                        val launched = when (pickerKind) {
-                            StorageAccess.PickerKind.OPEN_DOCUMENT ->
-                                runCatching { licenseFilePicker.launch(arrayOf("*/*")) }.isSuccess
-                            StorageAccess.PickerKind.GET_CONTENT ->
-                                runCatching { licenseGetContentPicker.launch("*/*") }.isSuccess
-                            StorageAccess.PickerKind.NONE -> false
-                        }
-                        if (!launched) showBrowser = true
+                        // Use the built-in browser directly: no system "open with" chooser for .lic.
+                        showBrowser = true
                     })
                 }
                 if (state.hasKey) {
@@ -516,10 +492,3 @@ private fun SmallButton(label: String, onClick: () -> Unit) {
         }
     }
 }
-
-private fun readLicenseUri(context: Context, uri: Uri): String? = runCatching {
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        val bytes = input.readBytes()
-        if (bytes.size > LICENSE_FILE_LIMIT) null else bytes.toString(Charsets.UTF_8)
-    }
-}.getOrNull()

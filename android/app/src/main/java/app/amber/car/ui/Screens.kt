@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -795,6 +796,7 @@ fun TrackPickerScreen(
             it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true)
         }
     }
+    val allFilteredSelected = filtered.isNotEmpty() && filtered.all { it.path in selected }
     // On a remote, D-pad down from the header/search box should land in the song list. The search
     // field is only focusable (and thus only opens the TV keyboard) after tapping 「搜索」.
     val focusList: () -> Unit = {
@@ -846,16 +848,31 @@ fun TrackPickerScreen(
                             searchActive = true
                         }
                     },
-                    modifier = Modifier.focusRequester(searchBtnFocus).padding(end = 4.dp).focusRing(RoundedCornerShape(12.dp)),
+                    modifier = Modifier.focusRequester(searchBtnFocus).padding(end = 2.dp).focusRing(RoundedCornerShape(12.dp)),
                 ) {
                     Text(if (clearable) "清除搜索" else "搜索", color = TextMain, fontSize = 15.sp)
                 }
+            }
+            TextButton(
+                onClick = {
+                    val paths = filtered.map { it.path }.toSet()
+                    selected = if (allFilteredSelected) selected - paths else selected + paths
+                },
+                enabled = filtered.isNotEmpty(),
+                modifier = Modifier.padding(end = 2.dp).focusRing(RoundedCornerShape(12.dp)),
+            ) {
+                Text(
+                    if (allFilteredSelected) "取消全选" else "全选",
+                    color = if (filtered.isNotEmpty()) Amber else TextDim.copy(alpha = 0.5f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
             Button(
                 onClick = { onSave(allTracks.filter { it.path in selected }) },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.height(48.dp).focusRequester(doneFocus).focusRing(RoundedCornerShape(14.dp), color = TextMain),
-                contentPadding = PaddingValues(horizontal = 22.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp),
             ) {
                 Text("完成 (${selected.size})", fontSize = 15.sp)
             }
@@ -872,7 +889,27 @@ fun TrackPickerScreen(
                 .onFocusChanged { if (tv && !it.isFocused && searchActive) searchActive = false }
                 .tvLeaveFieldOnDown(tv) { focusList() },
         )
-        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "已选 ${selected.size} 首 · 当前列表 ${filtered.size} 首",
+                color = TextDim,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            if (filtered.isNotEmpty()) {
+                Text(
+                    if (allFilteredSelected) "再点「取消全选」可清空当前列表勾选" else "点右上角「全选」一次勾选当前列表",
+                    color = TextDim.copy(alpha = 0.8f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
         if (filtered.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -887,7 +924,8 @@ fun TrackPickerScreen(
                     val checked = track.path in selected
                     var rowFocused by remember { mutableStateOf(false) }
                     Row(
-                        Modifier.fillMaxWidth().height(58.dp)
+                        Modifier.fillMaxWidth().height(60.dp)
+                            .padding(horizontal = 14.dp, vertical = 3.dp)
                             .then(if (index == 0) Modifier.focusRequester(firstTrackFocus) else Modifier)
                             .then(
                                 if (tv && index == 0) Modifier.onPreviewKeyEvent { event ->
@@ -900,15 +938,30 @@ fun TrackPickerScreen(
                                 } else Modifier,
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
-                            .then(if (rowFocused) Modifier.border(2.dp, Amber, RoundedCornerShape(10.dp)) else Modifier)
-                            .background(if (rowFocused) FocusBg else Color.Transparent)
+                            .then(if (rowFocused) Modifier.border(2.dp, Amber, RoundedCornerShape(12.dp)) else Modifier)
+                            .background(
+                                when {
+                                    rowFocused -> FocusBg
+                                    checked -> Amber.copy(alpha = 0.10f)
+                                    else -> Color.Transparent
+                                },
+                                RoundedCornerShape(12.dp),
+                            )
                             .clickable {
                                 selected = if (checked) selected - track.path else selected + track.path
                             }
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = checked, onCheckedChange = null)
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = Amber,
+                                uncheckedColor = TextDim.copy(alpha = 0.7f),
+                                checkmarkColor = OnAccent,
+                            ),
+                        )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -937,7 +990,7 @@ fun TrackPickerScreen(
                 }
             }
             Text(
-                "勾选的歌曲按曲库顺序保存；取消勾选即从歌单移除",
+                "勾选的歌曲按曲库顺序保存；取消勾选即从歌单移除；右上角「全选」可一次勾选当前列表",
                 color = TextDim,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),

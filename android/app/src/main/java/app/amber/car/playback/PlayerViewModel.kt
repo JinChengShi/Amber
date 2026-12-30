@@ -18,6 +18,7 @@ import app.amber.car.StorageAccess
 import app.amber.car.data.LibraryRepository
 import app.amber.car.data.LibraryState
 import app.amber.car.data.Playlist
+import app.amber.car.data.PlaylistKind
 import app.amber.car.data.SafStorage
 import app.amber.car.data.Track
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,8 @@ data class PlayerUiState(
     val shuffle: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_ALL,
     val queuePlaylistId: String? = null,
+    /** Snapshot of the current play queue, used by the expanded player's queue sheet. */
+    val queue: List<Track> = emptyList(),
 )
 
 /**
@@ -287,6 +290,22 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { withContext(Dispatchers.IO) { repo.setPlaylistTracks(numeric, tracks) } }
     }
 
+    /** Appends a track to a user playlist (used by the player's «添加到歌单» dialog). */
+    fun addTrackToPlaylist(playlistId: String, track: Track) {
+        val playlist = repo.playlist(playlistId) ?: return
+        if (playlist.kind != PlaylistKind.USER) return
+        val numeric = playlistId.removePrefix("user:").toLongOrNull() ?: return
+        if (playlist.tracks.any { it.path == track.path }) {
+            _messages.tryEmit("「${playlist.name}」里已经有这首歌了")
+            return
+        }
+        val updated = playlist.tracks + track
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.setPlaylistTracks(numeric, updated) }
+            _messages.tryEmit("已添加到歌单「${playlist.name}」")
+        }
+    }
+
     fun exportPlaylist(uri: Uri, playlist: Playlist) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { repo.exportPlaylist(uri, playlist) }
@@ -342,6 +361,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             c.play()
         }
+    }
+
+    /** Jumps straight to a queue row from the expanded player's queue sheet. */
+    fun playQueueIndex(index: Int) {
+        val c = controller ?: return
+        if (index !in 0 until c.mediaItemCount) return
+        c.seekTo(index, 0L)
+        c.play()
+        syncFromController()
     }
 
     fun skipNext() {
@@ -498,6 +526,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 shuffle = c.shuffleModeEnabled,
                 repeatMode = c.repeatMode,
                 queuePlaylistId = queuePlaylistId,
+                queue = queue,
             )
         }
     }
