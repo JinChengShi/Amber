@@ -2354,7 +2354,7 @@ function licenseTabHTML() {
       </div>
       <div class="kv lic-kv">
         <div class="k">换电脑 / 重装</div><div class="v">未绑定设备的激活码可直接继续使用；绑定设备的激活码请把新机器码发给客服重新签发。移除本机激活不会重置 7 天试用。</div>
-        <div class="k">购买方式</div><div class="v">在店铺下单后，把「本机机器码」发给客服获取激活码；不绑定设备的通用激活码则无需机器码。</div>
+        <div class="k">购买方式</div><div class="v">在店铺下单后由客服发送激活码（价格与购买方式以店铺商品页为准）；默认发放不绑定设备的激活码，无需提供机器码；如客服要求绑定设备，再把「本机机器码」发过去。</div>
       </div>
     </div>
   </div>`;
