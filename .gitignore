@@ -16,3 +16,6 @@ seller.key
 
 /samples
 *.log
+
+# 淘宝上架材料（本地使用，不提交）
+/taobao-listing/
