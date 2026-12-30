@@ -191,6 +191,11 @@ export const api = {
   playerState: () => call('player_state'),
   playerQueue: () => call('player_queue'),
 
+  // license / activation (offline signed keys)
+  licenseStatus: () => call('license_status'),
+  licenseActivate: (key) => call('license_activate', { key }),
+  licenseRemove: () => call('license_remove'),
+
   // settings / lyrics / doctor
   settings: () => call('get_settings'),
   setSetting: (key, value) => call('set_setting', { key, value }),

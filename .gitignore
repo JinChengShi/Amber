@@ -9,5 +9,10 @@ dist
 src-tauri/gen/
 .workbuddy/
 
+# seller signing keys for license generation must never be committed
+.amber-license/
+*.seller.key
+seller.key
+
 /samples
 *.log

@@ -88,6 +88,8 @@ const S = {
   assoc: null,
   unlockCache: null,
   unlockStatus: null,
+  // 授权状态（离线激活码 / 试用期，由后端 license_status 返回）
+  license: null,
   // 加密音乐解锁 / 导出页
   unlock: {
     files: [],
@@ -243,6 +245,7 @@ const SHORTCUT_LOCAL = [
 // 设置页分区（参考 QQ 音乐的设置标签栏）
 const SETTINGS_TABS = [
   ['general', '常规设置', 'settings'],
+  ['license', '授权激活', 'key'],
   ['skin', '皮肤', 'palette'],
   ['dlyrics', '桌面歌词', 'monitorLyrics'],
   ['shortcuts', '快捷键', 'keyboard'],
@@ -659,7 +662,7 @@ function applySettingsToBody() {
 // ---------------------------------------------------------------------------- data loading
 
 async function refreshLibraryData() {
-  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc, unlockCache, unlockStatus] = await Promise.all([
+  const [stats, albums, artists, playlists, roots, settings, likedTracks, doctor, artistImgs, assoc, unlockCache, unlockStatus, lic] = await Promise.all([
     api.stats(),
     api.albums(),
     api.artists(),
@@ -672,6 +675,7 @@ async function refreshLibraryData() {
     api.fileAssociationStatus().catch(() => null),
     api.unlockCacheInfo().catch(() => null),
     api.unlockStatus().catch(() => null),
+    api.licenseStatus().catch(() => null),
   ]);
   S.stats = stats;
   S.albums = albums;
@@ -688,6 +692,7 @@ async function refreshLibraryData() {
     S.unlockStatus = unlockStatus;
     if (unlockStatus.cache) S.unlockCache = unlockStatus.cache;
   }
+  if (lic) S.license = lic;
 }
 
 // 封面与歌手照片都存放在应用数据目录的 covers 文件夹里。用 Tauri asset 协议直接读取磁盘
@@ -814,7 +819,7 @@ function renderSidebar() {
       ${item('playlists', 'queue', '我的歌单', S.playlists.length ? `<span class="nav-count">${S.playlists.length}</span>` : '')}
       ${plItems ? `<div class="nav-sub">${plItems}</div>` : ''}
       <div class="nav-label">工具</div>
-      ${item('tagedit', 'tagEdit', '标签编辑')}
+      ${item('tagedit', 'tagEdit', '标签编辑', S.license && !S.license.pro ? `<span class="nav-badge">${S.license.state === 'trial' ? `试用 ${S.license.trialDaysLeft} 天` : '专业版'}</span>` : '')}
       ${item('unlock', 'lock', '加密音乐解锁')}
       ${item('doctor', 'doctor', '曲库医生', `<span class="nav-badge ${issues === 0 ? 'zero' : ''}">${issues === 0 ? '健康' : issues}</span>`)}
       ${S.pro ? `<div class="nav-label">专业</div>${item('pro', 'wave', '输出与技术')}` : ''}
@@ -2250,6 +2255,8 @@ function rerenderSettingsPane() {
 
 function settingsPaneHTML() {
   switch (S.settingsTab) {
+    case 'license':
+      return licenseTabHTML();
     case 'skin':
       return skinTabHTML();
     case 'dlyrics':
@@ -2263,6 +2270,128 @@ function settingsPaneHTML() {
     default:
       return generalTabHTML();
   }
+}
+
+// ---- 授权激活（离线激活码 + 专业功能试用）
+
+function proUnlocked() {
+  return !!(S.license && S.license.pro);
+}
+
+function licenseBadgeHTML(lic) {
+  if (!lic) return '';
+  if (lic.state === 'activated') return `<span class="lic-badge ok">${icon('shield', 13)} 专业版 · 已激活</span>`;
+  if (lic.state === 'trial') return `<span class="lic-badge trial">${icon('sparkle', 13)} 免费试用 · 剩余 ${lic.trialDaysLeft} 天</span>`;
+  return `<span class="lic-badge off">${icon('lock', 13)} 免费版 · 试用已结束</span>`;
+}
+
+function licenseTabHTML() {
+  const lic = S.license;
+  if (!lic) {
+    return `<div class="cards"><div class="card"><h3>${icon('key', 18)} 授权激活</h3><p class="card-desc">正在读取授权状态…</p></div></div>`;
+  }
+  const activated = !!lic.activated;
+  const rows = [];
+  if (activated) {
+    rows.push(`<div class="k">授权类型</div><div class="v">专业版（${esc(lic.plan === 'std' ? '标准版' : lic.plan)}）</div>`);
+    rows.push(`<div class="k">有效期</div><div class="v">${lic.expiresAt ? `至 ${esc(fmtDate(lic.expiresAt).slice(0, 10))}` : '永久有效'}</div>`);
+    if (lic.reference) rows.push(`<div class="k">授权备注</div><div class="v">${esc(lic.reference)}</div>`);
+    rows.push(`<div class="k">设备绑定</div><div class="v">${lic.boundMachine ? `绑定本机（<span class="mono">${esc(lic.boundMachine)}</span>）` : '不绑定设备（可在任意电脑使用）'}</div>`);
+  } else if (lic.state === 'trial') {
+    rows.push(`<div class="k">当前版本</div><div class="v">免费版（专业功能试用中）</div>`);
+    rows.push(`<div class="k">试用期</div><div class="v">剩余 ${lic.trialDaysLeft} 天，${esc(fmtDate(lic.trialEndsAt).slice(0, 10))} 结束</div>`);
+  } else {
+    rows.push(`<div class="k">当前版本</div><div class="v">免费版（专业功能试用已结束）</div>`);
+  }
+  rows.push(`<div class="k">本机机器码</div><div class="v"><span class="mono lic-code">${esc(lic.machineCode || '—')}</span> <button class="btn ghost sm" data-action="license-copy-machine">${icon('clipboard', 14)} 复制</button></div>`);
+  const warn = lic.keyError ? `<div class="lic-warn">${icon('info', 15)} 已保存的激活码未生效：${esc(lic.keyError)}</div>` : '';
+  const stateHint = activated
+    ? '已激活专业版，所有专业功能可用。如需更换激活码，在下方输入新的激活码并点击「激活新激活码」。'
+    : lic.state === 'trial'
+      ? '专业功能（音频转码与批量导出、批量标签编辑）正在免费试用，试用结束后输入激活码即可继续使用。'
+      : '专业功能试用已结束，输入激活码后即可继续使用；曲库、播放、歌词、音效与歌单等免费功能不受影响。';
+  const actionRow = activated ? `<button class="btn ghost" data-action="license-remove">移除本机激活</button>` : '';
+  return `<div class="cards">
+    <div class="card">
+      <div class="lic-head">
+        <h3>${icon('key', 18)} 授权激活</h3>
+        ${licenseBadgeHTML(lic)}
+      </div>
+      <p class="card-desc">${esc(stateHint)}</p>
+      ${warn}
+      <div class="kv lic-kv">${rows.join('')}</div>
+      <div class="lic-activate">
+        <label class="lic-label" for="licKeyInput">输入激活码</label>
+        <textarea class="input lic-key-input" id="licKeyInput" spellcheck="false" autocomplete="off" placeholder="粘贴以 AMBER- 开头的激活码（在店铺购买后由客服提供）"></textarea>
+        <div class="lic-actions">
+          <button class="btn primary" data-action="license-activate">${icon('shield', 16)} ${activated ? '激活新激活码' : '激活'}</button>
+          ${actionRow}
+        </div>
+      </div>
+      <p class="lic-note">激活码使用 Ed25519 签名离线校验，只保存在本机数据库，不联网、不上传机器码与任何使用数据。</p>
+    </div>
+    <div class="card">
+      <h3>${icon('info', 18)} 版本功能说明</h3>
+      <div class="lic-feats">
+        <div class="lic-feat">
+          <div class="lic-feat-title">免费版（永久可用）</div>
+          <ul>
+            <li>本地曲库扫描，专辑 / 艺人 / 流派浏览与搜索</li>
+            <li>本地与加密音频播放、歌词与桌面歌词</li>
+            <li>10 段均衡器、音效、可视化与皮肤</li>
+            <li>歌单管理、收藏、最近播放、曲库医生</li>
+            <li>加密音乐解密缓存与解锁导出页</li>
+          </ul>
+        </div>
+        <div class="lic-feat">
+          <div class="lic-feat-title">专业版（激活后 / 7 天试用期内）</div>
+          <ul>
+            <li>音频转码与批量导出（原样复制或转成 MP3、AAC、FLAC、Opus、WAV，可改写导出文件的标签与封面）</li>
+            <li>批量标签编辑（写回标签与封面并同步曲库）</li>
+            <li>后续新增的专业功能</li>
+          </ul>
+        </div>
+      </div>
+      <div class="kv lic-kv">
+        <div class="k">换电脑 / 重装</div><div class="v">未绑定设备的激活码可直接继续使用；绑定设备的激活码请把新机器码发给客服重新签发。移除本机激活不会重置 7 天试用。</div>
+        <div class="k">购买方式</div><div class="v">在店铺下单后，把「本机机器码」发给客服获取激活码；不绑定设备的通用激活码则无需机器码。</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function proLockedPage(title, desc) {
+  const lic = S.license || {};
+  const extra = lic.keyError ? `已保存的激活码未生效：${lic.keyError}。` : '';
+  const why = lic.state === 'expired' ? `专业功能试用已结束，当前未激活。${extra}` : '当前未激活。';
+  return `<div class="cards">
+    <div class="card lic-locked">
+      <div class="lic-locked-ic">${icon('lock', 26)}</div>
+      <h3>${esc(title)} · 专业版功能</h3>
+      <p class="card-desc">${esc(desc)}</p>
+      <p class="card-desc">${esc(why)}输入激活码后即可使用，曲库、播放、歌词、音效与歌单等免费功能不受影响。</p>
+      <div class="hero-actions" style="margin-top:12px">
+        <button class="btn primary" data-action="go-license">${icon('key', 16)} 前往授权激活</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function ensurePro(featureLabel) {
+  if (proUnlocked()) return true;
+  const lic = S.license || {};
+  const extra = lic.keyError ? `（已保存的激活码未生效：${lic.keyError}）` : '';
+  const ok = await confirmDialog({
+    title: `「${featureLabel}」是专业版功能`,
+    desc: `专业功能试用已结束，当前未激活。${extra}输入激活码后即可继续使用，曲库、播放、歌词与歌单等免费功能不受影响。`,
+    okText: '去激活',
+    cancelText: '暂不',
+  });
+  if (ok) {
+    S.settingsTab = 'license';
+    nav('settings');
+  }
+  return false;
 }
 
 // ---- 常规设置
@@ -2612,12 +2741,13 @@ function aboutTabHTML() {
   return `<div class="cards">
     <div class="card">
       <h3>${icon('info', 18)} 隐私与关于</h3>
-      <p class="card-desc">没有账号、没有广告、没有内购、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、获取歌手照片或检查更新时。源文件除你确认的写回外不会被修改，永不删除音频文件。</p>
+      <p class="card-desc">没有账号、没有广告、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、获取歌手照片或检查更新时。源文件除你确认的写回外不会被修改，永不删除音频文件。</p>
       <div class="kv">
         <div class="k">应用</div><div class="v">${esc(S.info.name || '琥珀 Amber')} v${esc(S.info.version || '0.1.0')}</div>
         <div class="k">核心引擎</div><div class="v">${esc(S.info.engine || 'Rust · rodio/symphonia · SQLite')}</div>
+        <div class="k">授权方式</div><div class="v">离线激活码（Ed25519 签名校验）；激活码、机器码与试用记录仅保存在本机数据库，不会上传</div>
         <div class="k">数据位置</div><div class="v">系统应用数据目录（可在系统设置中查看与备份）</div>
-        <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）· tauri-plugin-global-shortcut（MIT / Apache-2.0）</div>
+        <div class="k">第三方组件</div><div class="v">rodio / symphonia（MIT）· SQLite（公有领域）· lofty（MIT）· image-rs（MIT / Apache-2.0）· reqwest（MIT / Apache-2.0）· ring（ISC）· tauri-plugin-global-shortcut（MIT / Apache-2.0）</div>
         <div class="k">歌词在线来源</div><div class="v">LRCLIB（公开接口）；QQ 音乐、酷狗、网易云音乐（非官方可移除适配层）</div>
         <div class="k">歌手照片来源</div><div class="v">QQ 音乐（仅按歌手名搜索，非官方可移除适配层，可在设置中关闭）</div>
       </div>
@@ -2956,7 +3086,9 @@ async function render() {
         html = await viewUnlock();
         break;
       case 'tagedit':
-        html = viewTagEdit();
+        html = proUnlocked()
+          ? viewTagEdit()
+          : proLockedPage('标签编辑', '批量修改歌曲的标题、歌手、专辑、流派、年份与封面，保存后写回文件并自动同步曲库。');
         break;
       case 'pro':
         html = viewPro();
@@ -2986,7 +3118,7 @@ async function render() {
     applyAmbient();
     syncLyrics(true);
   }
-  if (view === 'tagedit') {
+  if (view === 'tagedit' && proUnlocked()) {
     refreshTagCoverPreview();
     syncTagToolbar();
   }
@@ -4842,6 +4974,7 @@ async function saveExportLast(cfg) {
 }
 
 async function openAudioExportWizard(opts = {}) {
+  if (!(await ensurePro('音频转码与批量导出'))) return;
   let { playlistId = null, trackIds = null, name = '', tracks: preloaded = null, pendingCount = 0 } = opts;
   let tracks = [];
   let title = name || '歌单';
@@ -7540,6 +7673,59 @@ async function handleAction(action, el, e) {
       case 'toggle-pro':
         await toggleProFlow();
         break;
+      case 'go-license':
+        S.settingsTab = 'license';
+        nav('settings');
+        break;
+      case 'license-copy-machine': {
+        const code = S.license?.machineCode || '';
+        if (!code) break;
+        if (await copyTextToClipboard(code)) toast('已复制本机机器码', 'ok', 1800);
+        else toast('复制失败，请手动选择机器码复制', 'err');
+        break;
+      }
+      case 'license-activate': {
+        const input = $('licKeyInput');
+        const key = (input?.value || '').trim();
+        if (!key) {
+          toast('请先粘贴激活码', 'info', 1800);
+          input?.focus();
+          break;
+        }
+        try {
+          const st = await api.licenseActivate(key);
+          S.license = st;
+          toast('激活成功，专业功能已解锁', 'ok', 2400);
+          renderSidebar();
+          if (S.route.view === 'settings') {
+            rerenderSettingsPane();
+          } else if (S.route.view === 'tagedit') {
+            await render();
+          }
+        } catch (e) {
+          toast(e?.message || String(e), 'err', 6500);
+        }
+        break;
+      }
+      case 'license-remove': {
+        const ok = await confirmDialog({
+          title: '移除本机激活？',
+          desc: '移除后本机将回到免费版（试用期不会重置），重新输入同一个激活码可以再次激活。',
+          okText: '移除激活',
+          danger: true,
+        });
+        if (!ok) break;
+        try {
+          const st = await api.licenseRemove();
+          S.license = st;
+          toast('已移除本机激活码', 'ok', 2200);
+          renderSidebar();
+          if (S.route.view === 'settings') rerenderSettingsPane();
+        } catch (e) {
+          toast(e?.message || String(e), 'err', 5500);
+        }
+        break;
+      }
       case 'toggle-reduce-motion':
         await toggleReduceMotionFlow();
         break;

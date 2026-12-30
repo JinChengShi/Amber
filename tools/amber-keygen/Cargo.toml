@@ -1,0 +1,10 @@
+[package]
+name = "amber-keygen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Seller-side CLI that issues signed Amber license keys (keep the seed private)"
+
+[dependencies]
+amber-core = { path = "../../crates/amber-core" }
+ring = "0.17"

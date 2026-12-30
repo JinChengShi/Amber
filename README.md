@@ -53,6 +53,17 @@
 
 聆听页操作栏的波形按钮打开面板：上半部 64 段 30 Hz – 16 kHz 对数频谱（Hann 窗 + radix-2 FFT，−72 – 0 dB，峰值保持回落），左下示波器（按上升沿过零触发对齐，稳定音符不逐帧跳动），右下 L / R 声道 VU 表（−60 – 0 dBFS，峰值保持线 + dB 读数）。数据由播放链路最前端的 `VisSource` 采样抽头，共享与独占输出均生效；跟随显示刷新率，约 60 fps。
 
+## 授权与激活（专业版）
+
+桌面版支持离线激活码授权，适合自营售卖安装包与售后支持：
+
+- **免费版**永久可用：曲库、播放、歌词与桌面歌词、音效、均衡器、可视化、歌单、曲库医生、加密音频解码与解锁导出页。
+- **专业版**在激活后（或 7 天试用期内）解锁：**音频转码与批量导出**、**批量标签编辑**。
+- 激活入口在「设置 → 授权激活」：显示本机机器码、试用剩余天数与激活状态，粘贴 `AMBER-…` 激活码即可离线校验
+  （Ed25519 签名 + 有效期 + 可选设备绑定），不联网、不建服务器，激活码只保存在本机数据库。
+- 激活码由仓库外的私钥通过 `tools/amber-keygen` 签发，私钥不进仓库、不进安装包。签发、发货话术与上架注意事项见
+  [docs/LICENSING.md](docs/LICENSING.md)。
+
 ## 技术栈
 
 | 层 | 选型 | 说明 |
@@ -149,6 +160,7 @@ Amber/
 │   ├── src/effects.rs / eq.rs    15 种音效与 10 段均衡器 DSP
 │   ├── src/audio_export.rs       导出与转码、内置 FFmpeg 释放
 │   ├── src/unlock/               加密音频解密（NCM / KGM / KGG / KWM / QMC / musicex）
+│   ├── src/license.rs            离线授权：激活码校验、试用期、机器码与功能门禁
 │   └── examples/                 开发探针（含独占输出设备探针 excl_probe）
 ├── src-tauri/                    桌面壳
 │   ├── src/lib.rs                Tauri 命令、托盘、窗口、会话持久化
@@ -158,8 +170,10 @@ Amber/
 │   └── tauri.conf.json           窗口、权限与打包配置
 ├── ui/                           零构建静态前端（HTML / CSS / ES Modules）
 ├── android/                      Android 车机 / 电视版（Kotlin + Compose + Media3，仅歌单播放）
+├── tools/amber-keygen/           卖家签发激活码的 CLI（私钥放仓库外，勿随安装包分发）
 ├── scripts/                      图标生成、测试样本、E2E 与调试脚本
 ├── docs/USAGE.md                 使用说明（面向使用者）
+├── docs/LICENSING.md             授权 / 激活码签发与售卖注意事项（面向店主）
 └── .github/workflows/release.yml Windows / macOS 发布构建与 Release 上传
 ```
 

@@ -11,6 +11,7 @@ pub mod db;
 pub mod effects;
 pub mod eq;
 pub mod exclusive;
+pub mod license;
 pub mod lyrics;
 pub mod models;
 pub mod player;

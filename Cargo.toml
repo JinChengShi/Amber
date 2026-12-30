@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/amber-core", "src-tauri"]
+members = ["crates/amber-core", "src-tauri", "tools/amber-keygen"]
 
 [workspace.package]
 version = "0.1.4"

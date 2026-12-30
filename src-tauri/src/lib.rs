@@ -21,6 +21,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State};
 
 mod dlyrics;
+mod licensing;
 mod shell_integration;
 mod shortcuts;
 
@@ -561,6 +562,10 @@ async fn tag_write_files(
     state: State<'_, AppState>,
     items: Vec<TagWriteItem>,
 ) -> CmdResult<Vec<TagWriteResult>> {
+    {
+        let db = state.amber.db.lock().unwrap();
+        amber_core::license::require(&db, &licensing::machine_code(), amber_core::license::Feature::TagWrite)?;
+    }
     let amber = state.amber.clone();
     let (out, library_touched) = tauri::async_runtime::spawn_blocking(move || {
         let mut out = Vec::with_capacity(items.len());
@@ -927,6 +932,10 @@ async fn export_audio_preview(state: State<'_, AppState>, req: AudioExportReques
 
 #[tauri::command]
 async fn export_audio_start(app: AppHandle, state: State<'_, AppState>, req: AudioExportRequest) -> CmdResult<ExportStartResult> {
+    {
+        let db = state.amber.db.lock().unwrap();
+        amber_core::license::require(&db, &licensing::machine_code(), amber_core::license::Feature::AudioExport)?;
+    }
     let plan = {
         let db = state.amber.db.lock().unwrap();
         audio_export::plan_audio_export(&db, &req).map_err(e2s)?
@@ -2008,6 +2017,9 @@ pub fn run() {
             unlock_collect,
             unlock_export,
             unlock_import,
+            licensing::license_status,
+            licensing::license_activate,
+            licensing::license_remove,
             player_play_tracks,
             player_play_next,
             reveal_in_folder,

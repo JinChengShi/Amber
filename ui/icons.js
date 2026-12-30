@@ -60,6 +60,10 @@ const P = {
   winMax: '<rect x="5" y="5" width="14" height="14" rx="1.8"/>',
   winRestore: '<rect x="4.5" y="8.5" width="11" height="11" rx="1.8"/><path d="M8.5 8.5V6.9a1.9 1.9 0 0 1 1.9-1.9h6.8A1.9 1.9 0 0 1 19.1 6.9v6.8a1.9 1.9 0 0 1-1.9 1.9h-1.7"/>',
   // --- dock / new settings icons
+  key:
+    '<circle cx="7.6" cy="15.8" r="4.2"/><path d="M10.7 12.9 19.4 4.2"/><path d="m16.2 7.4 2.8 2.8"/><path d="m18.8 4.8 2 2"/>',
+  shield:
+    '<path d="M12 3.2 19.6 6v5.6c0 4.4-3 7.6-7.6 9.2-4.6-1.6-7.6-4.8-7.6-9.2V6z"/><path d="m8.8 12.2 2.3 2.3 4.2-4.6"/>',
   palette:
     '<path d="M12 3a9 9 0 1 0 0 18c1.3 0 2.2-.9 2.2-2 0-.6-.2-1-.5-1.4-.3-.4-.5-.8-.5-1.3 0-1 .8-1.8 1.8-1.8h2.1A3.9 3.9 0 0 0 21 10.6C21 6.4 17 3 12 3z"/><circle cx="7.6" cy="11.2" r="1.15" fill="currentColor" stroke="none"/><circle cx="10.4" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="14.8" cy="7.3" r="1.15" fill="currentColor" stroke="none"/><circle cx="17.2" cy="11.2" r="1.15" fill="currentColor" stroke="none"/>',
   monitorLyrics:

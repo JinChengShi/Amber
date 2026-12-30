@@ -24,6 +24,7 @@ sysinfo = "0.40"
 aes = "0.8"
 md-5 = "0.10"
 sha2 = "0.10"
+ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
