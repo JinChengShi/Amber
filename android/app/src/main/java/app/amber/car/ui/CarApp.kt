@@ -550,7 +550,12 @@ private fun LibraryContent(vm: PlayerViewModel) {
                 )
             }
             if (allPlaylist == null) {
-                ScanScreen(lib.scanMessage)
+                if (lib.restoringCache) {
+                    // Cache restore from the last scan: never phrase this as a storage scan.
+                    ScanScreen(message = "读取已保存的歌曲列表…", title = "正在载入曲库…")
+                } else {
+                    ScanScreen(lib.scanMessage)
+                }
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (dirPlaylist != null) {

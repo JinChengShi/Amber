@@ -47,7 +47,11 @@ class LibraryRepository(context: Context) {
         // blocking onCreate / composition on low-end TV boxes.
         Thread({
             try {
-                runCatching { loadCachedLibrary() }
+                val restored = runCatching { loadCachedLibrary() }.getOrDefault(false)
+                if (!restored) {
+                    // No usable cache: leave the restore screen and let the scan screen take over.
+                    _state.update { it.copy(restoringCache = false) }
+                }
             } finally {
                 preloadDone.countDown()
             }
@@ -74,6 +78,7 @@ class LibraryRepository(context: Context) {
                 manualFolders = snap.manualFolders,
                 manualDirs = snap.manualDirs,
                 loading = false,
+                restoringCache = false,
                 scanMessage = "",
             )
         }
@@ -97,7 +102,7 @@ class LibraryRepository(context: Context) {
      */
     fun scan() {
         preloadDone.await()
-        _state.update { it.copy(loading = true, scanMessage = "准备扫描存储…") }
+        _state.update { it.copy(loading = true, restoringCache = false, scanMessage = "准备扫描存储…") }
         val result = scanner.scan { msg -> _state.update { it.copy(scanMessage = msg) } }
         val newIndex = TrackIndex(result.allTracks)
         val newRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
@@ -122,7 +127,7 @@ class LibraryRepository(context: Context) {
             )
         }
         cache.save(
-            LibraryCache.Snapshot(
+            LibraryCacheSnapshot(
                 tracks = result.allTracks,
                 m3uImports = newImports,
                 scannedRoots = result.scannedRoots,
@@ -440,6 +445,7 @@ class LibraryRepository(context: Context) {
         // only the scan itself (and cache restore) clears it.
         loading: Boolean = _state.value.loading,
         scanMessage: String = _state.value.scanMessage,
+        restoringCache: Boolean = _state.value.restoringCache,
     ) {
         val playlists = ArrayList<Playlist>()
         playlists.add(
@@ -522,6 +528,7 @@ class LibraryRepository(context: Context) {
         _state.value = LibraryState(
             loading = loading,
             scanMessage = scanMessage,
+            restoringCache = restoringCache,
             allTracks = allTracks,
             playlists = playlists,
             scannedAt = System.currentTimeMillis(),

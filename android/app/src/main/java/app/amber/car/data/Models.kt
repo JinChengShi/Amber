@@ -63,6 +63,12 @@ data class M3uImport(
 data class LibraryState(
     val loading: Boolean = true,
     val scanMessage: String = "",
+    /**
+     * True only while the persisted cache is being restored on startup, before any scan starts.
+     * Lets the UI show 「正在载入曲库」 instead of the scan progress screen so a cached cold start
+     * never looks like a full re-scan.
+     */
+    val restoringCache: Boolean = true,
     val allTracks: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val scannedAt: Long = 0L,

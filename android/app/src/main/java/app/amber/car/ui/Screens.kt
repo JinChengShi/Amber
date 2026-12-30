@@ -214,7 +214,7 @@ fun PermissionScreen(
 }
 
 @Composable
-fun ScanScreen(message: String) {
+fun ScanScreen(message: String, title: String = "正在整理曲库…") {
     Box(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.Center,
@@ -222,7 +222,7 @@ fun ScanScreen(message: String) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = Amber, strokeWidth = 4.dp, modifier = Modifier.size(52.dp))
             Spacer(Modifier.height(22.dp))
-            Text("正在整理曲库…", style = MaterialTheme.typography.titleLarge, color = TextMain)
+            Text(title, style = MaterialTheme.typography.titleLarge, color = TextMain)
             Spacer(Modifier.height(8.dp))
             Text(
                 message.ifBlank { "扫描本机与 U 盘中的歌曲和歌单" },
