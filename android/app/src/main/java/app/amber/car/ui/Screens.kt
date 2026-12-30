@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,7 +57,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -229,6 +232,31 @@ fun ScanScreen(message: String) {
     }
 }
 
+/** Vivid Kugou-style gradient cards used on the home page. */
+private val HomeCardPalette: List<Pair<Color, Color>> = listOf(
+    Color(0xFFF2545B) to Color(0xFFFF8A5B), // 珊瑚红
+    Color(0xFF3F8CFF) to Color(0xFF38C6F4), // 晴空蓝
+    Color(0xFF8B5CF6) to Color(0xFFC471F5), // 葡萄紫
+    Color(0xFF5B6CFF) to Color(0xFF8E9BFF), // 靛蓝
+    Color(0xFF1FB86B) to Color(0xFF7BE495), // 青草绿
+    Color(0xFFFF9F43) to Color(0xFFFFD166), // 暖阳橙
+    Color(0xFF12B5A5) to Color(0xFF5EEAD4), // 薄荷青
+)
+
+private data class HomeAction(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val tint: Color,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Home page (left column on wide screens, full page on phones / portrait): a Kugou-style
+ * "我的" card layout — a grid of coloured music cards (全部歌曲 / 新建歌单 / 每个歌单) followed by
+ * a grid of "更多操作" cards (重新扫描 / 导入歌单 / 音效·皮肤 / 存储与扫描 / 授权激活).
+ */
 @Composable
 fun Sidebar(
     playlists: List<Playlist>,
@@ -249,25 +277,87 @@ fun Sidebar(
     val tv = LocalTvMode.current
     val initialFocus = remember { FocusRequester() }
     var initialFocusDone by rememberSaveable { mutableStateOf(false) }
-    // On TV / projectors, land D-pad focus on the selected playlist as soon as the list exists.
+    val selectedExists = selectedId != null && playlists.any { it.id == selectedId }
+    // On TV / projectors, land D-pad focus on the selected card as soon as the library exists.
     LaunchedEffect(tv, playlists.size, selectedId) {
-        if (tv && !initialFocusDone && playlists.any { it.id == selectedId }) {
+        if (tv && !initialFocusDone && selectedExists) {
             delay(200)
             runCatching { initialFocus.requestFocus() }
             initialFocusDone = true
         }
     }
-    // One scrollable list for the whole sidebar: on small-height projector screens (dense TV
-    // density + 1.25x TV font scale) the fixed top controls used to leave the playlist list only a
-    // sliver, clipping 「全部歌曲」 against the player bar. Everything scrolls now, with bottom
-    // padding so the last row stays fully above the bar.
+    val allPlaylist = playlists.firstOrNull { it.id == Playlist.ID_ALL }
+    val playlistRows = playlists.filter { it.id != Playlist.ID_ALL }.chunked(2)
+    val actions = buildList {
+        add(
+            HomeAction(
+                title = "重新扫描",
+                subtitle = if (loading) "正在扫描…" else "扫描本机与 U 盘",
+                icon = AppIcons.Refresh,
+                tint = Amber,
+                enabled = !loading,
+                onClick = onRescan,
+            ),
+        )
+        if (onImport != null) {
+            add(
+                HomeAction(
+                    title = "导入歌单",
+                    subtitle = if (proUnlocked) "从 .m3u8 导入" else "专业版功能",
+                    icon = AppIcons.Import,
+                    tint = Color(0xFF3F8CFF),
+                    onClick = onImport,
+                ),
+            )
+        }
+        add(
+            HomeAction(
+                title = "音效 · 皮肤",
+                subtitle = "15 种音效 · 6 套皮肤",
+                icon = AppIcons.Tune,
+                tint = Color(0xFF8B5CF6),
+                onClick = onOpenSettings,
+            ),
+        )
+        if (onOpenStorage != null) {
+            add(
+                HomeAction(
+                    title = "存储与扫描",
+                    subtitle = "U 盘 · 权限 · 诊断",
+                    icon = AppIcons.Storage,
+                    tint = Color(0xFF1FB86B),
+                    onClick = onOpenStorage,
+                ),
+            )
+        }
+        if (onOpenLicense != null) {
+            add(
+                HomeAction(
+                    title = "授权激活",
+                    subtitle = licenseLabel?.substringAfter(" · ", "本地激活") ?: "本地激活",
+                    icon = AppIcons.Key,
+                    tint = Color(0xFFFF9F43),
+                    onClick = onOpenLicense,
+                ),
+            )
+        }
+    }
+    val actionRows = actions.chunked(2)
+
     LazyColumn(
         modifier = modifier.background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(top = 10.dp, bottom = 12.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
     ) {
         item(key = "header") {
-            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(42.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painterResource(R.mipmap.ic_launcher),
+                    contentDescription = null,
+                    modifier = Modifier.size(42.dp),
+                )
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("琥珀 Amber", style = MaterialTheme.typography.titleLarge, color = TextMain)
@@ -275,91 +365,101 @@ fun Sidebar(
                 }
             }
         }
-        item(key = "gap1") { Spacer(Modifier.height(10.dp)) }
-        item(key = "new_rescan") {
+        item(key = "music_head") {
+            HomeSectionHeader(
+                title = "我的音乐",
+                trailing = "共 ${allPlaylist?.tracks?.size ?: 0} 首",
+            )
+        }
+        item(key = "music_fixed") {
             Row(
-                Modifier.padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SidebarAction(
-                    label = "新建歌单",
-                    primary = true,
+                HomeMusicCard(
+                    title = "全部歌曲",
+                    subtitle = "${allPlaylist?.tracks?.size ?: 0} 首",
+                    icon = AppIcons.MusicNote,
+                    colors = listOf(Color(0xFFF2545B), Color(0xFFFF8A5B)),
+                    textColor = Color.White,
+                    selected = selectedId == Playlist.ID_ALL,
+                    playing = player.queuePlaylistId == Playlist.ID_ALL && player.isPlaying,
+                    onClick = { onSelect(Playlist.ID_ALL) },
+                    focusRequester = if (selectedId == Playlist.ID_ALL) initialFocus else null,
+                    modifier = Modifier.weight(1f),
+                )
+                HomeMusicCard(
+                    title = "新建歌单",
+                    subtitle = "创建自己的歌单",
+                    icon = AppIcons.Plus,
+                    colors = listOf(Amber, AmberBright),
+                    textColor = OnAccent,
+                    selected = false,
+                    playing = false,
                     onClick = onCreate,
                     modifier = Modifier.weight(1f),
                 )
-                SidebarAction(
-                    label = if (loading) "扫描中…" else "重新扫描",
-                    enabled = !loading,
-                    onClick = onRescan,
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
-        if (onImport != null) {
-            item(key = "import") {
-                Spacer(Modifier.height(6.dp))
-                SidebarAction(
-                    label = if (proUnlocked) "导入歌单 (.m3u8)" else "导入歌单 · 专业版",
-                    onClick = onImport,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                )
-            }
-        }
-        item(key = "settings") {
-            Spacer(Modifier.height(6.dp))
-            SidebarAction(
-                label = "音效 · 皮肤",
-                onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            )
-        }
-        if (onOpenStorage != null) {
-            item(key = "storage") {
-                Spacer(Modifier.height(6.dp))
-                SidebarAction(
-                    label = "存储与扫描",
-                    onClick = onOpenStorage,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                )
-            }
-        }
-        if (onOpenLicense != null) {
-            item(key = "license") {
-                Spacer(Modifier.height(6.dp))
-                SidebarAction(
-                    label = licenseLabel ?: "授权激活",
-                    onClick = onOpenLicense,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                )
-            }
-        }
-        item(key = "playlists_head") {
-            Spacer(Modifier.height(10.dp))
+        itemsIndexed(
+            playlistRows,
+            key = { _, row -> row.joinToString("|") { it.id } },
+        ) { rowIndex, row ->
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("我的歌单", color = TextDim, fontSize = 12.sp, letterSpacing = 1.2.sp)
-                Spacer(Modifier.weight(1f))
-                Text("${playlists.size} 个", color = TextDim, fontSize = 12.sp)
+                row.forEachIndexed { column, p ->
+                    val (c1, c2) = HomeCardPalette[(rowIndex * 2 + column + 1) % HomeCardPalette.size]
+                    HomeMusicCard(
+                        title = p.name,
+                        subtitle = "${p.tracks.size} 首 · " + when (p.kind) {
+                            PlaylistKind.USER -> "自建歌单"
+                            PlaylistKind.M3U -> "U 盘歌单"
+                            else -> "歌单"
+                        },
+                        icon = if (p.kind == PlaylistKind.M3U) AppIcons.Folder else AppIcons.Playlist,
+                        colors = listOf(c1, c2),
+                        textColor = Color.White,
+                        selected = p.id == selectedId,
+                        playing = p.id == player.queuePlaylistId && player.isPlaying,
+                        onClick = { onSelect(p.id) },
+                        focusRequester = if (p.id == selectedId) initialFocus else null,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.height(4.dp))
         }
-        items(playlists, key = { it.id }) { p ->
-            Box(Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
-                SidebarPlaylistRow(
-                    playlist = p,
-                    selected = p.id == selectedId,
-                    playing = p.id == player.queuePlaylistId && player.isPlaying,
-                    onClick = { onSelect(p.id) },
-                    focusRequester = if (p.id == selectedId) initialFocus else null,
-                )
+        item(key = "actions_head") {
+            HomeSectionHeader(title = "更多操作")
+        }
+        itemsIndexed(
+            actionRows,
+            key = { _, row -> row.joinToString("|") { it.title } },
+        ) { _, row ->
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                row.forEach { a ->
+                    HomeActionCard(
+                        title = a.title,
+                        subtitle = a.subtitle,
+                        icon = a.icon,
+                        tint = a.tint,
+                        enabled = a.enabled,
+                        onClick = a.onClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
         if (loading) {
             item(key = "loading") {
                 Row(
-                    Modifier.padding(horizontal = 24.dp, vertical = 10.dp),
+                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(color = Amber, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -372,102 +472,166 @@ fun Sidebar(
 }
 
 @Composable
-private fun SidebarAction(
-    label: String,
+private fun HomeSectionHeader(title: String, trailing: String? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        if (trailing != null) {
+            Text(trailing, color = TextDim, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun HomeMusicCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    colors: List<Color>,
+    textColor: Color,
+    selected: Boolean,
+    playing: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    primary: Boolean = false,
-    enabled: Boolean = true,
+    focusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = shape,
-        color = when {
-            focused -> if (primary) AmberBright else Surface2
-            primary -> Amber
-            else -> Surface2
-        },
-        border = when {
-            focused -> BorderStroke(2.dp, if (primary) TextMain else Amber)
-            primary -> null
-            else -> BorderStroke(1.dp, Hairline)
-        },
-        modifier = modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                color = when {
-                    !enabled -> TextDim
-                    primary -> OnAccent
-                    else -> TextMain
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier = modifier
+            .height(106.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(colors))
+            .border(
+                width = when {
+                    focused -> 3.dp
+                    selected -> 2.dp
+                    else -> 1.dp
                 },
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = when {
+                    focused -> TextMain
+                    selected -> Color.White.copy(alpha = 0.92f)
+                    else -> Color.White.copy(alpha = 0.10f)
+                },
+                shape = shape,
+            )
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick),
+    ) {
+        // Decorative translucent blobs (like the Kugou card corner motif).
+        Box(
+            Modifier.align(Alignment.BottomEnd).offset(x = 26.dp, y = 30.dp).size(92.dp)
+                .clip(CircleShape).background(Color.White.copy(alpha = 0.14f)),
+        )
+        Box(
+            Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-28).dp).size(60.dp)
+                .clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
+        )
+        Column(Modifier.fillMaxSize().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(28.dp).clip(RoundedCornerShape(9.dp))
+                        .background(Color.White.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                if (selected || playing) {
+                    Box(
+                        Modifier.size(22.dp).clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.26f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (playing) AppIcons.Play else AppIcons.Check,
+                            contentDescription = if (playing) "正在播放" else "当前选中",
+                            tint = textColor,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                title,
+                color = textColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                color = textColor.copy(alpha = 0.84f),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
 @Composable
-private fun SidebarPlaylistRow(
-    playlist: Playlist,
-    selected: Boolean,
-    playing: Boolean,
+private fun HomeActionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    tint: Color,
+    enabled: Boolean,
     onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
-    Surface(
-        onClick = onClick,
-        shape = shape,
-        color = when {
-            focused -> FocusBg
-            selected -> AmberSoft.copy(alpha = 0.55f)
-            else -> Color.Transparent
-        },
-        border = if (focused) BorderStroke(2.dp, Amber) else null,
-        modifier = Modifier
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .fillMaxWidth()
-            .height(64.dp)
-            .onFocusChanged { focused = it.isFocused },
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.width(4.dp).height(28.dp).clip(RoundedCornerShape(2.dp))
-                    .background(if (selected) Amber else Color.Transparent),
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .height(106.dp)
+            .clip(shape)
+            .background(if (focused) FocusBg else Surface1)
+            .border(
+                width = if (focused) 2.dp else 1.dp,
+                color = if (focused) Amber else Hairline,
+                shape = shape,
             )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    playlist.name,
-                    fontSize = 17.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) TextMain else TextMain.copy(alpha = 0.92f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "${playlist.subtitle} · ${playlist.tracks.size} 首",
-                    fontSize = 12.sp,
-                    color = TextDim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (playing) {
-                Icon(AppIcons.Play, contentDescription = "正在播放", tint = Amber, modifier = Modifier.size(16.dp))
-            }
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(12.dp),
+    ) {
+        Box(
+            Modifier.size(32.dp).clip(CircleShape)
+                .background(tint.copy(alpha = if (enabled) 0.18f else 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (enabled) tint else TextDim.copy(alpha = 0.45f),
+                modifier = Modifier.size(17.dp),
+            )
         }
+        Spacer(Modifier.weight(1f))
+        Text(
+            title,
+            color = if (enabled) TextMain else TextDim,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            subtitle,
+            color = TextDim,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

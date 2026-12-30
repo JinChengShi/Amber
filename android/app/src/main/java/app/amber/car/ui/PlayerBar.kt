@@ -131,17 +131,7 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
                         }
                     }
                     Spacer(Modifier.width(12.dp))
-                    val modeLabel = when {
-                        player.shuffle -> "随机播放"
-                        player.repeatMode == Player.REPEAT_MODE_ONE -> "单曲循环"
-                        player.repeatMode == Player.REPEAT_MODE_ALL -> "列表循环"
-                        else -> "顺序播放"
-                    }
-                    TogglePill(
-                        label = modeLabel,
-                        active = player.shuffle || player.repeatMode != Player.REPEAT_MODE_OFF,
-                        onClick = vm::cyclePlayMode,
-                    )
+                    PlayModeButton(player = player, size = 46.dp, onClick = vm::cyclePlayMode, glass = false)
                     Spacer(Modifier.width(10.dp))
                     TransportButton(AppIcons.SkipPrevious, "上一首", 54.dp, hasTrack, vm::skipPrevious)
                     Spacer(Modifier.width(2.dp))
@@ -220,39 +210,6 @@ private fun PlayPauseButton(player: PlayerUiState, onClick: () -> Unit) {
                     tint = OnAccent,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun TogglePill(label: String, active: Boolean, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = when {
-            focused -> Surface2
-            active -> AmberSoft
-            else -> Color.Transparent
-        },
-        border = BorderStroke(
-            if (focused) 2.dp else 1.dp,
-            when {
-                focused -> if (active) TextMain else Amber
-                active -> Amber.copy(alpha = 0.7f)
-                else -> Hairline
-            },
-        ),
-        modifier = Modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
-    ) {
-        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (active) Amber else TextDim,
-                maxLines = 1,
-            )
         }
     }
 }

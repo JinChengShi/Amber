@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -179,6 +180,18 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         delay(220)
         runCatching { playFocus.requestFocus() }
     }
+    // Icon-only mode button: show the resulting mode as a short notice after each tap so the
+    // current mode is still obvious without a text label.
+    val onCycleMode = {
+        val next = when {
+            player.shuffle -> "顺序播放"
+            player.repeatMode == Player.REPEAT_MODE_OFF -> "列表循环"
+            player.repeatMode == Player.REPEAT_MODE_ALL -> "单曲循环"
+            else -> "随机播放"
+        }
+        vm.cyclePlayMode()
+        notice = next
+    }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
         // Dynamic backdrop: colour wash from the cover + enlarged blurred copy + dark gradient.
@@ -228,6 +241,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     playFocus = playFocus,
                     onBack = onBack,
                     onOpenQueue = { showQueue = true },
+                    onCycleMode = onCycleMode,
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
                     onRetry = { retry++ },
                     vm = vm,
@@ -245,6 +259,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     playFocus = playFocus,
                     onBack = onBack,
                     onOpenQueue = { showQueue = true },
+                    onCycleMode = onCycleMode,
                     onAddToPlaylist = { currentTrack?.let { addTarget = it } },
                     onRetry = { retry++ },
                     vm = vm,
@@ -287,7 +302,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                 shape = CircleShape,
                 color = Surface2.copy(alpha = 0.96f),
                 border = BorderStroke(1.dp, Amber.copy(alpha = 0.65f)),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 126.dp),
             ) {
                 Text(
                     text,
@@ -327,6 +342,7 @@ private fun WidePlayer(
     playFocus: FocusRequester,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
+    onCycleMode: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
@@ -373,6 +389,7 @@ private fun WidePlayer(
                         player = player,
                         vm = vm,
                         playFocus = playFocus,
+                        onCycleMode = onCycleMode,
                         onAddToPlaylist = onAddToPlaylist,
                         hasTrack = hasTrack,
                     )
@@ -406,6 +423,7 @@ private fun CompactPlayer(
     playFocus: FocusRequester,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
+    onCycleMode: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onRetry: () -> Unit,
     vm: PlayerViewModel,
@@ -453,6 +471,7 @@ private fun CompactPlayer(
             player = player,
             vm = vm,
             playFocus = playFocus,
+            onCycleMode = onCycleMode,
             onAddToPlaylist = onAddToPlaylist,
             hasTrack = hasTrack,
             compact = true,
@@ -680,25 +699,17 @@ private fun ControlsRow(
     player: PlayerUiState,
     vm: PlayerViewModel,
     playFocus: FocusRequester,
+    onCycleMode: () -> Unit,
     onAddToPlaylist: () -> Unit,
     hasTrack: Boolean,
     compact: Boolean = false,
 ) {
-    val modeLabel = when {
-        player.shuffle -> "随机播放"
-        player.repeatMode == Player.REPEAT_MODE_ONE -> "单曲循环"
-        player.repeatMode == Player.REPEAT_MODE_ALL -> "列表循环"
-        else -> "顺序播放"
-    }
+    val sideSize = if (compact) 42.dp else 46.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        ModeChip(
-            label = modeLabel,
-            active = player.shuffle || player.repeatMode != Player.REPEAT_MODE_OFF,
-            onClick = vm::cyclePlayMode,
-        )
+        PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
         Spacer(Modifier.weight(1f))
         BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 46.dp else 50.dp, hasTrack, vm::skipPrevious)
         Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
@@ -711,7 +722,7 @@ private fun ControlsRow(
         Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
         BigTransportButton(AppIcons.SkipNext, "下一首", if (compact) 46.dp else 50.dp, hasTrack, vm::skipNext)
         Spacer(Modifier.weight(1f))
-        AddToPlaylistChip(enabled = hasTrack, compact = compact, onClick = onAddToPlaylist)
+        AddToPlaylistIconButton(enabled = hasTrack, size = sideSize, onClick = onAddToPlaylist)
     }
 }
 
@@ -731,60 +742,102 @@ private fun CircleButton(label: String, description: String, size: Dp, onClick: 
     }
 }
 
+/**
+ * Icon-only play-mode button (order / repeat-all / repeat-one / shuffle).
+ * [glass] = true draws the translucent circle used on the expanded player backdrop;
+ * false draws the flat pill used in the bottom player bar.
+ */
 @Composable
-private fun ModeChip(label: String, active: Boolean, onClick: () -> Unit) {
+fun PlayModeButton(
+    player: PlayerUiState,
+    size: Dp,
+    onClick: () -> Unit,
+    glass: Boolean = true,
+) {
     var focused by remember { mutableStateOf(false) }
+    val icon: ImageVector
+    val label: String
+    when {
+        player.shuffle -> {
+            icon = AppIcons.Shuffle
+            label = "随机播放"
+        }
+        player.repeatMode == Player.REPEAT_MODE_ONE -> {
+            icon = AppIcons.RepeatOne
+            label = "单曲循环"
+        }
+        player.repeatMode == Player.REPEAT_MODE_ALL -> {
+            icon = AppIcons.Repeat
+            label = "列表循环"
+        }
+        else -> {
+            icon = AppIcons.OrderPlay
+            label = "顺序播放"
+        }
+    }
+    val active = player.shuffle || player.repeatMode != Player.REPEAT_MODE_OFF
+    val shape = if (glass) CircleShape else RoundedCornerShape(12.dp)
+    val bg = when {
+        glass -> when {
+            focused -> FocusBg
+            active -> Amber.copy(alpha = 0.20f)
+            else -> Color.White.copy(alpha = 0.06f)
+        }
+        else -> when {
+            focused -> Surface2
+            active -> AmberSoft
+            else -> Color.Transparent
+        }
+    }
+    val borderColor = when {
+        focused -> if (active) TextMain else Amber
+        active -> Amber.copy(alpha = if (glass) 0.70f else 0.7f)
+        else -> if (glass) Color.White.copy(alpha = 0.14f) else Hairline
+    }
+    val tint = when {
+        active -> Amber
+        glass -> TextMain.copy(alpha = 0.82f)
+        else -> TextDim
+    }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = when {
-            focused -> FocusBg
-            active -> Amber.copy(alpha = 0.18f)
-            else -> Color.White.copy(alpha = 0.06f)
-        },
-        border = BorderStroke(
-            if (focused) 2.dp else 1.dp,
-            when {
-                focused -> if (active) TextMain else Amber
-                active -> Amber.copy(alpha = 0.65f)
-                else -> Color.White.copy(alpha = 0.12f)
-            },
-        ),
-        modifier = Modifier.height(40.dp).onFocusChanged { focused = it.isFocused },
+        shape = shape,
+        color = bg,
+        border = BorderStroke(if (focused) 2.dp else 1.dp, borderColor),
+        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
     ) {
-        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (active) Amber else TextMain.copy(alpha = 0.72f),
-                maxLines = 1,
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = "播放模式：$label",
+                tint = tint,
+                modifier = Modifier.size(size * 0.48f),
             )
         }
     }
 }
 
+/** Icon-only "add to playlist" button. */
 @Composable
-private fun AddToPlaylistChip(enabled: Boolean, compact: Boolean, onClick: () -> Unit) {
+private fun AddToPlaylistIconButton(enabled: Boolean, size: Dp, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = CircleShape,
         color = if (focused) FocusBg else Color.White.copy(alpha = 0.06f),
         border = BorderStroke(
             if (focused) 2.dp else 1.dp,
-            if (focused) Amber else Color.White.copy(alpha = 0.12f),
+            if (focused) Amber else Color.White.copy(alpha = 0.14f),
         ),
-        modifier = Modifier.height(40.dp).onFocusChanged { focused = it.isFocused },
+        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
     ) {
-        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-            Text(
-                if (compact) "＋ 歌单" else "＋ 添加到歌单",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) TextMain else TextDim.copy(alpha = 0.5f),
-                maxLines = 1,
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = AppIcons.PlaylistAdd,
+                contentDescription = "添加到歌单",
+                tint = if (enabled) TextMain.copy(alpha = 0.86f) else TextDim.copy(alpha = 0.45f),
+                modifier = Modifier.size(size * 0.50f),
             )
         }
     }

@@ -393,7 +393,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                 androidx.compose.foundation.layout.BoxWithConstraints(
                     Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    val wide = maxWidth >= 640.dp
+                    val wide = maxWidth >= 680.dp
                     val detail: @Composable (Boolean, Modifier) -> Unit = { showBack, modifier ->
                         DetailPane(
                             playlist = selected,
@@ -443,7 +443,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     showLicense = true
                                 },
                                 licenseLabel = "授权激活 · ${license.shortLabel}",
-                                modifier = Modifier.width(300.dp).fillMaxHeight(),
+                                modifier = Modifier.width(340.dp).fillMaxHeight(),
                             )
                             VerticalDivider(color = Hairline)
                             detail(false, Modifier.weight(1f).fillMaxHeight())
