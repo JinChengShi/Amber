@@ -59,6 +59,40 @@ class DirectoryGroupsTest {
     }
 
     @Test
+    fun safContentUrisKeepRelativeFolderPaths() {
+        val tracks = listOf(
+            Track(
+                path = "content://com.android.externalstorage.documents/tree/1/tree/1/document/1%3A%E9%9F%B3%E4%B9%90%2F%E5%88%80%E9%83%8E",
+                title = "冲动的惩罚",
+                fileName = "冲动的惩罚.mp3",
+                directory = "音乐/刀郎",
+            ),
+            Track(
+                path = "content://com.android.externalstorage.documents/tree/1/tree/1/document/1%3A%E9%9F%B3%E4%B9%90%2F%E5%88%80%E9%83%8E",
+                title = "2002年的第一场雪",
+                fileName = "2002年的第一场雪.mp3",
+                directory = "音乐/刀郎",
+            ),
+            Track(
+                path = "content://com.android.externalstorage.documents/tree/1/tree/1/document/1%3A%E9%9F%B3%E4%B9%90%2F%E5%8D%95%E6%9B%B2%E5%BE%AA%E7%8E%AF",
+                title = "晴天",
+                fileName = "晴天.mp3",
+                directory = "音乐/单曲循环",
+            ),
+        )
+        val dirs = DirectoryGroups.directories(tracks)
+        assertEquals(2, dirs.size)
+        assertEquals("刀郎", dirs[0].name)
+        assertEquals(2, dirs[0].tracks.size)
+        assertEquals("音乐/刀郎", dirs[0].displayPath)
+        assertEquals("单曲循环", dirs[1].name)
+        // Opening a SAF folder builds a playlist id that survives a playback session restore.
+        val playlist = DirectoryGroups.playlistFor(dirs[0])
+        assertEquals("dir:音乐/刀郎", playlist.id)
+        assertEquals(2, DirectoryGroups.groupPlaylist(playlist.id, tracks)!!.tracks.size)
+    }
+
+    @Test
     fun buildsAndRestoresDirectoryPlaylists() {
         val tracks = listOf(
             track("/storage/emulated/0/Music/Jay", "稻香"),

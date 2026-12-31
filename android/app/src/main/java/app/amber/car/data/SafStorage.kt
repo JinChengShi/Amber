@@ -112,10 +112,13 @@ object SafStorage {
             var error: String? = null
             try {
                 val rootId = DocumentsContract.getTreeDocumentId(uri)
-                val queue = ArrayDeque<Pair<String, Int>>()
-                queue.add(rootId to 0)
+                // Relative folder path kept on every track so the 目录 page can list the
+                // folders inside the granted tree (e.g. 「音乐/刀郎」) instead of one 媒体库 bucket.
+                val rootLabel = label.ifBlank { "已选文件夹" }
+                val queue = ArrayDeque<Triple<String, Int, String>>()
+                queue.add(Triple(rootId, 0, rootLabel))
                 while (queue.isNotEmpty() && docsVisited < MAX_DOCS) {
-                    val (docId, depth) = queue.removeFirst()
+                    val (docId, depth, dirPath) = queue.removeFirst()
                     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(uri, docId)
                     val cursor = runCatching {
                         resolver.query(childrenUri, projection, null, null, null)
@@ -139,7 +142,7 @@ object SafStorage {
                                 if (depth < MAX_DEPTH && name.isNotEmpty() && !name.startsWith(".") &&
                                     name.lowercase() !in SKIP_DIRS
                                 ) {
-                                    queue.add(id to depth + 1)
+                                    queue.add(Triple(id, depth + 1, "$dirPath/$name"))
                                 }
                                 continue
                             }
@@ -153,6 +156,7 @@ object SafStorage {
                                         path = docUri.toString(),
                                         title = TrackTitles.fallbackTitle(name),
                                         fileName = name,
+                                        directory = dirPath,
                                     ),
                                 )
                                 treeAudio++
