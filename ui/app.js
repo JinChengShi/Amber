@@ -1742,12 +1742,12 @@ async function viewGenres() {
 
 function viewPlaylists() {
   if (!S.playlists.length) {
-    return `${emptyState({ ic: 'queue', title: '还没有自己的歌单', text: '把不同心情的歌收进不同的歌单——它们只是索引，不会复制或移动你的音频文件。也可以导入之前导出的 M3U8 / JSON / CSV 歌单列表，或把「已喜欢」等全部歌单一次导出。', actions: `<button class="btn primary lg" data-action="new-playlist">${icon('plus', 18)} 新建歌单</button><button class="btn soft lg" data-action="import-playlist">${icon('import', 18)} 导入歌单</button><button class="btn soft lg" data-action="export-all-playlists">${icon('export', 18)} 导出歌单</button><button class="btn ghost lg" data-action="nav" data-nav="albums">去曲库逛逛</button>` })}`;
+    return `${emptyState({ ic: 'queue', title: '还没有自己的歌单', text: '把不同心情的歌收进不同的歌单——它们只是索引，不会复制或移动你的音频文件。也可以导入之前导出的 M3U8 / JSON / CSV 歌单列表，或把「已喜欢」等全部歌单一次导出。', actions: `<button class="btn primary lg icon-only" data-action="new-playlist" title="新建歌单" aria-label="新建歌单">${icon('plus', 18)}</button><button class="btn soft lg icon-only" data-action="import-playlist" title="导入歌单" aria-label="导入歌单">${icon('import', 18)}</button><button class="btn soft lg icon-only" data-action="export-all-playlists" title="导出歌单" aria-label="导出歌单">${icon('export', 18)}</button><button class="btn ghost lg" data-action="nav" data-nav="albums">去曲库逛逛</button>` })}`;
   }
   return `<div class="toolbar"><div class="toolbar-left">
-      <button class="btn primary sm" data-action="new-playlist">${icon('plus', 15)} 新建歌单</button>
-      <button class="btn soft sm" data-action="import-playlist">${icon('import', 15)} 导入歌单</button>
-      <button class="btn soft sm" data-action="export-all-playlists" title="把「已喜欢」和全部歌单各导出为一个歌单列表文件">${icon('export', 15)} 导出歌单</button>
+      <button class="btn primary sm icon-only" data-action="new-playlist" title="新建歌单" aria-label="新建歌单">${icon('plus', 16)}</button>
+      <button class="btn soft sm icon-only" data-action="import-playlist" title="导入歌单" aria-label="导入歌单">${icon('import', 16)}</button>
+      <button class="btn soft sm icon-only" data-action="export-all-playlists" title="导出歌单：把「已喜欢」和全部歌单各导出为一个歌单列表文件" aria-label="导出歌单">${icon('export', 16)}</button>
     </div><div class="toolbar-right" style="color:var(--text3);font-size:12px">${S.playlists.length} 个歌单 · 支持拖入 M3U8 / M3U / JSON / CSV 文件</div></div>
     <div class="pl-grid">${S.playlists
       .map(

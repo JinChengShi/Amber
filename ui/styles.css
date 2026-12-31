@@ -1615,6 +1615,14 @@ a {
   opacity: 0.45;
   pointer-events: none;
 }
+.btn.icon-only {
+  padding: 0;
+  width: 30px;
+  gap: 0;
+}
+.btn.icon-only.lg {
+  width: 44px;
+}
 
 .icon-btn {
   display: inline-flex;

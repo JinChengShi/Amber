@@ -898,22 +898,15 @@ private fun LyricsRefreshChip(onClick: () -> Unit) {
         ),
         modifier = Modifier.height(28.dp).onFocusChanged { focused = it.isFocused },
     ) {
-        Row(
-            Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            Modifier.padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 AppIcons.Refresh,
-                contentDescription = null,
+                contentDescription = "更新歌词源",
                 tint = if (focused) Amber else TextMain.copy(alpha = 0.72f),
-                modifier = Modifier.size(13.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                "更新",
-                color = if (focused) Amber else TextMain.copy(alpha = 0.72f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                modifier = Modifier.size(14.dp),
             )
         }
     }

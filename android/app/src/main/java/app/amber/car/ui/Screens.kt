@@ -114,9 +114,9 @@ fun PermissionScreen(
         ) {
             Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(56.dp))
             Spacer(Modifier.height(8.dp))
-            Text("琥珀 Amber · 车机 / 电视版", style = MaterialTheme.typography.headlineSmall, color = TextMain)
+            Text("琥珀 Amber · 手机 / 平板 / 车机 / 电视版", style = MaterialTheme.typography.headlineSmall, color = TextMain)
             Spacer(Modifier.height(2.dp))
-            Text("把歌单放进电视、投影或车上，稳定地放歌", color = TextDim, fontSize = 16.sp)
+            Text("把歌单放进手机、平板、电视、投影或车上，稳定地放歌", color = TextDim, fontSize = 16.sp)
             Spacer(Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),

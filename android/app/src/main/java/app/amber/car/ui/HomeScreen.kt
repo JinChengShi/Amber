@@ -168,7 +168,7 @@ fun HomeScreen(
         ),
         HomeCardSpec(
             title = "关于",
-            subtitle = "版本 ${versionName.ifBlank { "0.4.23" }} · Amber",
+            subtitle = "版本 ${versionName.ifBlank { "0.4.24" }} · Amber",
             icon = AppIcons.Info,
             tint = Color(0xFF4FB3D9),
             onClick = onOpenAbout,
@@ -214,7 +214,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text("琥珀 Amber", style = MaterialTheme.typography.titleMedium, color = TextMain)
-                        Text("车机 · 电视 · 投影", color = Amber, fontSize = 11.sp, letterSpacing = 1.sp)
+                        Text("手机 · 平板 · 车机 · 电视 · 投影", color = Amber, fontSize = 11.sp, letterSpacing = 1.sp)
                     }
                 }
             }
@@ -488,6 +488,42 @@ internal fun HubPillButton(
     }
 }
 
+/** Compact icon-only action button used at the top of the playlist hub (新建 / 导入 / 导出). */
+@Composable
+private fun HubIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    primary: Boolean = false,
+    amberAccent: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            primary -> Amber
+            focused -> FocusBg
+            else -> Surface2
+        },
+        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Amber else Hairline),
+        modifier = Modifier.size(48.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = when {
+                    primary -> OnAccent
+                    amberAccent -> Amber
+                    else -> TextMain
+                },
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
 /**
  * 歌单 second-level page: lists self-created and U-disk / imported playlists, with 新建歌单,
  * 导入歌单 and 导出歌单 (exports every playlist plus 我喜欢) actions at the top and a per-playlist
@@ -532,29 +568,27 @@ fun PlaylistHubScreen(
                 )
             }
         }
-        FlowRow(
+        Row(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Button(
+            HubIconButton(
+                icon = AppIcons.Plus,
+                description = "新建歌单",
+                primary = true,
                 onClick = onCreate,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 18.dp),
-                modifier = Modifier.height(48.dp).focusRing(RoundedCornerShape(14.dp), color = TextMain),
-            ) {
-                Icon(AppIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("新建歌单", fontSize = 15.sp)
-            }
-            HubPillButton(
-                label = if (proUnlocked) "导入歌单" else "导入歌单 · 专业版",
-                accent = if (proUnlocked) TextMain else Amber,
+            )
+            HubIconButton(
+                icon = AppIcons.Import,
+                description = if (proUnlocked) "导入歌单" else "导入歌单（专业版）",
+                amberAccent = !proUnlocked,
                 onClick = onImport,
             )
-            HubPillButton(
-                label = if (proUnlocked) "导出歌单" else "导出歌单 · 专业版",
-                accent = if (proUnlocked) TextMain else Amber,
+            HubIconButton(
+                icon = AppIcons.Export,
+                description = if (proUnlocked) "导出歌单" else "导出歌单（专业版）",
+                amberAccent = !proUnlocked,
                 onClick = onExportAll,
             )
         }
@@ -575,7 +609,7 @@ fun PlaylistHubScreen(
                 Text("还没有歌单", style = MaterialTheme.typography.titleMedium, color = TextMain)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "点「新建歌单」创建自己的歌单，或点「导入歌单」从 .m3u8 文件导入（专业版功能）。",
+                    "点上方 ＋ 图标创建自己的歌单，或点导入图标从 .m3u8 文件导入（专业版功能）。",
                     color = TextDim,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,

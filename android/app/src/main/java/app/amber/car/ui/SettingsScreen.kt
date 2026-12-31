@@ -178,7 +178,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.23" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.24" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -190,7 +190,7 @@ fun AboutScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tvDpadScroll(scrollState)) {
         SettingsPageHeader(
             title = "关于",
-            subtitle = "琥珀 Amber · 车机 / 电视 / 投影本地音乐播放器",
+            subtitle = "琥珀 Amber · 手机 / 平板 / 车机 / 电视 / 投影本地音乐播放器",
             onBack = onBack,
             focusRequester = backFocus,
         )
@@ -211,14 +211,14 @@ fun AboutScreen(onBack: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text("琥珀 Amber", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(2.dp))
-                        Text("车机 · 电视 · 投影", color = Amber, fontSize = 13.sp, letterSpacing = 1.sp)
+                        Text("手机 · 平板 · 车机 · 电视 · 投影", color = Amber, fontSize = 13.sp, letterSpacing = 1.sp)
                         Spacer(Modifier.height(4.dp))
                         Text("版本 $versionName", color = TextDim, fontSize = 13.sp)
                     }
                 }
                 AboutInfoCard(
                     rows = listOf(
-                        "适用设备" to "Android 8.0 及以上的安卓车机、平板、电视与投影仪",
+                        "适用设备" to "Android 8.0 及以上的安卓手机、平板、车机、电视与投影仪",
                         "曲库与数据" to "曲库、自建歌单、我喜欢与最近播放只保存在本机；不移动、不删除音频文件",
                         "隐私" to "没有账号、没有广告、没有遥测；不会上传音频文件、文件路径或机器码",
                         "授权校验" to "许可证完全离线校验（Ed25519），激活码与 .lic 许可文件只保存在本机",
