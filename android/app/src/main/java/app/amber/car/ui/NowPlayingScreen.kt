@@ -731,9 +731,9 @@ private fun CompactPlayer(
                 idleSize = 15,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            Spacer(Modifier.height(4.dp))
-            ProgressRow(player = player, vm = vm)
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
+            ProgressRow(player = player, vm = vm, compact = true)
+            Spacer(Modifier.height(2.dp))
             ControlsRow(
                 player = player,
                 vm = vm,
@@ -1021,16 +1021,16 @@ private fun VinylDisc(
 }
 
 @Composable
-private fun ProgressRow(player: PlayerUiState, vm: PlayerViewModel) {
+private fun ProgressRow(player: PlayerUiState, vm: PlayerViewModel, compact: Boolean = false) {
     SeekBar(
         positionMs = player.positionMs,
         durationMs = player.durationMs,
         currentPath = player.currentPath,
         onSeek = { vm.seekTo(it) },
-        labelWidth = 44.dp,
+        labelWidth = if (compact) 40.dp else 44.dp,
         timeColor = TextMain.copy(alpha = 0.62f),
         inactiveTrack = Color.White.copy(alpha = 0.18f),
-        sliderHeight = 28.dp,
+        sliderHeight = if (compact) 24.dp else 28.dp,
     )
 }
 
@@ -1180,27 +1180,27 @@ private fun ControlsRow(
     hasTrack: Boolean,
     compact: Boolean = false,
 ) {
-    val sideSize = if (compact) 42.dp else 46.dp
+    val sideSize = if (compact) 36.dp else 46.dp
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
-            Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
+            Spacer(Modifier.width(if (compact) 4.dp else 8.dp))
             EffectsIconButton(active = effectsOn, size = sideSize, onClick = onOpenEffects)
         }
         Spacer(Modifier.weight(1f))
-        BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 46.dp else 50.dp, hasTrack, vm::skipPrevious)
-        Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
+        BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipPrevious)
+        Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
         PlayPauseBigButton(
             player = player,
             focusRequester = playFocus,
-            size = if (compact) 56.dp else 64.dp,
+            size = if (compact) 48.dp else 64.dp,
             onClick = vm::togglePlayPause,
         )
-        Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
-        BigTransportButton(AppIcons.SkipNext, "下一首", if (compact) 46.dp else 50.dp, hasTrack, vm::skipNext)
+        Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
+        BigTransportButton(AppIcons.SkipNext, "下一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipNext)
         Spacer(Modifier.weight(1f))
         AddToPlaylistIconButton(enabled = hasTrack, size = sideSize, onClick = onAddToPlaylist)
     }
