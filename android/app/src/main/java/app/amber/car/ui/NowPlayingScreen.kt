@@ -1914,6 +1914,18 @@ private fun EffectsDialog(
         ) {
             Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Amber emblem mirroring the desktop 音效 panel header (3D 丽音 glyph).
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Amber.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, Amber.copy(alpha = 0.30f)),
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            FxGlyph(id = "3d_plus", size = 26.dp)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             "选择音效",
@@ -1996,34 +2008,45 @@ private fun EffectOption(
         ),
         modifier = modifier.height(66.dp).onFocusChanged { focused = it.isFocused },
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    fx.name,
-                    color = if (selected) Amber else TextMain,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (selected) {
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = AppIcons.Check,
-                        contentDescription = "当前音效",
-                        tint = Amber,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                fx.desc,
-                color = TextMain.copy(alpha = 0.55f),
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FxGlyph(
+                id = fx.id,
+                size = 30.dp,
+                tint = if (selected) Amber else TextMain.copy(alpha = 0.72f),
             )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        fx.name,
+                        color = if (selected) Amber else TextMain,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (selected) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = AppIcons.Check,
+                            contentDescription = "当前音效",
+                            tint = Amber,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    fx.desc,
+                    color = TextMain.copy(alpha = 0.55f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

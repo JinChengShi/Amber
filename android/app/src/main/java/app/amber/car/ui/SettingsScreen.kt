@@ -178,7 +178,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.24" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.25" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -294,44 +294,62 @@ private fun EffectCard(
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) Amber else Hairline),
         modifier = modifier.fillMaxWidth().heightIn(min = 82.dp).focusRing(RoundedCornerShape(14.dp)),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    fx.name,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (selected) Amber else TextMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Same gold preset glyphs as the desktop 音效 picker (原声 is monochrome and tinted).
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) Amber.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                FxGlyph(
+                    id = fx.id,
+                    size = 32.dp,
+                    tint = if (selected) Amber else TextMain.copy(alpha = 0.72f),
                 )
-                if (fx.tag.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        fx.tag,
-                        color = Amber,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Amber.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (selected) {
-                    Text("✓", color = Amber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
             }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                fx.desc,
-                fontSize = 12.sp,
-                color = TextDim,
-                lineHeight = 17.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        fx.name,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (selected) Amber else TextMain,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (fx.tag.isNotBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            fx.tag,
+                            color = Amber,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Amber.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (selected) {
+                        Text("✓", color = Amber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    fx.desc,
+                    fontSize = 12.sp,
+                    color = TextDim,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
