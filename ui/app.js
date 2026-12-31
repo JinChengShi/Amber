@@ -3643,7 +3643,7 @@ function renderPlaybar() {
       <div class="pb-right">
         <span class="pb-badge" data-action="open-pro">${esc(shortOutput(p.output))}</span>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
-        <button class="icon-btn fx-btn ${fxActive() !== 'off' ? 'on' : ''}" data-action="open-effects" title="${fxActive() !== 'off' ? `音效：${esc(fxActiveInfo().name)}` : '音效'}" aria-haspopup="dialog">${icon('wave', 19)}${fxActive() !== 'off' ? '<span class="fx-dot"></span>' : ''}</button>
+        ${fxButtonHTML()}
         <button class="icon-btn fx-btn eq-btn ${S.eq.enabled ? 'on' : ''}" data-action="open-eq" title="${esc(eqHintText())}" aria-haspopup="dialog">${icon('sliders', 19)}${S.eq.enabled ? '<span class="fx-dot"></span>' : ''}</button>
       </div>`;
     return;
@@ -3688,7 +3688,7 @@ function renderPlaybar() {
       <div class="pb-right">
         <span class="pb-badge" data-action="open-pro" title="${esc(p.output ? `${p.output.device} · ${p.output.backend}` : '没有输出设备')}">${esc(shortOutput(p.output))}</span>
         <button class="icon-btn" data-action="open-queue" title="播放队列">${icon('queue', 19)}</button>
-        <button class="icon-btn fx-btn ${fxActive() !== 'off' ? 'on' : ''}" data-action="open-effects" title="${fxActive() !== 'off' ? `音效：${esc(fxActiveInfo().name)}` : '音效'}" aria-haspopup="dialog">${icon('wave', 19)}${fxActive() !== 'off' ? '<span class="fx-dot"></span>' : ''}</button>
+        ${fxButtonHTML()}
         <button class="icon-btn fx-btn eq-btn ${S.eq.enabled ? 'on' : ''}" data-action="open-eq" title="${esc(eqHintText())}" aria-haspopup="dialog">${icon('sliders', 19)}${S.eq.enabled ? '<span class="fx-dot"></span>' : ''}</button>
         <button class="icon-btn" data-action="toggle-mute" title="静音">${icon((p.volume ?? 0.8) === 0 ? 'mute' : 'volume', 19)}</button>
       <input class="vol-slider" type="range" min="0" max="1" step="0.01" value="${p.volume ?? 0.8}" style="--vol:${(p.volume ?? 0.8) * 100}%" aria-label="音量" />
@@ -3890,6 +3890,18 @@ function fxActiveInfo() {
   const id = fxActive();
   if (id === 'off') return { id: 'off', name: '原声', desc: '关闭全部处理，保持原始音质', tag: '' };
   return (fxCatalog || []).find((e) => e.id === id) || { id, name: id, desc: '', tag: '' };
+}
+
+/**
+ * Playbar sound-effect entry: a pill showing the active effect's name right next to the wave
+ * glyph (原声 when off, amber when on), so the user can tell which effect is applied without
+ * hovering for a tooltip.
+ */
+function fxButtonHTML() {
+  const on = fxActive() !== 'off';
+  const name = fxActiveInfo().name || '原声';
+  const tip = on ? `音效：${name}（点击更换）` : '音效：原声（点击选择音效）';
+  return `<button class="fx-pill ${on ? 'on' : ''}" data-action="open-effects" title="${esc(tip)}" aria-label="${esc(tip)}" aria-haspopup="dialog">${icon('wave', 15)}<span class="fx-pill-name">${esc(name)}</span></button>`;
 }
 
 function ensureFxCatalog() {

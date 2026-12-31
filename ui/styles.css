@@ -6908,6 +6908,72 @@ body.compact-mode .toasts {
   box-shadow: 0 0 7px var(--amber);
 }
 
+/* Playbar sound-effect pill: wave glyph + active effect name (原声 when off). */
+.fx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 132px;
+  transition: background 0.16s, color 0.16s, border-color 0.16s;
+}
+.fx-pill svg {
+  flex: none;
+  opacity: 0.85;
+}
+.fx-pill-name {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fx-pill:hover {
+  background: rgba(var(--text-rgb), 0.07);
+  color: var(--text);
+  border-color: var(--line-soft);
+}
+.fx-pill.on {
+  color: var(--amber-hover);
+  background: rgba(var(--amber-rgb), 0.13);
+  border-color: rgba(var(--amber-rgb), 0.38);
+}
+.fx-pill.on svg {
+  opacity: 1;
+}
+.fx-pill.on:hover {
+  background: rgba(var(--amber-rgb), 0.2);
+  border-color: rgba(var(--amber-rgb), 0.55);
+}
+@media (max-width: 1180px) {
+  .fx-pill {
+    padding: 0 8px 0 7px;
+    gap: 4px;
+    max-width: 104px;
+  }
+  .fx-pill-name {
+    max-width: 68px;
+  }
+}
+@media (max-width: 1120px) {
+  .fx-pill-name {
+    max-width: 54px;
+  }
+  .vol-slider {
+    width: 64px;
+  }
+}
+
 /* ---------------------------------------------------------------- equalizer (10-band EQ) */
 
 .eq-wrap {

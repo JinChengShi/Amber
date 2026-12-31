@@ -437,7 +437,7 @@ fun NowPlayingScreen(
                     onOpenQueue = { showQueue = true },
                     onCycleMode = onCycleMode,
                     onOpenEffects = { showEffects = true },
-                    effectsOn = SoundEffects.find(effectId)?.id != "off",
+                    effect = SoundEffects.find(effectId) ?: SoundEffects.OFF,
                     onAddToPlaylist = { currentTrack?.let { addTargets = listOf(it) } },
                     liked = liked,
                     onToggleLike = onToggleLike,
@@ -463,7 +463,7 @@ fun NowPlayingScreen(
                     onOpenQueue = { showQueue = true },
                     onCycleMode = onCycleMode,
                     onOpenEffects = { showEffects = true },
-                    effectsOn = SoundEffects.find(effectId)?.id != "off",
+                    effect = SoundEffects.find(effectId) ?: SoundEffects.OFF,
                     onAddToPlaylist = { currentTrack?.let { addTargets = listOf(it) } },
                     liked = liked,
                     onToggleLike = onToggleLike,
@@ -585,7 +585,7 @@ private fun WidePlayer(
     onOpenQueue: () -> Unit,
     onCycleMode: () -> Unit,
     onOpenEffects: () -> Unit,
-    effectsOn: Boolean,
+    effect: SoundEffectPreset,
     onAddToPlaylist: () -> Unit,
     liked: Boolean,
     onToggleLike: () -> Unit,
@@ -661,7 +661,7 @@ private fun WidePlayer(
             playFocus = playFocus,
             onCycleMode = onCycleMode,
             onOpenEffects = onOpenEffects,
-            effectsOn = effectsOn,
+            effect = effect,
             onAddToPlaylist = onAddToPlaylist,
             hasTrack = hasTrack,
         )
@@ -683,7 +683,7 @@ private fun CompactPlayer(
     onOpenQueue: () -> Unit,
     onCycleMode: () -> Unit,
     onOpenEffects: () -> Unit,
-    effectsOn: Boolean,
+    effect: SoundEffectPreset,
     onAddToPlaylist: () -> Unit,
     liked: Boolean,
     onToggleLike: () -> Unit,
@@ -753,7 +753,7 @@ private fun CompactPlayer(
                 playFocus = playFocus,
                 onCycleMode = onCycleMode,
                 onOpenEffects = onOpenEffects,
-                effectsOn = effectsOn,
+                effect = effect,
                 onAddToPlaylist = onAddToPlaylist,
                 hasTrack = hasTrack,
                 compact = true,
@@ -1181,7 +1181,7 @@ private fun ControlsRow(
     playFocus: FocusRequester,
     onCycleMode: () -> Unit,
     onOpenEffects: () -> Unit,
-    effectsOn: Boolean,
+    effect: SoundEffectPreset,
     onAddToPlaylist: () -> Unit,
     hasTrack: Boolean,
     compact: Boolean = false,
@@ -1191,12 +1191,22 @@ private fun ControlsRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Left group takes all leftover width so the effect pill can grow to its full name on
+        // wide screens and shrink with an ellipsis on narrow phones, never pushing the transport.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+        ) {
             PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
             Spacer(Modifier.width(if (compact) 4.dp else 8.dp))
-            EffectsIconButton(active = effectsOn, size = sideSize, onClick = onOpenEffects)
+            EffectsPill(
+                effect = effect,
+                height = sideSize,
+                compact = compact,
+                onClick = onOpenEffects,
+                modifier = Modifier.weight(1f, fill = false),
+            )
         }
-        Spacer(Modifier.weight(1f))
         BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipPrevious)
         Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
         PlayPauseBigButton(
@@ -1207,7 +1217,7 @@ private fun ControlsRow(
         )
         Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
         BigTransportButton(AppIcons.SkipNext, "下一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipNext)
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
         AddToPlaylistIconButton(enabled = hasTrack, size = sideSize, onClick = onAddToPlaylist)
     }
 }
@@ -1315,13 +1325,25 @@ fun PlayModeButton(
     }
 }
 
-/** Icon-only "sound effect" button; opens the effect chooser right on the player page. */
+/**
+ * Pill-shaped "sound effect" button in the transport row: tuner glyph + the active effect's name
+ * (原声 when off) so the user can tell at a glance which effect is applied; tapping opens the
+ * effect chooser right on the player page.
+ */
 @Composable
-private fun EffectsIconButton(active: Boolean, size: Dp, onClick: () -> Unit) {
+private fun EffectsPill(
+    effect: SoundEffectPreset,
+    height: Dp,
+    compact: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var focused by remember { mutableStateOf(false) }
+    val active = effect.id != SoundEffects.OFF.id
+    val tint = if (active) Amber else TextMain.copy(alpha = 0.82f)
     Surface(
         onClick = onClick,
-        shape = CircleShape,
+        shape = RoundedCornerShape(percent = 50),
         color = when {
             focused -> FocusBg
             active -> Amber.copy(alpha = 0.20f)
@@ -1335,14 +1357,28 @@ private fun EffectsIconButton(active: Boolean, size: Dp, onClick: () -> Unit) {
                 else -> Color.White.copy(alpha = 0.14f)
             },
         ),
-        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
+        modifier = modifier.height(height).onFocusChanged { focused = it.isFocused },
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 9.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(
                 imageVector = AppIcons.Tune,
-                contentDescription = if (active) "音效：已开启，点击更换" else "音效：原声，点击设置",
-                tint = if (active) Amber else TextMain.copy(alpha = 0.82f),
-                modifier = Modifier.size(size * 0.46f),
+                contentDescription = "音效：${effect.name}，点击更换",
+                tint = tint,
+                modifier = Modifier.size(if (compact) 15.dp else 18.dp),
+            )
+            Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
+            Text(
+                effect.name,
+                color = if (active) Amber else TextMain.copy(alpha = 0.86f),
+                fontSize = if (compact) 11.sp else 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = if (compact) 64.dp else 120.dp),
             )
         }
     }
