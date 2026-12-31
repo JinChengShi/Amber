@@ -277,7 +277,10 @@ class StorageScanner(private val context: Context) {
         for (t in safResult.tracks) {
             val key = pathKey(t.path)
             if (key in tracksByPath) continue
-            if (looksSame(t)) continue
+            // SAF tracks are the whole library in manual-folder mode (raw walk / MediaStore are
+            // skipped), so same-name files in different folders are real separate tracks — e.g.
+            // a copy of a song kept in 「单曲循环」 next to the original in 「0212」 must both show
+            // up on the 目录 page. Only the exact document URI is treated as a duplicate.
             tracksByPath[key] = t
             remember(t)
             safAdded++
