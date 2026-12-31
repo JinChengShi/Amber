@@ -17,16 +17,27 @@ android {
         // enforce scoped storage, under which USB volumes are completely invisible to third-party
         // apps (0 files from a folder that clearly has thousands of songs / the .lic file).
         targetSdk = 29
-        versionCode = 43
-        versionName = "0.4.28"
+        versionCode = 44
+        versionName = "0.4.29"
+    }
+
+    signingConfigs {
+        create("release") {
+            // Fixed signing key committed to the repo (not a secret: only used for sideloaded
+            // builds). Local builds and GitHub Actions must sign with the same key, otherwise
+            // Android refuses to install an update over the previous version and users have to
+            // uninstall first, which wipes saved settings and the activation key.
+            storeFile = file("amber-release.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // v0.1.x is sideloaded onto head units with adb / a USB stick, so it must be signed.
-            // Reuses the debug keystore for now; swap in a real release keystore before publishing.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

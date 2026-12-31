@@ -2015,7 +2015,8 @@ private fun EffectOption(
             FxGlyph(
                 id = fx.id,
                 size = 30.dp,
-                tint = if (selected) Amber else TextMain.copy(alpha = 0.72f),
+                // 原声单色图标统一用金色着色，与其他预设图标一致。
+                tint = Amber.copy(alpha = if (selected) 1f else 0.78f),
             )
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {

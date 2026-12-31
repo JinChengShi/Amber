@@ -68,7 +68,8 @@ private fun SettingsPageHeader(
                     subtitle,
                     color = TextDim,
                     fontSize = 13.sp,
-                    maxLines = 1,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -103,6 +104,8 @@ fun EffectsScreen(
             val gap = 10.dp
             val minCardWidth = 140.dp
             val columns = ((maxWidth - 32.dp + gap) / (minCardWidth + gap)).toInt().coerceIn(1, 4)
+            // 双列窄卡片收紧内边距与字号，保证「3D丽音Plus」这类较长名称完整显示。
+            val compact = columns >= 2 && maxWidth < 480.dp
             Column(
                 Modifier.fillMaxSize().verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -111,6 +114,7 @@ fun EffectsScreen(
                     EffectCard(
                         fx = fx,
                         selected = fx.id == activeFx.id,
+                        compact = compact,
                         modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier,
                     ) { onSelectEffect(fx.id) }
                 }
@@ -181,7 +185,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.28" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.29" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -193,7 +197,7 @@ fun AboutScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tvDpadScroll(scrollState)) {
         SettingsPageHeader(
             title = "关于",
-            subtitle = "琥珀 Amber · 手机 / 平板 / 车机 / 电视 / 投影本地音乐播放器",
+            subtitle = "手机 / 平板 / 车机 / 电视 / 投影本地音乐播放器",
             onBack = onBack,
             focusRequester = backFocus,
         )
@@ -224,7 +228,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         "适用设备" to "Android 8.0 及以上的安卓手机、平板、车机、电视与投影仪",
                         "曲库与数据" to "曲库、自建歌单、我喜欢与最近播放只保存在本机；不移动、不删除音频文件",
                         "隐私" to "没有账号、没有广告、没有遥测；不会上传音频文件、文件路径或机器码",
-                        "授权校验" to "许可证完全离线校验（Ed25519），激活码与 .lic 许可文件只保存在本机",
+                        "授权校验" to "许可证完全离线校验（Ed25519），激活码与 .lic 许可文件只保存在本机，重装应用后自动恢复",
                         "在线歌词" to "仅播放时按歌名、艺人、专辑、时长向公开歌词源查询；同目录同名 .lrc / .krc 优先离线显示",
                         "歌手照片" to "本地音乐「艺人」页按歌手名向公开音乐源（QQ 音乐）查询照片并缓存在本机；占位名不会查询",
                     ),
@@ -287,6 +291,7 @@ private fun <T> SettingsGrid(items: List<T>, columns: Int, card: @Composable (In
 private fun EffectCard(
     fx: SoundEffectPreset,
     selected: Boolean,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -298,34 +303,40 @@ private fun EffectCard(
         modifier = modifier.fillMaxWidth().heightIn(min = 82.dp).focusRing(RoundedCornerShape(14.dp)),
     ) {
         Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Same gold preset glyphs as the desktop 音效 picker (原声 is monochrome and tinted).
+            val glyphBox = if (compact) 32.dp else 40.dp
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                Modifier.size(glyphBox).clip(RoundedCornerShape(12.dp))
                     .background(if (selected) Amber.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f)),
                 contentAlignment = Alignment.Center,
             ) {
                 FxGlyph(
                     id = fx.id,
-                    size = 32.dp,
-                    tint = if (selected) Amber else TextMain.copy(alpha = 0.72f),
+                    size = if (compact) 26.dp else 32.dp,
+                    // 原声是单色图形，统一用金色着色，和其他预设的金色图标保持一致。
+                    tint = Amber.copy(alpha = if (selected) 1f else 0.78f),
                 )
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 名称占满整行剩余宽度（不要再放另一个带 weight 的 Spacer，否则两者平分宽度，
+                    // 名称只拿到一半，会把「3D丽音Plus」截成「3D…」）。
                     Text(
                         fx.name,
-                        fontSize = 15.sp,
+                        fontSize = if (compact) 13.5.sp else 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (selected) Amber else TextMain,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f),
                     )
-                    if (fx.tag.isNotBlank()) {
+                    // 双列窄卡片不放「多声道」标签：否则会把「环绕丽音」「5.1全景」挤成省略号，
+                    // 名称完整优先（描述里仍写明多声道环绕）；宽屏有空间时照常显示标签。
+                    if (fx.tag.isNotBlank() && !compact) {
                         Spacer(Modifier.width(6.dp))
                         Text(
                             fx.tag,
@@ -338,8 +349,10 @@ private fun EffectCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
-                    Spacer(Modifier.weight(1f))
-                    if (selected) {
+                    // 双列窄卡片不显示行内 ✓（选中已有琥珀边框与底色，标题也是琥珀色），
+                    // 把宽度留给名称和「多声道」标签。
+                    if (selected && !compact) {
+                        Spacer(Modifier.width(4.dp))
                         Text("✓", color = Amber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }

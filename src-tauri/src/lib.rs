@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Physical
 
 mod dlyrics;
 mod licensing;
+mod taskbar_lyrics;
 mod shell_integration;
 mod shortcuts;
 
@@ -2071,6 +2072,7 @@ pub fn run() {
             }
             // Build the desktop-lyrics overlay hidden up front so toggling it later is instant.
             dlyrics::precreate(app.handle());
+            taskbar_lyrics::precreate(app.handle());
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(e) = apply_taskbar_icon(&window) {
@@ -2137,6 +2139,11 @@ pub fn run() {
             dlyrics::dlyrics_set_click_through,
             dlyrics::dlyrics_drag,
             dlyrics::dlyrics_reset_position,
+            taskbar_lyrics::taskbar_lyrics_show,
+            taskbar_lyrics::taskbar_lyrics_hide,
+            taskbar_lyrics::taskbar_lyrics_toggle,
+            taskbar_lyrics::taskbar_lyrics_status,
+            taskbar_lyrics::taskbar_lyrics_supported,
             export_audio_preview,
             export_audio_start,
             export_audio_cancel,

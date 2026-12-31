@@ -374,11 +374,12 @@ function formatAccelerator(acc) {
     .join(' + ');
 }
 
-function pushDesktopLyrics(force = false) {
-  if (!S.dlyrics?.enabled) return;
-  const now = performance.now();
-  if (!force && now - dlPushAt < 380) return;
-  dlPushAt = now;
+/** True when either the floating desktop lyrics or the taskbar lyrics strip is visible. */
+function lyricsOverlayActive() {
+  return !!S.dlyrics?.enabled || S.settings?.taskbar_lyrics_enabled === '1';
+}
+
+function buildLyricsPayload() {
   const p = S.player || {};
   const t = p.current;
   const cfg = dlyricsConfig();
@@ -399,7 +400,7 @@ function pushDesktopLyrics(force = false) {
       if (!lines.length) empty = `${t.title} - ${t.artist} · 暂无歌词`;
     }
   }
-  const payload = {
+  return {
     style: { ...cfg, clickThrough: cfg.locked, accent: currentSkin().accent },
     title: t?.title || '',
     artist: t?.artist || '',
@@ -410,7 +411,32 @@ function pushDesktopLyrics(force = false) {
     durationMs: p.durationMs || 0,
     empty,
   };
-  api.emit('dlyrics:state', payload).catch(() => {});
+}
+
+function pushDesktopLyrics(force = false) {
+  const wantDl = !!S.dlyrics?.enabled;
+  const wantTb = S.settings?.taskbar_lyrics_enabled === '1';
+  if (!wantDl && !wantTb) return;
+  const now = performance.now();
+  if (!force && now - dlPushAt < 380) return;
+  dlPushAt = now;
+  const payload = buildLyricsPayload();
+  if (wantDl) api.emit('dlyrics:state', payload).catch(() => {});
+  if (wantTb) api.emit('taskbar:state', payload).catch(() => {});
+}
+
+async function setTaskbarLyrics(on) {
+  try {
+    if (on) await api.taskbarLyricsShow();
+    else await api.taskbarLyricsHide();
+    S.settings.taskbar_lyrics_enabled = on ? '1' : '0';
+    await api.setSetting('taskbar_lyrics_enabled', on ? '1' : '0');
+    if (on) pushDesktopLyrics(true);
+    rerenderSettingsPane();
+    toast(on ? '任务栏歌词已开启（Windows 任务栏，托盘左侧）' : '任务栏歌词已关闭', 'ok', 2200);
+  } catch (e) {
+    toast(e?.message || String(e), 'err');
+  }
 }
 
 async function applyDlyricsWindow() {
@@ -471,8 +497,8 @@ async function saveDlyricsSetting(key, value) {
       await api.dlyricsSetHeight(dlyricsHeight(cfg));
       if (key === 'dlyrics_locked') await api.dlyricsSetClickThrough(cfg.locked);
     } catch {}
-    pushDesktopLyrics(true);
   }
+  if (lyricsOverlayActive()) pushDesktopLyrics(true);
 }
 
 async function resetDlyricsSettings() {
@@ -601,6 +627,12 @@ async function init() {
     api
       .dlyricsShow()
       .then(() => syncDlyricsOpen(true))
+      .catch(() => {});
+  }
+  if (S.settings.taskbar_lyrics_enabled === '1') {
+    api
+      .taskbarLyricsShow()
+      .then(() => pushDesktopLyrics(true))
       .catch(() => {});
   }
   await registerBackendEvents();
@@ -2906,6 +2938,7 @@ function syncDlPreview() {
 function dlTabHTML() {
   const cfg = dlyricsConfig();
   const enabled = !!S.dlyrics.enabled;
+  const tbEnabled = S.settings.taskbar_lyrics_enabled === '1';
   const radio = (key, value, label) => {
     const cur = key === 'dlyrics_lines' ? String(cfg.lines) : cfg.align;
     const on = cur === value;
@@ -2926,6 +2959,10 @@ function dlTabHTML() {
       <div class="setting-row">
         <div class="sr-main"><div class="sr-title">显示桌面歌词</div><div class="sr-desc">开关悬浮歌词条；关闭只会隐藏悬浮窗，再次开启立即恢复，并保留上次拖动的位置。</div></div>
         <div class="sr-side"><button class="switch ${enabled ? 'on' : ''}" data-action="toggle-dlyrics" role="switch" aria-checked="${enabled}" aria-label="显示桌面歌词"></button></div>
+      </div>
+      <div class="setting-row">
+        <div class="sr-main"><div class="sr-title">任务栏歌词（Windows）</div><div class="sr-desc">把当前歌词单行显示在 Windows 任务栏上（位于应用图标与托盘之间，鼠标可穿透、不占任务栏按钮），播放时同步高亮。文字颜色、字体与粗体沿用这里的桌面歌词设置；macOS 暂不支持。</div></div>
+        <div class="sr-side"><button class="switch ${tbEnabled ? 'on' : ''}" data-action="toggle-taskbar-lyrics" role="switch" aria-checked="${tbEnabled}" aria-label="显示任务栏歌词"></button></div>
       </div>
       <div class="setting-row">
         <div class="sr-main"><div class="sr-title">锁定（鼠标穿透）</div><div class="sr-desc">开启后鼠标点击会直接穿透歌词条落到下方窗口，避免遮挡操作；悬浮工具条上的锁形按钮也会开启此模式，开启后需回到这里或在快捷键中解除。</div></div>
@@ -3338,7 +3375,7 @@ function ensureLyrics(track, force = false) {
       S.lyricsLoading.delete(track.id);
       if (S.player.current?.id === track.id && S.route.view === 'listen') renderLyricsPanelOnly();
       if (S.compact.on) updateCompactTick();
-      if (S.dlyrics.enabled) pushDesktopLyrics(true);
+      if (lyricsOverlayActive()) pushDesktopLyrics(true);
     });
 }
 
@@ -3761,7 +3798,7 @@ async function applySnapshot(snap) {
     if (S.route.view === 'listen' && !trackChanged) render();
     if (fxOpen) renderFxPanel();
   }
-  if (S.dlyrics?.enabled) pushDesktopLyrics();
+  if (lyricsOverlayActive()) pushDesktopLyrics();
 }
 
 // ---------------------------------------------------------------------------- playback helpers
@@ -7510,6 +7547,12 @@ async function registerBackendEvents() {
     await api.listen('dlyrics:hello', () => {
       pushDesktopLyrics(true);
     });
+    await api.listen('tb_lyrics:hello', () => {
+      pushDesktopLyrics(true);
+    });
+    await api.listen('tb_lyrics:error', (e) => {
+      toast(String(e?.payload || '任务栏歌词窗口创建失败'), 'err', 3200);
+    });
     await api.listen('dlyrics:error', (e) => {
       S.dlyrics.enabled = false;
       S.settings.dlyrics_enabled = '0';
@@ -8595,6 +8638,9 @@ async function handleAction(action, el, e) {
       case 'toggle-dlyrics':
         await toggleDesktopLyrics();
         if (S.route.view === 'settings') rerenderSettingsPane();
+        break;
+      case 'toggle-taskbar-lyrics':
+        await setTaskbarLyrics(S.settings.taskbar_lyrics_enabled !== '1');
         break;
       case 'dl-lock': {
         if (!S.dlyrics.enabled) {

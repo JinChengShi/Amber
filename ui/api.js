@@ -224,6 +224,10 @@ export const api = {
   dlyricsSetClickThrough: (on) => call('dlyrics_set_click_through', { on }),
   dlyricsDrag: () => call('dlyrics_drag'),
   dlyricsResetPosition: () => call('dlyrics_reset_position'),
+  taskbarLyricsShow: () => call('taskbar_lyrics_show'),
+  taskbarLyricsHide: () => call('taskbar_lyrics_hide'),
+  taskbarLyricsStatus: () => call('taskbar_lyrics_status'),
+  taskbarLyricsSupported: () => call('taskbar_lyrics_supported'),
 
   // events
   listen: (event, handler) => window.__TAURI__?.event?.listen(event, handler),

@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for the Amber main window and desktop lyrics overlay",
-  "windows": ["main", "desktop-lyrics"],
+  "windows": ["main", "desktop-lyrics", "taskbar-lyrics"],
   "permissions": ["core:default", "dialog:default"]
 }

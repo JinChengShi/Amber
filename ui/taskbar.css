@@ -1,0 +1,60 @@
+/* Windows taskbar lyric strip (transparent window positioned over the taskbar). */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tb-wrap {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tb-line {
+  position: relative;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--tb-font, "Microsoft YaHei", "PingFang SC", sans-serif);
+  font-size: var(--tb-size, 15px);
+  font-weight: var(--tb-weight, 600);
+  line-height: 1.2;
+  color: var(--tb-unplayed, #9dd0ff);
+  text-shadow: var(--tb-shadow, 0 1px 2px rgba(0, 0, 0, 0.85));
+  opacity: var(--tb-opacity, 0.96);
+}
+
+.tb-base {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-play {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--tb-played, #ffe45c);
+  pointer-events: none;
+}
+
+.tb-play-text {
+  display: block;
+  white-space: nowrap;
+}
