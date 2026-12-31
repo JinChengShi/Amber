@@ -150,6 +150,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         context.getSharedPreferences(SoundEffects.PREFS, Context.MODE_PRIVATE)
     }
     var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
+    // Idle auto full-screen toggle, persisted so the choice survives restarts.
+    var autoImmersive by remember { mutableStateOf(prefs.getBoolean(PREF_AUTO_IMMERSIVE, true)) }
     var showEffects by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) {
@@ -189,6 +191,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                 album = player.album,
                 durationMs = player.durationMs,
                 path = path,
+                // 「重新搜索歌词」 must bypass the cached "not found" entry.
+                force = retry > 0,
             )
         }
     }
@@ -258,8 +262,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     // Idle auto full-screen: any remote key / touch restarts the countdown; when the page sits
     // untouched for [AUTO_IMMERSIVE_MS] it enters the Kugou-style full-screen lyrics mode.
     var idleTick by remember { mutableStateOf(0) }
-    LaunchedEffect(idleTick, immersive, hasTrack, showQueue, addTargets, createFor, showEffects) {
-        if (immersive || !hasTrack) return@LaunchedEffect
+    LaunchedEffect(idleTick, immersive, hasTrack, showQueue, addTargets, createFor, showEffects, autoImmersive) {
+        if (!autoImmersive || immersive || !hasTrack) return@LaunchedEffect
         if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
         delay(AUTO_IMMERSIVE_MS)
         immersive = true
@@ -323,6 +327,13 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             vm.toggleLike(track, notify = false)
             notice = if (next) "已添加到「我喜欢」" else "已取消喜欢"
         }
+    }
+
+    val onToggleAutoImmersive = {
+        val next = !autoImmersive
+        autoImmersive = next
+        prefs.edit().putBoolean(PREF_AUTO_IMMERSIVE, next).apply()
+        notice = if (next) "已开启自动全屏" else "已关闭自动全屏"
     }
 
     Box(
@@ -417,6 +428,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     liked = liked,
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
+                    autoImmersive = autoImmersive,
+                    onToggleAutoImmersive = onToggleAutoImmersive,
                     onRetry = { retry++ },
                     onSwitchLyrics = { lyricsShift++ },
                     vm = vm,
@@ -441,6 +454,8 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
                     liked = liked,
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
+                    autoImmersive = autoImmersive,
+                    onToggleAutoImmersive = onToggleAutoImmersive,
                     onRetry = { retry++ },
                     onSwitchLyrics = { lyricsShift++ },
                     vm = vm,
@@ -554,6 +569,8 @@ private fun WidePlayer(
     liked: Boolean,
     onToggleLike: () -> Unit,
     onEnterImmersive: () -> Unit,
+    autoImmersive: Boolean,
+    onToggleAutoImmersive: () -> Unit,
     onRetry: () -> Unit,
     onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
@@ -568,12 +585,14 @@ private fun WidePlayer(
             liked = liked,
             onToggleLike = onToggleLike,
             onEnterImmersive = onEnterImmersive,
+            autoImmersive = autoImmersive,
+            onToggleAutoImmersive = onToggleAutoImmersive,
             onBack = onBack,
             onOpenQueue = onOpenQueue,
         )
         Spacer(Modifier.height(8.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val discSize = minOf(maxHeight * 0.82f, maxWidth * 0.34f).coerceIn(200.dp, 420.dp)
+            val discSize = minOf(maxHeight * 0.92f, maxWidth * 0.34f).coerceIn(200.dp, 420.dp)
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     TrackHeader(
@@ -596,19 +615,6 @@ private fun WidePlayer(
                         idleSize = 18,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(6.dp))
-                    ProgressRow(player = player, vm = vm)
-                    Spacer(Modifier.height(8.dp))
-                    ControlsRow(
-                        player = player,
-                        vm = vm,
-                        playFocus = playFocus,
-                        onCycleMode = onCycleMode,
-                        onOpenEffects = onOpenEffects,
-                        effectsOn = effectsOn,
-                        onAddToPlaylist = onAddToPlaylist,
-                        hasTrack = hasTrack,
-                    )
                 }
                 Spacer(Modifier.width(20.dp))
                 Box(
@@ -623,6 +629,21 @@ private fun WidePlayer(
                 }
             }
         }
+        // Progress + transport controls span the full page width, running under the disc all the
+        // way to the right edge.
+        Spacer(Modifier.height(6.dp))
+        ProgressRow(player = player, vm = vm)
+        Spacer(Modifier.height(8.dp))
+        ControlsRow(
+            player = player,
+            vm = vm,
+            playFocus = playFocus,
+            onCycleMode = onCycleMode,
+            onOpenEffects = onOpenEffects,
+            effectsOn = effectsOn,
+            onAddToPlaylist = onAddToPlaylist,
+            hasTrack = hasTrack,
+        )
     }
 }
 
@@ -646,6 +667,8 @@ private fun CompactPlayer(
     liked: Boolean,
     onToggleLike: () -> Unit,
     onEnterImmersive: () -> Unit,
+    autoImmersive: Boolean,
+    onToggleAutoImmersive: () -> Unit,
     onRetry: () -> Unit,
     onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
@@ -673,8 +696,11 @@ private fun CompactPlayer(
                 liked = liked,
                 onToggleLike = onToggleLike,
                 onEnterImmersive = onEnterImmersive,
+                autoImmersive = autoImmersive,
+                onToggleAutoImmersive = onToggleAutoImmersive,
                 onBack = onBack,
                 onOpenQueue = onOpenQueue,
+                compact = true,
             )
             Spacer(Modifier.height(8.dp))
             TrackHeader(
@@ -722,19 +748,26 @@ private fun PlayerTopBar(
     liked: Boolean,
     onToggleLike: () -> Unit,
     onEnterImmersive: () -> Unit,
+    autoImmersive: Boolean,
+    onToggleAutoImmersive: () -> Unit,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
+    compact: Boolean = false,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         CircleButton(AppIcons.ChevronDown, "收起播放页", 46.dp, onBack)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            "正在播放",
-            color = TextMain.copy(alpha = 0.72f),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        if (!compact) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "正在播放",
+                color = TextMain.copy(alpha = 0.72f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
         Spacer(Modifier.weight(1f))
+        AutoImmersiveSwitch(checked = autoImmersive, onToggle = onToggleAutoImmersive)
+        Spacer(Modifier.width(10.dp))
         CircleButton(AppIcons.Fullscreen, "全屏歌词", 46.dp, onEnterImmersive)
         Spacer(Modifier.width(10.dp))
         LikeIconButton(liked = liked, enabled = hasTrack, size = 44.dp, onClick = onToggleLike)
@@ -759,6 +792,60 @@ private fun PlayerTopBar(
                     color = if (hasTrack) TextMain else TextDim,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 「自动全屏」 pill switch in the now-playing top bar: while on, 15 s without any remote key or
+ * touch automatically enters the full-screen lyrics mode. State is persisted in the shared prefs.
+ */
+@Composable
+private fun AutoImmersiveSwitch(checked: Boolean, onToggle: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(22.dp),
+        color = when {
+            focused -> FocusBg
+            checked -> Amber.copy(alpha = 0.18f)
+            else -> Color.Black.copy(alpha = 0.25f)
+        },
+        border = BorderStroke(
+            if (focused) 2.dp else 1.dp,
+            when {
+                focused -> if (checked) TextMain else Amber
+                checked -> Amber.copy(alpha = 0.70f)
+                else -> Color.White.copy(alpha = 0.14f)
+            },
+        ),
+        modifier = Modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
+    ) {
+        Row(
+            Modifier.padding(start = 16.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "自动全屏",
+                color = if (checked) Amber else TextMain.copy(alpha = 0.78f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.width(9.dp))
+            Box(
+                Modifier.size(width = 34.dp, height = 18.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (checked) Amber else Color.White.copy(alpha = 0.18f)),
+                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            ) {
+                Box(
+                    Modifier.padding(horizontal = 2.dp).size(14.dp)
+                        .clip(CircleShape)
+                        .background(if (checked) OnAccent else Color.White.copy(alpha = 0.72f)),
                 )
             }
         }
@@ -1961,6 +2048,9 @@ private fun EffectOption(
 
 /** Idle time on the now-playing page before it automatically enters full-screen lyrics mode. */
 private const val AUTO_IMMERSIVE_MS = 15_000L
+
+/** Shared-preferences flag for the 「自动全屏」 switch on the now-playing page (default on). */
+private const val PREF_AUTO_IMMERSIVE = "auto_immersive_fullscreen"
 
 private data class CoverPalette(val top: Color, val mid: Color, val bottom: Color)
 

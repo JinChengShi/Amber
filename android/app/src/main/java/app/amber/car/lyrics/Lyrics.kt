@@ -1,5 +1,8 @@
 package app.amber.car.lyrics
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -109,7 +112,10 @@ private data class OnlineDoc(val doc: LyricsDocument, val source: String)
  * Online lyrics via QQ Music, Kugou, NetEase Cloud Music and LRCLIB (queried in parallel, the
  * first usable match wins — same sources/ranking as the desktop app), with a local `song.lrc` /
  * `song.krc` fallback next to the audio file. Only the song title / artist / album / duration are
- * sent — never the file path, machine code or any personal data. Results are cached for the session.
+ * sent — never the file path, machine code or any personal data. Results are cached in memory for
+ * the session and persisted to `filesDir/lyrics` (see [LyricsDiskCache]) so later launches reuse
+ * them offline without a network round-trip; 「更新」 still forces a fresh lookup and overwrites
+ * the cached source.
  */
 object LyricsRepository {
     private const val TAG = "AmberLyrics"
@@ -119,6 +125,28 @@ object LyricsRepository {
     private const val PLAIN_GRACE_MS = 1_500L
 
     private val cache = ConcurrentHashMap<String, LyricsState>()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var diskCache: LyricsDiskCache? = null
+
+    /** Last time any HTTP response was received from a lyrics source (detects dead networks). */
+    @Volatile
+    private var lastHttpContactAt = 0L
+
+    /** Wires the app context once (called from MainActivity); without it the cache stays memory-only. */
+    fun init(context: Context) {
+        if (diskCache != null) return
+        synchronized(this) {
+            if (diskCache == null) {
+                val app = context.applicationContext
+                appContext = app
+                diskCache = LyricsDiskCache(File(app.filesDir, "lyrics"))
+            }
+        }
+    }
 
     /** Bumped whenever a fresh lyric document is cached so the bottom bar can refresh its line. */
     private val _revision = MutableStateFlow(0)
@@ -147,6 +175,7 @@ object LyricsRepository {
         album: String,
         durationMs: Long,
         path: String?,
+        force: Boolean = false,
     ): LyricsState {
         cache[cacheKey]?.let { return it }
         localLyrics(path)?.let { doc ->
@@ -158,16 +187,64 @@ object LyricsRepository {
         if (t.isBlank()) {
             return LyricsState.Missing("歌曲名称为空，无法搜索歌词")
         }
+        val diskKey = LyricsDiskCache.keyFor(t, a, durationMs)
+        if (!force) {
+            diskCache?.read(diskKey)?.let { entry ->
+                val doc = entry.doc
+                if (doc != null) {
+                    Log.d(TAG, "lyrics disk cache hit: ${entry.source} (${doc.lines.size} lines)")
+                    val state = LyricsState.Ready(doc, entry.source)
+                    cachePut(cacheKey, state)
+                    return state
+                }
+                Log.d(TAG, "lyrics disk cache hit: not found")
+                return LyricsState.Missing("未找到「$t」的在线歌词")
+            }
+        }
+        if (!hasNetwork()) {
+            return LyricsState.Missing("获取在线歌词失败，请检查网络后重试")
+        }
+        val contactBefore = lastHttpContactAt
         val outcome = runCatching {
             fetchOnline(t, a, album.trim(), durationMs)
         }.getOrElse { e ->
             Log.w(TAG, "online lyrics failed", e)
             return LyricsState.Missing("获取在线歌词失败，请检查网络后重试")
         }
-        val found = outcome ?: return LyricsState.Missing("未找到「$t」的在线歌词")
-        val state = LyricsState.Ready(found.doc, "在线歌词 · ${found.source}")
+        if (outcome == null) {
+            // Only remember "not found" when at least one source actually answered (a dead network
+            // must not poison the cache with negative entries).
+            if (lastHttpContactAt != contactBefore) {
+                diskCache?.write(
+                    diskKey,
+                    LyricsCacheEntry(null, "", System.currentTimeMillis()),
+                )
+                Log.d(TAG, "lyrics disk cache saved: not found")
+            }
+            return LyricsState.Missing("未找到「$t」的在线歌词")
+        }
+        val state = LyricsState.Ready(outcome.doc, "在线歌词 · ${outcome.source}")
+        rememberOnline(diskKey, state, outcome.doc)
         cachePut(cacheKey, state)
         return state
+    }
+
+    /** Persists a freshly found online document (or overwrites the previous source) to disk. */
+    private fun rememberOnline(diskKey: String, state: LyricsState.Ready, doc: LyricsDocument) {
+        diskCache?.write(diskKey, LyricsCacheEntry(doc, state.source, System.currentTimeMillis()))
+        Log.d(TAG, "lyrics disk cache saved: ${state.source} (${doc.lines.size} lines)")
+    }
+
+    private fun hasNetwork(): Boolean {
+        val ctx = appContext ?: return true
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
     }
 
     /**
@@ -187,6 +264,7 @@ object LyricsRepository {
         val currentName = (current as? LyricsState.Ready)?.source
             ?.takeIf { it.startsWith("在线歌词") }
             ?.removePrefix("在线歌词 · ")
+        Log.d(TAG, "switchSource (from ${currentName ?: "none"})")
         val (t, a) = normalize(title, artist)
         if (t.isBlank()) return LyricsState.Missing("歌曲名称为空，无法搜索歌词")
         val start = if (currentName != null) {
@@ -199,6 +277,7 @@ object LyricsRepository {
             if (name == currentName) continue
             val found = fetchOnlineSource(name, t, a, album.trim(), durationMs) ?: continue
             val state = LyricsState.Ready(found.doc, "在线歌词 · ${found.source}")
+            rememberOnline(LyricsDiskCache.keyFor(t, a, durationMs), state, found.doc)
             cachePut(cacheKey, state)
             return state
         }
@@ -763,6 +842,7 @@ object LyricsRepository {
         }
         return try {
             val code = conn.responseCode
+            lastHttpContactAt = System.currentTimeMillis()
             if (code !in 200..299) return null
             conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
         } catch (e: Exception) {
