@@ -1,9 +1,12 @@
 package app.amber.car.ui
 
+import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -32,7 +36,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +46,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,7 +57,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.amber.car.StorageAccess
+import app.amber.car.data.MediaStoreFiles
+import app.amber.car.data.StoreFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -58,7 +71,19 @@ private data class BrowserEntry(
     val isDir: Boolean,
     val size: Long = -1L,
     val readable: Boolean = true,
+    /** MediaStore content URI when the directory can only be read through the system media library. */
+    val uri: Uri? = null,
 )
+
+/** What the browser knows about the current directory. */
+private sealed interface DirListing {
+    data object Loading : DirListing
+
+    /** Neither the raw filesystem nor MediaStore.Files could list the directory. */
+    data object Unreadable : DirListing
+
+    data class Ready(val entries: List<BrowserEntry>, val fromMediaStore: Boolean) : DirListing
+}
 
 private const val LICENSE_FILE_MAX_BYTES = 64 * 1024
 private const val MAX_BROWSER_ENTRIES = 400
@@ -67,12 +92,17 @@ private const val MAX_BROWSER_ENTRIES = 400
  * Built-in file browser for picking a `.lic` license file on devices without a system document
  * picker (many Android TV boxes and projectors only ship the framework stub). It browses the
  * storage roots discovered by `StorageScanner` (internal storage + USB drives) directly.
+ *
+ * When the firmware refuses raw directory listing for a mount (some car head units expose the USB
+ * stick at `/mnt/...` and only let MediaProvider read it, even with "all files access"), the
+ * browser falls back to MediaStore.Files rows and opens picked files through their `content://`
+ * URI, and offers a manual file-name entry as a last resort.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LicenseFileBrowser(
     roots: List<File>,
-    onPick: (File) -> Unit,
+    onPick: (File, Uri?) -> Unit,
     onCancel: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -96,7 +126,14 @@ fun LicenseFileBrowser(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val listing = remember(dir, fullAccess) { dir?.let { listEntries(it) } }
+    val listing by produceState<DirListing>(initialValue = DirListing.Loading, dir, fullAccess) {
+        val target = dir
+        value = if (target == null) {
+            DirListing.Ready(emptyList(), fromMediaStore = false)
+        } else {
+            withContext(Dispatchers.IO) { loadListing(context.applicationContext, target) }
+        }
+    }
     val grantAllFiles: () -> Unit = {
         if (!StorageAccess.openAllFilesSettings(context)) {
             hint = "系统没有提供「所有文件访问权限」设置页，已尝试打开应用详情；请到电视/投影的 系统设置 → 应用 → 权限 里手动为 Amber 开启。"
@@ -106,10 +143,13 @@ fun LicenseFileBrowser(
     val firstFocus = remember { FocusRequester() }
 
     // If the license file already sits somewhere on a root (often the USB stick), start there so the
-    // user does not have to hunt through folders with the remote.
+    // user does not have to hunt through folders with the remote. Falls back to MediaStore rows for
+    // mounts whose directories cannot be listed directly.
     LaunchedEffect(roots) {
-        val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            findLicenseDir(roots)
+        val found = withContext(Dispatchers.IO) {
+            findLicenseDir(roots) ?: runCatching {
+                MediaStoreFiles.findLicenseDir(context.applicationContext, roots)
+            }.getOrNull()
         }
         if (found != null && dir == initial) dir = found
     }
@@ -171,11 +211,12 @@ fun LicenseFileBrowser(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val currentEntries = (listing as? DirListing.Ready)?.entries.orEmpty()
                 for ((i, r) in roots.withIndex()) {
                     val label = rootLabel(r)
                     if (i == 0) {
                         // Focus target fallback when the directory has no entries.
-                        val focusMod = if (listing.isNullOrEmpty()) Modifier.focusRequester(firstFocus) else Modifier
+                        val focusMod = if (currentEntries.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier
                         BrowserChip(label, selected = dir == r, modifier = focusMod) {
                             hint = null
                             dir = r
@@ -255,45 +296,188 @@ fun LicenseFileBrowser(
             }
             Spacer(Modifier.height(10.dp))
 
-            if (dir == null) {
-                EmptyBrowserNotice(
-                    text = "没有找到可读取的存储目录。请插入装有 .lic 文件的 U 盘后重新打开，或授予全部文件权限。",
-                    onGrant = grantAllFiles,
-                )
-            } else if (listing == null) {
-                EmptyBrowserNotice(
-                    text = "无法读取该目录（可能没有「全部文件权限」）。请点下方按钮授权后返回重试，或进入 U 盘目录查找 .lic 文件。",
-                    onGrant = grantAllFiles,
-                )
-            } else if (listing.isEmpty()) {
-                EmptyBrowserNotice(
-                    text = if (!fullAccess) {
-                        "这个文件夹里没有列出任何可选文件。受限模式下 Android 可能隐藏了 U 盘里的 .lic 等非媒体文件（并不代表文件不存在）：请点下面按钮打开「全部文件权限」开关后返回重试；也可以把 .lic 改名为 .mp3（如 license.mp3）再拷入 U 盘；或把 .lic 复制到「App 目录」；也可返回授权页直接粘贴激活码。"
-                    } else {
-                        "此文件夹里没有可选的许可文件（列出所有 .lic / .txt 及 64KB 内的小文件）。可点上方目录按钮或「上一级」进入其他文件夹查找。"
-                    },
-                )
-            } else {
-                listing.forEachIndexed { index, entry ->
-                    val focusMod = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
-                    BrowserRow(
-                        entry = entry,
-                        modifier = focusMod,
-                        onClick = {
-                            hint = null
-                            if (entry.isDir) {
-                                dir = entry.file
-                            } else {
-                                onPick(entry.file)
-                            }
+            val target = dir
+            when (val state = listing) {
+                DirListing.Loading -> {
+                    EmptyBrowserNotice("正在读取目录…")
+                }
+
+                DirListing.Unreadable -> {
+                    EmptyBrowserNotice(
+                        text = if (!fullAccess) {
+                            "无法读取该目录（可能没有「全部文件权限」）。请点下方按钮授权后返回重试，或在下方直接输入许可文件名尝试打开。"
+                        } else {
+                            "无法读取该目录：系统（常见于车机 / 电视固件）只允许系统媒体库访问这个存储挂载，即使已打开「所有文件访问」也不允许应用直接列出目录。\n" +
+                                "① 在下方输入许可文件名（如 amber.lic）直接尝试打开；\n" +
+                                "② 把 .lic 改名为 .mp3（如 license.mp3）再拷入 U 盘，重新打开本页；\n" +
+                                "③ 把 .lic 复制到「App 目录」或「App 媒体目录」后点上方对应按钮；\n" +
+                                "④ 返回授权页直接粘贴激活码。"
                         },
+                        onGrant = if (!fullAccess) grantAllFiles else null,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    if (target != null) {
+                        Spacer(Modifier.height(10.dp))
+                        ManualPickCard(dir = target, onPick = onPick)
+                    }
+                }
+
+                is DirListing.Ready -> {
+                    if (target == null) {
+                        EmptyBrowserNotice(
+                            text = "没有找到可读取的存储目录。请插入装有 .lic 文件的 U 盘后重新打开，或授予全部文件权限。",
+                            onGrant = grantAllFiles,
+                        )
+                    } else if (state.entries.isEmpty()) {
+                        EmptyBrowserNotice(
+                            text = when {
+                                !fullAccess ->
+                                    "这个文件夹里没有列出任何可选文件。受限模式下 Android 可能隐藏了 U 盘里的 .lic 等非媒体文件（并不代表文件不存在）：请点下面按钮打开「全部文件权限」开关后返回重试；也可以把 .lic 改名为 .mp3（如 license.mp3）再拷入 U 盘；或把 .lic 复制到「App 目录」；也可返回授权页直接粘贴激活码。"
+                                state.fromMediaStore ->
+                                    "这个文件夹里没有可读到的文件：系统不允许直接读取该目录，系统媒体库里也还没有收录这里的文件。可在下方输入许可文件名直接尝试打开；也可把 .lic 改名为 .mp3（如 license.mp3）再拷入该文件夹，或把 .lic 放到「App 目录」「App 媒体目录」，或返回授权页直接粘贴激活码。"
+                                else ->
+                                    "此文件夹里没有可选的许可文件（列出所有 .lic / .txt 及 64KB 内的小文件）。可点上方目录按钮或「上一级」进入其他文件夹查找。"
+                            },
+                            onGrant = if (!fullAccess) grantAllFiles else null,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        ManualPickCard(dir = target, onPick = onPick)
+                    } else {
+                        state.entries.forEachIndexed { index, entry ->
+                            val focusMod = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
+                            BrowserRow(
+                                entry = entry,
+                                modifier = focusMod,
+                                onClick = {
+                                    hint = null
+                                    if (entry.isDir) {
+                                        dir = entry.file
+                                    } else {
+                                        onPick(entry.file, entry.uri)
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        if (state.fromMediaStore) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "该目录由系统媒体库列出（系统限制了直接列目录）；新拷贝的文件若未显示，可在下方输入文件名直接打开。",
+                                color = TextDim,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            ManualPickCard(dir = target, onPick = onPick)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
         }
     }
+}
+
+/** What is known about the current directory; runs on an IO thread. */
+private fun loadListing(context: Context, dir: File): DirListing {
+    val raw = runCatching { dir.listFiles() }.getOrNull()
+    if (raw != null) return DirListing.Ready(entriesFromFiles(raw), fromMediaStore = false)
+    // Firmware may only let MediaProvider list this mount (e.g. an USB stick at /mnt/knox): ask the
+    // media scanner to index it, then read the directory through MediaStore.Files rows.
+    runCatching { MediaStoreFiles.requestScan(context, dir) }
+    val stored = runCatching { MediaStoreFiles.listChildren(context, dir) }.getOrNull()
+        ?: return DirListing.Unreadable
+    return DirListing.Ready(entriesFromStore(dir, stored), fromMediaStore = true)
+}
+
+private fun entriesFromFiles(files: Array<File>): List<BrowserEntry> {
+    val out = ArrayList<BrowserEntry>()
+    for (f in files) {
+        val name = f.name
+        if (name.startsWith(".")) continue
+        if (runCatching { f.isDirectory }.getOrDefault(false)) {
+            if (name.equals("Android", ignoreCase = true)) continue
+            if (name.equals("lost.dir", ignoreCase = true)) continue
+            out.add(BrowserEntry(f, true))
+        } else {
+            // Show every small file, not only .lic/.txt: users sometimes name the file
+            // differently (or Windows hides the extension), and the activation step parses the
+            // content anyway. Large media files are hidden to keep the list usable. Do not gate
+            // on File.isFile: Android 11+ restricted mode may deny stat on USB files while still
+            // returning their names from readdir, in which case they are listed as unreadable.
+            val len = runCatching { f.length() }.getOrDefault(-1L)
+            if (len > LICENSE_FILE_MAX_BYTES) continue
+            val readable = runCatching { f.canRead() }.getOrDefault(false)
+            out.add(BrowserEntry(f, false, len, readable))
+        }
+        if (out.size >= MAX_BROWSER_ENTRIES) break
+    }
+    return sortEntries(out)
+}
+
+private fun entriesFromStore(dir: File, stored: List<StoreFile>): List<BrowserEntry> {
+    val out = ArrayList<BrowserEntry>()
+    for (s in stored) {
+        val name = s.file.name
+        if (name.startsWith(".")) continue
+        if (s.isDir) {
+            if (name.equals("Android", ignoreCase = true)) continue
+            if (name.equals("lost.dir", ignoreCase = true)) continue
+            out.add(BrowserEntry(s.file, true))
+        } else {
+            if (s.size > LICENSE_FILE_MAX_BYTES) continue
+            // MediaProvider serves the bytes itself, so the entry counts as readable even though
+            // the app may not be able to open the raw path.
+            out.add(BrowserEntry(s.file, false, s.size, readable = true, uri = s.uri))
+        }
+        if (out.size >= MAX_BROWSER_ENTRIES) break
+    }
+    return sortEntries(out)
+}
+
+private fun sortEntries(list: MutableList<BrowserEntry>): List<BrowserEntry> {
+    fun rank(f: BrowserEntry): Int {
+        if (f.isDir) return 0
+        val ext = f.file.name.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "lic" -> 1
+            "txt" -> 2
+            else -> 3
+        }
+    }
+    return list.sortedWith(
+        compareBy<BrowserEntry> { rank(it) }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name },
+    )
+}
+
+/**
+ * Resolves a manually typed file name in [dir] (relative sub paths such as `Music/amber.lic` are
+ * allowed): raw path first, then MediaStore rows. Paths never escape [dir].
+ */
+private fun resolveManual(context: Context, dir: File, rawName: String): BrowserEntry? {
+    val cleaned = rawName.trim().replace('\\', '/').removePrefix("/")
+    if (cleaned.isEmpty()) return null
+    val segments = cleaned.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty() || segments.any { it == "." || it == ".." }) return null
+    val name = segments.last()
+    val targetDir = if (segments.size == 1) dir else File(dir, segments.dropLast(1).joinToString("/"))
+    val direct = File(targetDir, name)
+    val rawReadable = runCatching { direct.isFile && direct.canRead() }.getOrDefault(false)
+    if (rawReadable) {
+        val len = runCatching { direct.length() }.getOrDefault(-1L)
+        if (len > LICENSE_FILE_MAX_BYTES) return null
+        return BrowserEntry(direct, false, len, readable = true)
+    }
+    var stored = runCatching { MediaStoreFiles.findByName(context, targetDir, name) }.getOrNull()
+    if (stored == null) {
+        // Not in the index yet (freshly copied, or the directory scan request was ignored): scan
+        // this exact file path once, then look it up again.
+        runCatching { MediaStoreFiles.scanFile(context, direct) }
+        stored = runCatching { MediaStoreFiles.findByName(context, targetDir, name) }.getOrNull()
+    }
+    val found = stored ?: return null
+    if (found.size > LICENSE_FILE_MAX_BYTES) return null
+    return BrowserEntry(found.file, false, found.size, readable = true, uri = found.uri)
 }
 
 @Composable
@@ -383,6 +567,98 @@ private fun EmptyBrowserNotice(text: String, onGrant: (() -> Unit)? = null) {
     }
 }
 
+/**
+ * Last-resort entry: type the license file name and try to open `dir/name` directly (raw path when
+ * readable, otherwise its MediaStore content URI). Useful on mounts that deny `opendir()` yet
+ * allow opening a file whose name is known.
+ */
+@Composable
+private fun ManualPickCard(dir: File, onPick: (File, Uri?) -> Unit) {
+    var name by remember(dir) { mutableStateOf("") }
+    var busy by remember(dir) { mutableStateOf(false) }
+    var error by remember(dir) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Surface1,
+        border = BorderStroke(1.dp, Hairline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text("手动打开文件", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "输入许可文件名（如 amber.lic）直接尝试打开，不依赖目录列表；文件在子文件夹里时写成 文件夹/文件名（如 license/amber.lic）。",
+                color = TextDim,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            BasicTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
+                cursorBrush = SolidColor(Amber),
+                modifier = Modifier.fillMaxWidth().height(46.dp).focusRing(RoundedCornerShape(12.dp)),
+                decorationBox = { inner ->
+                    Box(
+                        Modifier.fillMaxWidth().height(46.dp)
+                            .background(Surface2, RoundedCornerShape(12.dp))
+                            .border(1.dp, Hairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (name.isEmpty()) {
+                            Text("例如 amber.lic", color = TextDim, fontSize = 14.sp)
+                        }
+                        inner()
+                    }
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+            val attempt: () -> Unit = {
+                val wanted = name.trim()
+                if (!busy && wanted.isNotEmpty()) {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) {
+                            runCatching { resolveManual(context.applicationContext, dir, wanted) }.getOrNull()
+                        }
+                        busy = false
+                        if (found == null) {
+                            error = "未能打开「$wanted」：文件不存在，或系统未收录且无法直接读取该目录。请确认文件名（含扩展名）和所在文件夹后再试。"
+                        } else {
+                            onPick(found.file, found.uri)
+                        }
+                    }
+                }
+            }
+            Surface(
+                onClick = attempt,
+                shape = RoundedCornerShape(12.dp),
+                color = if (busy) Surface2 else Amber,
+                modifier = Modifier.height(44.dp).focusRing(RoundedCornerShape(12.dp)),
+            ) {
+                Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (busy) "正在尝试打开…" else "打开这个文件",
+                        color = if (busy) TextDim else OnAccent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (error != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(error!!, color = Amber, fontSize = 12.sp, lineHeight = 18.sp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun BrowserChip(label: String, selected: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
@@ -411,44 +687,6 @@ private fun BrowserChip(label: String, selected: Boolean = false, modifier: Modi
             )
         }
     }
-}
-
-private fun listEntries(dir: File): List<BrowserEntry>? {
-    val files = runCatching { dir.listFiles() }.getOrNull() ?: return null
-    val out = ArrayList<BrowserEntry>()
-    for (f in files) {
-        val name = f.name
-        if (name.startsWith(".")) continue
-        if (runCatching { f.isDirectory }.getOrDefault(false)) {
-            if (name.equals("Android", ignoreCase = true)) continue
-            if (name.equals("lost.dir", ignoreCase = true)) continue
-            out.add(BrowserEntry(f, true))
-        } else {
-            // Show every small file, not only .lic/.txt: users sometimes name the file
-            // differently (or Windows hides the extension), and the activation step parses the
-            // content anyway. Large media files are hidden to keep the list usable. Do not gate
-            // on File.isFile: Android 11+ restricted mode may deny stat on USB files while still
-            // returning their names from readdir, in which case they are listed as unreadable.
-            val len = runCatching { f.length() }.getOrDefault(-1L)
-            if (len > LICENSE_FILE_MAX_BYTES) continue
-            val readable = runCatching { f.canRead() }.getOrDefault(false)
-            out.add(BrowserEntry(f, false, len, readable))
-        }
-        if (out.size >= MAX_BROWSER_ENTRIES) break
-    }
-    fun rank(f: BrowserEntry): Int {
-        if (f.isDir) return 0
-        val ext = f.file.name.substringAfterLast('.', "").lowercase(Locale.US)
-        return when (ext) {
-            "lic" -> 1
-            "txt" -> 2
-            else -> 3
-        }
-    }
-    return out.sortedWith(
-        compareBy<BrowserEntry> { rank(it) }
-            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name },
-    )
 }
 
 /** Breadth-first bounded search for a `.lic` (or small `.txt`) file under the storage roots. */

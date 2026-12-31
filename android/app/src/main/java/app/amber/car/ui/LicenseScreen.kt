@@ -3,6 +3,7 @@ package app.amber.car.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,6 +54,9 @@ import app.amber.car.data.StorageScanner
 import app.amber.car.license.License
 import app.amber.car.license.LicenseState
 import kotlinx.coroutines.delay
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 
 private const val LICENSE_FILE_LIMIT = 64 * 1024
 
@@ -126,13 +130,9 @@ fun LicenseScreen(
         // .lic files to a system "open with" chooser that cannot read them.
         LicenseFileBrowser(
             roots = roots,
-            onPick = { file ->
+            onPick = { file, uri ->
                 showBrowser = false
-                val text = runCatching {
-                    if (file.length() > LICENSE_FILE_LIMIT) null
-                    else file.readBytes().toString(Charsets.UTF_8)
-                }.getOrNull()
-                activateFromText(text)
+                activateFromText(readLicenseText(context, file, uri))
             },
             onCancel = { showBrowser = false },
         )
@@ -516,4 +516,34 @@ private fun SmallButton(label: String, onClick: () -> Unit) {
             Text(label, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
     }
+}
+
+/**
+ * Reads the picked license file: through its MediaStore `content://` URI when the browser had to
+ * list the folder via the media library (mounts the app cannot open directly), otherwise straight
+ * from the raw path. Bounded to [LICENSE_FILE_LIMIT] bytes.
+ */
+private fun readLicenseText(context: Context, file: File, uri: Uri?): String? {
+    if (uri != null) {
+        val fromUri = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { readBoundedUtf8(it) }
+        }.getOrNull()
+        if (fromUri != null) return fromUri
+    }
+    return runCatching {
+        if (file.length() > LICENSE_FILE_LIMIT) null
+        else file.inputStream().use { readBoundedUtf8(it) }
+    }.getOrNull()
+}
+
+private fun readBoundedUtf8(input: InputStream): String? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(4096)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        out.write(buf, 0, n)
+        if (out.size() > LICENSE_FILE_LIMIT) return null
+    }
+    return out.toByteArray().toString(Charsets.UTF_8)
 }

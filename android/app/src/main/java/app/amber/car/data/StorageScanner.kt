@@ -207,20 +207,21 @@ class StorageScanner(private val context: Context) {
             )
         }
 
-        // In restricted mode prefer the playable MediaStore content:// entry when a walked file has
-        // the same file name: raw file paths on USB drives may be listed but not readable.
+        // Prefer the playable MediaStore content:// entry when a walked file has the same file name
+        // and the raw path cannot be read: on restricted mode, and also on car head units whose USB
+        // stick lives on a firmware-specific mount (e.g. /mnt/knox) that only MediaProvider may open
+        // even when the app holds "all files access" — readdir() may work while open() gets EACCES.
         val msByName = HashMap<String, MediaStoreItem>()
-        if (restricted) {
-            for (item in msItems) {
-                if (!item.isMusic && isSystemSoundPath(item.dataPath)) continue
-                msByName.putIfAbsent(item.track.fileName.lowercase(), item)
-            }
+        for (item in msItems) {
+            if (!item.isMusic && isSystemSoundPath(item.dataPath)) continue
+            msByName.putIfAbsent(item.track.fileName.lowercase(), item)
         }
         var msPreferred = 0
         val tracksByPath = LinkedHashMap<String, Track>()
         for ((key, file) in audioFiles) {
             val m = metaByPath[key]
-            val ms = if (restricted) msByName[file.name.lowercase()] else null
+            val rawReadable = runCatching { file.canRead() }.getOrDefault(false)
+            val ms = if (restricted || !rawReadable) msByName[file.name.lowercase()] else null
             if (ms != null) {
                 val dir = ms.track.directory.ifBlank { file.parentFile?.absolutePath.orEmpty() }
                 val t = ms.track.copy(
@@ -322,7 +323,7 @@ class StorageScanner(private val context: Context) {
         }
         diag += "目录遍历：$walkFound 首（访问 $visited 个文件）"
         diag += "系统媒体库补充：$mediaStoreAdded 首"
-        if (msPreferred > 0) diag += "媒体库地址替换（受限模式）：$msPreferred 首"
+        if (msPreferred > 0) diag += "媒体库地址替换（受限模式 / 文件无法直读）：$msPreferred 首"
         diag += "已选文件夹：$safAdded 首"
         diag += ""
         diag += "=== 存储根目录（${roots.size}）==="
@@ -429,7 +430,15 @@ class StorageScanner(private val context: Context) {
                 val id = if (idIdx >= 0 && !c.isNull(idIdx)) c.getLong(idIdx) else -1L
                 val data = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx)?.takeIf { it.isNotBlank() } else null
                 val contentUri = if (id >= 0) ContentUris.withAppendedId(collection, id).toString() else null
-                val path = (if (preferContentUri) contentUri else data ?: contentUri) ?: continue
+                // A raw path that the app cannot open (open() would fail with EACCES even though the
+                // media library lists it, e.g. USB sticks on vendor mounts like /mnt/knox) must stay
+                // addressed through MediaProvider's content:// URI so ExoPlayer can play it.
+                val rawReadable = data != null && runCatching { File(data).canRead() }.getOrDefault(false)
+                val path = when {
+                    preferContentUri -> contentUri ?: data ?: continue
+                    !rawReadable && contentUri != null -> contentUri
+                    else -> data ?: contentUri ?: continue
+                }
                 val display = (if (displayIdx >= 0) c.str(displayIdx) else null).orEmpty()
                     .ifBlank { data?.substringAfterLast('/') ?: path.substringAfterLast('/') }
                 val base = TrackTitles.fallbackTitle(display).ifBlank { display }

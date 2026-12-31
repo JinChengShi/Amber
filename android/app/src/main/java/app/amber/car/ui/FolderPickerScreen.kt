@@ -49,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.amber.car.StorageAccess
+import app.amber.car.data.MediaStoreFiles
 import app.amber.car.data.StorageScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -93,7 +94,15 @@ fun FolderPickerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val listing = remember(dir, fullAccess) { dir?.let { subDirs(it) } }
+    val state by produceState<SubDirsState>(initialValue = SubDirsState.Loading, dir, fullAccess) {
+        val target = dir
+        value = if (target == null) {
+            SubDirsState.Unreadable
+        } else {
+            withContext(Dispatchers.IO) { listSubDirs(context.applicationContext, target) }
+        }
+    }
+    val listing = (state as? SubDirsState.Ready)?.dirs
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
 
@@ -193,8 +202,18 @@ fun FolderPickerScreen(
 
             when {
                 dir == null -> PickerNotice("没有找到可读取的存储目录。请插入 U 盘后重新打开，或授予全部文件权限。")
-                listing == null -> PickerNotice("无法读取该目录（可能没有「全部文件权限」）。可点上方「选择当前文件夹」仍尝试扫描，或先授予全部文件权限。")
-                listing.isEmpty() -> PickerNotice("该文件夹下没有子文件夹，可直接点上方「选择当前文件夹」扫描这里的歌曲。")
+                state is SubDirsState.Loading -> PickerNotice("正在读取目录…")
+                listing == null -> PickerNotice(
+                    if (fullAccess) {
+                        "系统只允许系统媒体库访问这个存储挂载，应用无法直接列出目录里的子文件夹。可点上方「选择当前文件夹」仍尝试扫描该目录里的歌曲（通过系统媒体库），或换一个目录。"
+                    } else {
+                        "无法读取该目录（可能没有「全部文件权限」）。可点上方「选择当前文件夹」仍尝试扫描，或先授予全部文件权限。"
+                    }
+                )
+                listing.isEmpty() -> PickerNotice(
+                    if (fullAccess) "该文件夹下没有子文件夹（或系统限制了目录列举）。可直接点上方「选择当前文件夹」扫描这里的歌曲。"
+                    else "该文件夹下没有子文件夹，可直接点上方「选择当前文件夹」扫描这里的歌曲。"
+                )
                 else -> listing.forEach { child ->
                     PickerDirRow(dir = child, showAudioSummary = showAudioSummary, onClick = { dir = child })
                     Spacer(Modifier.height(8.dp))
@@ -342,16 +361,37 @@ private fun PickerNotice(text: String) {
     }
 }
 
-private fun subDirs(dir: File): List<File>? {
-    val files = runCatching { dir.listFiles() }.getOrNull() ?: return null
-    return files
-        .filter { f ->
+private sealed interface SubDirsState {
+    data object Loading : SubDirsState
+    data object Unreadable : SubDirsState
+    data class Ready(val dirs: List<File>) : SubDirsState
+}
+
+/**
+ * Lists sub folders for the picker. Falls back to MediaStore.Files rows when the firmware denies
+ * raw directory listing for the mount (some car head units only let MediaProvider read the USB
+ * stick, e.g. `/mnt/knox`, even with "all files access").
+ */
+private fun listSubDirs(context: android.content.Context, dir: File): SubDirsState {
+    val files = runCatching { dir.listFiles() }.getOrNull()
+    val dirs = if (files != null) {
+        files.filter { f ->
             val name = f.name
             f.isDirectory && !name.startsWith(".") &&
                 !name.equals("Android", ignoreCase = true) &&
                 !name.equals("lost.dir", ignoreCase = true)
         }
-        .sortedBy { it.name.lowercase(Locale.US) }
+    } else {
+        val stored = runCatching { MediaStoreFiles.listChildren(context, dir) }.getOrNull()
+            ?: return SubDirsState.Unreadable
+        stored.filter { s ->
+            val name = s.file.name
+            s.isDir && !name.startsWith(".") &&
+                !name.equals("Android", ignoreCase = true) &&
+                !name.equals("lost.dir", ignoreCase = true)
+        }.map { it.file }
+    }
+    return SubDirsState.Ready(dirs.sortedBy { it.name.lowercase(Locale.US) })
 }
 
 private fun rootLabel(root: File): String {
