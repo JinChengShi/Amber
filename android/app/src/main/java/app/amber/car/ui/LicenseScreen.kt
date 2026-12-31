@@ -94,7 +94,7 @@ fun LicenseScreen(
                 info = null
             }
             License.extractKey(text).isEmpty() -> {
-                error = "文件里没有找到激活码，请确认选择的是客服发来的 .lic 许可文件"
+                error = "文件里没有找到激活码，请确认选择的是授权方发来的 .lic 许可文件"
                 info = null
             }
             else -> {
@@ -232,7 +232,7 @@ fun LicenseScreen(
                 Text("输入激活码", color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "收到客服发来的 .lic 许可文件时，点下方「从文件导入」会在应用内打开文件浏览，直接点选文件即可激活；也可以把激活码或整份许可文件内容粘贴到这里。",
+                    "收到授权方发来的 .lic 许可文件时，点下方「从文件导入」会在应用内打开文件浏览，直接点选文件即可激活；也可以把激活码或整份许可文件内容粘贴到这里。",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -343,7 +343,7 @@ fun LicenseScreen(
                 Spacer(Modifier.height(14.dp))
                 KeyValueRow(
                     "换设备 / 重装",
-                    "未绑定设备的激活码可直接继续使用；绑定设备的激活码请把新设备机器码发给客服重新签发。移除本机激活不会重置 7 天试用。",
+                    "未绑定设备的激活码可直接继续使用；绑定设备的激活码请把新设备机器码发给授权方重新签发。移除本机激活不会重置 7 天试用。",
                 )
                 KeyValueRow(
                     "桌面与车机",

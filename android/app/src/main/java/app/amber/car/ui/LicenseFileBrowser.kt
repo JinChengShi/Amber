@@ -207,7 +207,7 @@ fun LicenseFileBrowser(
 
             Spacer(Modifier.height(10.dp))
             Text(
-                "进入 U 盘或本机文件夹，点选客服发来的许可文件（.lic / .txt 均可，其他小文件也会列出）即可激活。",
+                "进入 U 盘或本机文件夹，点选授权方发来的许可文件（.lic / .txt 均可，其他小文件也会列出）即可激活。",
                 color = TextDim,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
@@ -424,7 +424,7 @@ private fun listEntries(dir: File): List<BrowserEntry>? {
             if (name.equals("lost.dir", ignoreCase = true)) continue
             out.add(BrowserEntry(f, true))
         } else {
-            // Show every small file, not only .lic/.txt: sellers sometimes name the file
+            // Show every small file, not only .lic/.txt: users sometimes name the file
             // differently (or Windows hides the extension), and the activation step parses the
             // content anyway. Large media files are hidden to keep the list usable. Do not gate
             // on File.isFile: Android 11+ restricted mode may deny stat on USB files while still

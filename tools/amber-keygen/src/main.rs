@@ -1,16 +1,16 @@
-//! Seller-side CLI for Amber license keys.
+//! CLI for issuing Amber license keys.
 //!
 //! The signing seed is generated once and kept OUTSIDE the repository (default:
 //! `~/.amber-license/seller.key`). Only the public key is compiled into the app, so the seed
-//! never ships to buyers. Back it up: losing it means you can no longer issue keys that the
+//! never ships to end users. Back it up: losing it means you can no longer issue keys that the
 //! released app accepts, and leaking it means anyone can.
 //!
 //! ```text
-//! amber-keygen init                 # create the seller key pair (once), print the public key
+//! amber-keygen init                 # create the signing key pair (once), print the public key
 //! amber-keygen issue                # perpetual, not device-bound
 //! amber-keygen issue --days 365     # annual
 //! amber-keygen issue --machine AB12C-DE34F --ref tb-123456
-//! amber-keygen batch --count 100    # 100 cards for auto-delivery (one key per line)
+//! amber-keygen batch --count 100    # 100 keys, one per line
 //! amber-keygen inspect AMBER-...    # decode a key and check its signature
 //! amber-keygen pubkey               # print the embedded public key of the current seed
 //! ```
@@ -23,25 +23,25 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const HELP: &str = "\
-Amber 激活码签发工具（卖家自用，请勿分发给买家）
+Amber 激活码签发工具（签发方自用，请勿分发给最终用户）
 
 用法：
   amber-keygen init [--force] [--keyfile <path>]
-      生成卖家签名私钥（默认 %USERPROFILE%\\.amber-license\\seller.key，可用环境变量
+      生成签名私钥（默认 %USERPROFILE%\\.amber-license\\seller.key，可用环境变量
       AMBER_SELLER_KEY 覆盖）。--force 会覆盖已有私钥：旧私钥签发的激活码将无法在新版本中校验。
   amber-keygen issue [--forever | --days <N>] [--machine <XXXXX-XXXXX>] [--ref <备注>] [--keyfile <path>]
       签发一条激活码。默认永久授权、不绑定设备。
         --days N         有效期 N 天（自签发起）
         --forever        永久有效（默认）
-        --machine CODE   绑定买家在「设置 → 授权激活」里看到的机器码
+        --machine CODE   绑定用户在「设置 → 授权激活」里看到的机器码
         --ref TEXT       备注/订单号（最多 16 字节，写入激活码，仅用于核对）
   amber-keygen inspect <激活码>
       解析激活码、显示内容并校验签名（不会修改任何东西）。
-  amber-keygen batch --count <N> [--out <卡密文件>] [--ledger <台账CSV>] [--prefix <前缀>] [--start <起始序号>]
+  amber-keygen batch --count <N> [--out <激活码清单>] [--ledger <台账CSV>] [--prefix <前缀>] [--start <起始序号>]
                      [--forever | --days <N>] [--keyfile <path>]
-      批量生成不绑定设备的激活码，用于淘宝自动发货：
+      批量生成不绑定设备的激活码（一行一条，便于批量发放）：
         --count N        生成数量（1–9999）
-        --out FILE       卡密文件，一行一条激活码（默认 amber-cards-<日期>-<序号>.txt）
+        --out FILE       激活码清单文件，一行一条（默认 amber-cards-<日期>-<序号>.txt）
         --ledger FILE    台账 CSV（默认与 --out 同名的 .ledger.csv），记录备注、激活码、签发日期
         --prefix TEXT    备注前缀（默认 tb，最多 2 个 ASCII 字符；备注形如 tb-20261230-0001，共 16 字节）
         --start N        起始序号（默认 1；同一天补卡时用，避免备注重复）
@@ -118,7 +118,7 @@ fn parse_keyfile(args: &[String]) -> Result<Option<PathBuf>, String> {
 fn load_seed(path: &Path) -> Result<[u8; 32], String> {
     let text = std::fs::read_to_string(path).map_err(|e| {
         format!(
-            "无法读取卖家私钥 {}：{e}\n请先运行 `amber-keygen init` 生成密钥。",
+            "无法读取签名私钥 {}：{e}\n请先运行 `amber-keygen init` 生成密钥。",
             path.display()
         )
     })?;
@@ -154,7 +154,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     let path = parse_keyfile(args)?.unwrap_or_else(default_key_path);
     if path.exists() && !force {
         return Err(format!(
-            "卖家私钥已存在：{}\n如需重新生成请加 --force。注意：重新生成后，旧私钥签发的激活码在新版本里全部失效，\n并且必须把新公钥写入 crates/amber-core/src/license.rs 重新编译发布。",
+            "签名私钥已存在：{}\n如需重新生成请加 --force。注意：重新生成后，旧私钥签发的激活码在新版本里全部失效，\n并且必须把新公钥写入 crates/amber-core/src/license.rs 重新编译发布。",
             path.display()
         ));
     }
@@ -178,8 +178,8 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
 
-    println!("已生成卖家签名私钥：{}", path.display());
-    println!("请立即备份该文件并妥善保密——任何拿到它的人都能签发激活码；不要提交到仓库或发给买家。\n");
+    println!("已生成签名私钥：{}", path.display());
+    println!("请立即备份该文件并妥善保密——任何拿到它的人都能签发激活码；不要提交到仓库或发给最终用户。\n");
     println!("当前内嵌公钥（与 license.rs 里的一致才说明应用能校验你的激活码）：");
     println!("{}", rust_pubkey_snippet(&pk));
     println!("公钥十六进制：{}", hex_encode(&pk));
@@ -198,8 +198,8 @@ fn cmd_pubkey(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Signs one key with the seller key and self-checks it with the derived public key (catches
-/// typos in the encoder before a buyer ever sees the key).
+/// Signs one key with the signing key and self-checks it with the derived public key (catches
+/// typos in the encoder before a user ever sees the key).
 fn sign_key(
     kp: &Ed25519KeyPair,
     plan: &str,
@@ -272,7 +272,7 @@ fn cmd_issue(args: &[String]) -> Result<(), String> {
         let norm = license::normalize_machine_code(&machine_raw)
             .ok_or_else(|| format!("机器码格式不正确：{machine_raw}（应为 10 位十六进制，如 AB12C-DE34F）"))?;
         if norm.chars().filter(|c| *c != '-').all(|c| c == '0') {
-            return Err("机器码不能全为 0，请让买家重新复制".into());
+            return Err("机器码不能全为 0，请让用户重新复制".into());
         }
         norm
     };
@@ -294,7 +294,7 @@ fn cmd_issue(args: &[String]) -> Result<(), String> {
         );
     }
 
-    println!("激活码（整段复制发给买家，共 {} 个字符）：\n", key.len());
+    println!("激活码（整段复制发给用户，共 {} 个字符）：\n", key.len());
     println!("{key}\n");
     println!("授权版本：{}（{}）", license::PLAN_LABEL, payload.plan);
     println!("签发日期：{}", license::format_date_cn(now));
@@ -394,7 +394,7 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
     });
     if out.exists() {
         return Err(format!(
-            "{} 已存在，为避免覆盖未售出的卡密，请换一个 --out（同一天补卡可用 --start 接续序号）",
+            "{} 已存在，为避免覆盖尚未使用的激活码，请换一个 --out（同一天再次生成可用 --start 接续序号）",
             out.display()
         ));
     }
@@ -430,7 +430,7 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
             decoded.issued_at,
             license::format_date_cn(decoded.issued_at),
             expires,
-            "自动发货卡密"
+            "批量激活码"
         ));
     }
 
@@ -443,9 +443,9 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
     std::fs::write(&ledger, &csv).map_err(|e| format!("无法写入 {}：{e}", ledger.display()))?;
 
     println!("已生成 {count} 条不绑定设备的激活码（{}）", plan);
-    println!("卡密文件（一行一条，直接粘贴/导入淘宝自动发货卡密库）：");
+    println!("激活码清单（一行一条）：");
     println!("  {}", out.display());
-    println!("台账 CSV（自己留存，按「备注」核对订单）：");
+    println!("台账 CSV（自己留存，按「备注」核对）：");
     println!("  {}", ledger.display());
     println!(
         "备注范围：{prefix}-{date}-{start:04} … {prefix}-{date}-{:04}",
@@ -460,7 +460,7 @@ fn cmd_batch(args: &[String]) -> Result<(), String> {
         None => println!("有效期：永久有效"),
     }
     println!("私钥文件：{}", path.display());
-    println!("提示：同一天再补卡请加 --start {next}（避免备注重复）。", next = start + count);
+    println!("提示：同一天再次生成请加 --start {next}（避免备注重复）。", next = start + count);
     Ok(())
 }
 

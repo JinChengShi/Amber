@@ -2639,14 +2639,14 @@ function licenseTabHTML() {
       <div class="kv lic-kv">${rows.join('')}</div>
       <div class="lic-activate">
         <label class="lic-label" for="licKeyInput">输入激活码</label>
-        <textarea class="input lic-key-input" id="licKeyInput" spellcheck="false" autocomplete="off" placeholder="粘贴以 AMBER- 开头的激活码，或整份许可文件内容（在店铺购买后由客服提供）"></textarea>
+        <textarea class="input lic-key-input" id="licKeyInput" spellcheck="false" autocomplete="off" placeholder="粘贴以 AMBER- 开头的激活码，或整份许可文件内容（由授权方提供）"></textarea>
         <div class="lic-actions">
           <button class="btn primary" data-action="license-activate">${icon('shield', 16)} ${activated ? '激活新激活码' : '激活'}</button>
           <button class="btn ghost" data-action="license-import">${icon('import', 16)} 从文件导入</button>
           ${actionRow}
         </div>
       </div>
-      <p class="lic-note">收到客服发来的 <code>.lic</code> 许可文件时，点「从文件导入」选择该文件即可，无需手动输入长激活码；也可把文件内容整段粘贴到输入框。激活码使用 Ed25519 签名离线校验，只保存在本机数据库，不联网、不上传机器码与任何使用数据。</p>
+      <p class="lic-note">收到授权方发来的 <code>.lic</code> 许可文件时，点「从文件导入」选择该文件即可，无需手动输入长激活码；也可把文件内容整段粘贴到输入框。激活码使用 Ed25519 签名离线校验，只保存在本机数据库，不联网、不上传机器码与任何使用数据。</p>
     </div>
     <div class="card">
       <h3>${icon('info', 18)} 版本功能说明</h3>
@@ -2674,8 +2674,8 @@ function licenseTabHTML() {
         </div>
       </div>
       <div class="kv lic-kv">
-        <div class="k">换电脑 / 重装</div><div class="v">未绑定设备的激活码可直接继续使用；绑定设备的激活码请把新机器码发给客服重新签发。移除本机激活不会重置 7 天试用。</div>
-        <div class="k">购买方式</div><div class="v">在店铺下单后由客服发送激活码（价格与购买方式以店铺商品页为准）；默认发放不绑定设备的激活码，无需提供机器码；如客服要求绑定设备，再把「本机机器码」发过去。</div>
+        <div class="k">换电脑 / 重装</div><div class="v">未绑定设备的激活码可直接继续使用；绑定设备的激活码请把新机器码发给授权方重新签发。移除本机激活不会重置 7 天试用。</div>
+        <div class="k">授权获取</div><div class="v">激活码由授权方发放；默认发放不绑定设备的激活码，无需提供机器码；如授权方要求绑定设备，再提供「本机机器码」。</div>
       </div>
     </div>
   </div>`;

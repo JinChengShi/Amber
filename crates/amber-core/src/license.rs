@@ -243,7 +243,7 @@ pub struct LicensePayload {
     pub expires_at: i64,
     /// Bound machine code (`XXXXX-XXXXX`) or empty when the key is not device-bound.
     pub machine: String,
-    /// Free-form note for the seller (order id / buyer handle), truncated to 16 bytes.
+    /// Free-form reference note, truncated to 16 bytes.
     pub reference: String,
 }
 
@@ -553,7 +553,7 @@ fn verify_payload(
         let local = normalize_machine_code(local_machine_code).unwrap_or_default();
         if local.is_empty() || local != payload.machine {
             return Err(format!(
-                "激活码绑定的是另一台设备（{}），本机机器码为 {}。请把本机机器码发给客服重新签发。",
+                "激活码绑定的是另一台设备（{}），本机机器码为 {}。请把本机机器码发给授权方重新签发。",
                 payload.machine,
                 if local.is_empty() { "未知".into() } else { local }
             ));
@@ -851,10 +851,10 @@ mod tests {
 
         // Reference is truncated to 16 bytes on a char boundary.
         let mut long = base_payload();
-        long.reference = "淘宝订单号202612300001".into();
+        long.reference = "订单号202612300001".into();
         let decoded = decode_payload(&encode_payload(&long).unwrap()).unwrap();
         assert!(decoded.reference.len() <= MAX_REF_BYTES);
-        assert!("淘宝订单号202612300001".starts_with(&decoded.reference));
+        assert!("订单号202612300001".starts_with(&decoded.reference));
 
         let mut bad = base_payload();
         bad.machine = "not-a-code".into();

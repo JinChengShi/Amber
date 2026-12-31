@@ -37,6 +37,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,15 +100,14 @@ fun EffectsScreen(
             onBack = onBack,
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // 手机竖屏用单列：两列时名称会被图标和「多声道」标签挤成「3…」「黑…」。
-            val columns = when {
-                maxWidth >= 720.dp -> 3
-                maxWidth >= 480.dp -> 2
-                else -> 1
-            }
+            // 卡片宽度能放下「图标 + 可读文字」就尽量多列；窄屏或系统字体放大到放不下时才退回单列。
+            val fontScale = LocalDensity.current.fontScale
+            val gap = 10.dp
+            val minCardWidth = 140.dp * fontScale
+            val columns = ((maxWidth - 32.dp + gap) / (minCardWidth + gap)).toInt().coerceIn(1, 4)
             Column(
                 Modifier.fillMaxSize().verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 SettingsGrid(SoundEffects.all, columns) { index, fx ->
                     EffectCard(
@@ -183,7 +183,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.27" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.28" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()

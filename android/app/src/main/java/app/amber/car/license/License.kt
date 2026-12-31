@@ -105,7 +105,7 @@ object License {
             if (local.isEmpty() || local != payload.machine) {
                 return KeyCheck.Invalid(
                     "激活码绑定的是另一台设备（${payload.machine}），本机机器码为 " +
-                        "${if (local.isEmpty()) "未知" else local}。请把本机机器码发给客服重新签发。",
+                        "${if (local.isEmpty()) "未知" else local}。请把本机机器码发给授权方重新签发。",
                 )
             }
         }

@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Vectors were produced by LicenseStudio's `license-core` with the embedded seller seed, so they
+ * Vectors were produced by LicenseStudio's `license-core` with the embedded test seed, so they
  * prove the Android verifier accepts exactly the keys the desktop app and LicenseStudio accept.
  * Issue time 1_798_000_000, 365-day expiry 1_829_536_000, 7-day expiry 1_798_604_800.
  */
