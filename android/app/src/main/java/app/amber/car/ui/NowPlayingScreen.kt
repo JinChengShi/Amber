@@ -676,16 +676,16 @@ private fun CompactPlayer(
     Box(
         Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp).clipToBounds(),
     ) {
-        // Portrait / narrow layout: the album disc spins at the bottom as a translucent backdrop
-        // behind the lyrics instead of sitting above them (the header takes the full width).
+        // Portrait / narrow layout: the album disc spins behind the lyrics as a translucent
+        // backdrop, vertically and horizontally centred on the page instead of sitting above the
+        // lyrics or hanging off the bottom edge (the header takes the full width).
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val backdropSize = maxWidth
             VinylDisc(
                 cover = cover,
                 size = backdropSize,
                 playing = hasTrack && player.isPlaying,
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .offset(y = backdropSize * 0.46f)
+                modifier = Modifier.align(Alignment.Center)
                     .graphicsLayer { alpha = 0.34f },
             )
         }
