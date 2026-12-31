@@ -135,6 +135,9 @@ object SafStorage {
                         while (c.moveToNext() && docsVisited < MAX_DOCS) {
                             docsVisited++
                             treeDocs++
+                            if (docsVisited % 100 == 0) {
+                                onProgress("正在读取文件夹…已扫描 $docsVisited 项，音频 $treeAudio 首")
+                            }
                             val id = c.getString(idIdx) ?: continue
                             val name = c.getString(nameIdx)?.trim().orEmpty()
                             val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""

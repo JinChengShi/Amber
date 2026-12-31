@@ -1,6 +1,8 @@
 package app.amber.car.data
 
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -28,26 +30,60 @@ object AudioTags {
     private const val MAX_OGG_SCAN = 256 * 1024
     private const val MAX_VORBIS_ENTRIES = 4096
 
-    /** Reads embedded tags from [file]; returns null when the format is unknown or nothing is tagged. */
+    /**
+     * Reads embedded tags from [file]; returns null when the format is unknown or nothing is tagged.
+     * The file is opened exactly once (a USB drive or FUSE mount can take tens of milliseconds per
+     * open, so scanning thousands of tracks must not reopen each file per tag block).
+     */
     fun read(file: File): TagInfo? {
-        val length = runCatching { file.length() }.getOrDefault(0L)
-        if (length <= 0L) return null
         val ext = file.extension.lowercase()
-        val head = runCatching {
+        return runCatching {
             RandomAccessFile(file, "r").use { raf ->
-                val buf = ByteArray(12)
-                val n = raf.read(buf)
-                if (n <= 0) ByteArray(0) else buf.copyOf(n)
+                if (raf.length() <= 0L) return@use null
+                val head = ByteArray(12)
+                val n = raf.read(head)
+                if (n <= 0) return@use null
+                val h = if (n >= 12) head else head.copyOf(n)
+                raf.seek(0)
+                when {
+                    startsWith(h, 0, "ID3") -> readMp3(raf)
+                    startsWith(h, 0, "fLaC") -> readFlac(raf)
+                    startsWith(h, 4, "ftyp") || ext == "m4a" || ext == "mp4" -> readMp4(raf)
+                    startsWith(h, 0, "OggS") -> readOgg(raf)
+                    startsWith(h, 0, "RIFF") -> readWav(raf)
+                    ext == "mp3" -> readMp3(raf)
+                    else -> null
+                }
             }
-        }.getOrNull() ?: return null
+        }.getOrNull()?.takeUnless { it.isEmpty() }
+    }
+
+    /**
+     * Reads tags from a (non-seekable) stream, used for `content://` documents granted through the
+     * system folder picker: opening every SAF track through MediaMetadataRetriever is painfully
+     * slow over USB, while these formats keep their tag block right at the start of the file.
+     * MP4 / M4A are not handled here — callers fall back to MediaMetadataRetriever for them.
+     */
+    fun readStream(input: InputStream, ext: String): TagInfo? {
+        val bis = BufferedInputStream(input, 16 * 1024)
+        bis.mark(16)
+        val head = ByteArray(12)
+        var n = 0
+        while (n < 12) {
+            val r = bis.read(head, n, 12 - n)
+            if (r < 0) break
+            n += r
+        }
+        if (n <= 0) return null
+        runCatching { bis.reset() }
+        val h = if (n >= 12) head else head.copyOf(n)
         val info = runCatching {
             when {
-                startsWith(head, 0, "ID3") -> readMp3(file)
-                startsWith(head, 0, "fLaC") -> readFlac(file)
-                startsWith(head, 4, "ftyp") || ext == "m4a" || ext == "mp4" -> readMp4(file)
-                startsWith(head, 0, "OggS") -> readOgg(file)
-                startsWith(head, 0, "RIFF") -> readWav(file)
-                ext == "mp3" -> readMp3(file)
+                startsWith(h, 0, "ID3") -> readId3v2Stream(bis)
+                startsWith(h, 0, "fLaC") -> readFlacStream(bis)
+                startsWith(h, 0, "OggS") -> readOggStream(bis)
+                startsWith(h, 0, "RIFF") -> readWavStream(bis)
+                ext == "mp3" -> readId3v2Stream(bis)
                 else -> null
             }
         }.getOrNull()
@@ -56,10 +92,10 @@ object AudioTags {
 
     // ---------------------------------------------------------------- MP3 / ID3
 
-    private fun readMp3(file: File): TagInfo? {
-        val v2 = readId3v2(file)
+    private fun readMp3(raf: RandomAccessFile): TagInfo? {
+        val v2 = readId3v2(raf)
         if (v2 != null && v2.artist.isNotBlank() && v2.title.isNotBlank()) return v2
-        val v1 = readId3v1(file)
+        val v1 = readId3v1(raf)
         if (v2 == null) return v1
         if (v1 == null) return v2
         return TagInfo(
@@ -69,19 +105,20 @@ object AudioTags {
         )
     }
 
-    private fun readId3v2(file: File): TagInfo? = RandomAccessFile(file, "r").use { raf ->
-        if (raf.length() < 10) return@use null
+    private fun readId3v2(raf: RandomAccessFile): TagInfo? {
+        raf.seek(0)
+        if (raf.length() < 10) return null
         val head = ByteArray(10)
         raf.readFully(head)
-        if (!startsWith(head, 0, "ID3")) return@use null
+        if (!startsWith(head, 0, "ID3")) return null
         val major = head[3].toInt() and 0xFF
         val flags = head[5].toInt() and 0xFF
         val size = synchsafe(head, 6)
-        if (size <= 0) return@use null
+        if (size <= 0) return null
         val readSize = minOf(size, MAX_TAG_BYTES)
         val body = ByteArray(readSize)
         raf.readFully(body)
-        parseId3v2(body, major, flags)
+        return parseId3v2(body, major, flags)
     }
 
     private fun parseId3v2(raw: ByteArray, major: Int, flags: Int): TagInfo {
@@ -120,14 +157,14 @@ object AudioTags {
         return TagInfo(title, artist, album)
     }
 
-    private fun readId3v1(file: File): TagInfo? = RandomAccessFile(file, "r").use { raf ->
+    private fun readId3v1(raf: RandomAccessFile): TagInfo? {
         val len = raf.length()
-        if (len < 128) return@use null
+        if (len < 128) return null
         raf.seek(len - 128)
         val b = ByteArray(128)
         raf.readFully(b)
-        if (!startsWith(b, 0, "TAG")) return@use null
-        TagInfo(
+        if (!startsWith(b, 0, "TAG")) return null
+        return TagInfo(
             title = id3v1Field(b, 3),
             artist = id3v1Field(b, 33),
             album = id3v1Field(b, 63),
@@ -183,11 +220,12 @@ object AudioTags {
 
     // ---------------------------------------------------------------- FLAC
 
-    private fun readFlac(file: File): TagInfo? = RandomAccessFile(file, "r").use { raf ->
+    private fun readFlac(raf: RandomAccessFile): TagInfo? {
+        if (raf.length() < 8) return null
+        raf.seek(0)
         val magic = ByteArray(4)
-        if (raf.length() < 8) return@use null
         raf.readFully(magic)
-        if (!startsWith(magic, 0, "fLaC")) return@use null
+        if (!startsWith(magic, 0, "fLaC")) return null
         val header = ByteArray(4)
         while (raf.read(header) == 4) {
             val last = (header[0].toInt() and 0x80) != 0
@@ -197,29 +235,143 @@ object AudioTags {
                 (header[3].toInt() and 0xFF)
             val bodyStart = raf.filePointer
             if (type == 4) {
-                if (len > MAX_TAG_BYTES) return@use null
+                if (len > MAX_TAG_BYTES) return null
                 val body = ByteArray(len)
-                if (raf.read(body) != len) return@use null
-                return@use parseVorbisComment(body, 0, len)
+                if (raf.read(body) != len) return null
+                return parseVorbisComment(body, 0, len)
             }
-            if (last) return@use null
+            if (last) return null
             raf.seek(bodyStart + len)
         }
-        null
+        return null
     }
 
     // ---------------------------------------------------------------- Ogg Vorbis / Opus
 
-    private fun readOgg(file: File): TagInfo? = RandomAccessFile(file, "r").use { raf ->
+    private fun readOgg(raf: RandomAccessFile): TagInfo? {
         val len = minOf(raf.length(), MAX_OGG_SCAN.toLong()).toInt()
-        if (len < 16) return@use null
+        if (len < 16) return null
+        raf.seek(0)
         val buf = ByteArray(len)
         raf.readFully(buf)
         val opus = indexOf(buf, "OpusTags".toByteArray(Charsets.US_ASCII), 0, len)
-        if (opus >= 0) return@use parseVorbisComment(buf, opus + 8, len)
+        if (opus >= 0) return parseVorbisComment(buf, opus + 8, len)
         val vorbis = indexOf(buf, byteArrayOf(3) + "vorbis".toByteArray(Charsets.US_ASCII), 0, len)
-        if (vorbis >= 0) return@use parseVorbisComment(buf, vorbis + 7, len)
-        null
+        if (vorbis >= 0) return parseVorbisComment(buf, vorbis + 7, len)
+        return null
+    }
+
+    // ------------------------------------------------- stream variants (content:// tracks)
+
+    private fun readExact(input: InputStream, n: Int): ByteArray? {
+        if (n < 0) return null
+        val buf = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r = input.read(buf, off, n - off)
+            if (r < 0) return null
+            off += r
+        }
+        return buf
+    }
+
+    private fun skipFully(input: InputStream, n: Long): Boolean {
+        var left = n
+        val scratch = ByteArray(8 * 1024)
+        while (left > 0) {
+            val skipped = input.skip(left)
+            if (skipped > 0) {
+                left -= skipped
+                continue
+            }
+            val r = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
+            if (r < 0) return false
+            left -= r
+        }
+        return true
+    }
+
+    private fun readId3v2Stream(input: InputStream): TagInfo? {
+        val head = readExact(input, 10) ?: return null
+        if (!startsWith(head, 0, "ID3")) return null
+        val major = head[3].toInt() and 0xFF
+        val flags = head[5].toInt() and 0xFF
+        val size = synchsafe(head, 6)
+        if (size <= 0) return null
+        val body = readExact(input, minOf(size, MAX_TAG_BYTES)) ?: return null
+        return parseId3v2(body, major, flags)
+    }
+
+    private fun readFlacStream(input: InputStream): TagInfo? {
+        val magic = readExact(input, 4) ?: return null
+        if (!startsWith(magic, 0, "fLaC")) return null
+        while (true) {
+            val header = readExact(input, 4) ?: return null
+            val last = (header[0].toInt() and 0x80) != 0
+            val type = header[0].toInt() and 0x7F
+            val len = ((header[1].toInt() and 0xFF) shl 16) or
+                ((header[2].toInt() and 0xFF) shl 8) or
+                (header[3].toInt() and 0xFF)
+            if (type == 4) {
+                if (len > MAX_TAG_BYTES) return null
+                val body = readExact(input, len) ?: return null
+                return parseVorbisComment(body, 0, len)
+            }
+            if (last) return null
+            if (!skipFully(input, len.toLong())) return null
+        }
+    }
+
+    private fun readOggStream(input: InputStream): TagInfo? {
+        val buf = ByteArray(MAX_OGG_SCAN)
+        var total = 0
+        while (total < buf.size) {
+            val r = input.read(buf, total, buf.size - total)
+            if (r < 0) break
+            total += r
+        }
+        if (total < 16) return null
+        val opus = indexOf(buf, "OpusTags".toByteArray(Charsets.US_ASCII), 0, total)
+        if (opus >= 0) return parseVorbisComment(buf, opus + 8, total)
+        val vorbis = indexOf(buf, byteArrayOf(3) + "vorbis".toByteArray(Charsets.US_ASCII), 0, total)
+        if (vorbis >= 0) return parseVorbisComment(buf, vorbis + 7, total)
+        return null
+    }
+
+    private fun readWavStream(input: InputStream): TagInfo? {
+        val head = readExact(input, 12) ?: return null
+        if (!startsWith(head, 0, "RIFF") || !startsWith(head, 8, "WAVE")) return null
+        var title = ""
+        var artist = ""
+        var album = ""
+        while (true) {
+            val h = readExact(input, 8) ?: break
+            val id = String(h, 0, 4, Charsets.ISO_8859_1)
+            val size = le32(h, 4).toLong() and 0xFFFFFFFFL
+            if (id == "LIST" && size >= 4 && size <= MAX_TAG_BYTES) {
+                val buf = readExact(input, size.toInt()) ?: break
+                if (startsWith(buf, 0, "INFO")) {
+                    var p = 4
+                    while (p + 8 <= buf.size) {
+                        val subId = String(buf, p, 4, Charsets.ISO_8859_1)
+                        val subSize = le32(buf, p + 4)
+                        if (subSize < 0 || p + 8 + subSize > buf.size) break
+                        val value = decodeLegacy(buf.copyOfRange(p + 8, p + 8 + subSize)).trim()
+                        when (subId) {
+                            "IART" -> if (artist.isBlank()) artist = value
+                            "INAM" -> if (title.isBlank()) title = value
+                            "IPRD" -> if (album.isBlank()) album = value
+                        }
+                        p += 8 + subSize + (subSize and 1)
+                    }
+                }
+                if (title.isNotBlank() || artist.isNotBlank() || album.isNotBlank()) break
+                if ((size and 1L) == 1L && !skipFully(input, 1)) break
+            } else if (!skipFully(input, size + (size and 1L))) {
+                break
+            }
+        }
+        return TagInfo(title, artist, album)
     }
 
     private fun parseVorbisComment(data: ByteArray, start: Int, limit: Int): TagInfo? {
@@ -269,39 +421,40 @@ object AudioTags {
      * TV / head unit never opens the audio through a platform decoder.
      */
     fun readCover(file: File): ByteArray? {
-        val length = runCatching { file.length() }.getOrDefault(0L)
-        if (length <= 0L) return null
         val ext = file.extension.lowercase()
-        val head = runCatching {
+        val cover = runCatching {
             RandomAccessFile(file, "r").use { raf ->
-                val buf = ByteArray(12)
-                val n = raf.read(buf)
-                if (n <= 0) ByteArray(0) else buf.copyOf(n)
+                if (raf.length() <= 0L) return@use null
+                val head = ByteArray(12)
+                val n = raf.read(head)
+                if (n <= 0) return@use null
+                val h = if (n >= 12) head else head.copyOf(n)
+                raf.seek(0)
+                when {
+                    startsWith(h, 0, "ID3") -> readId3v2Cover(raf)
+                    startsWith(h, 0, "fLaC") -> readFlacCover(raf)
+                    startsWith(h, 4, "ftyp") || ext == "m4a" || ext == "mp4" -> readMp4Cover(raf)
+                    ext == "mp3" -> readId3v2Cover(raf)
+                    else -> null
+                }
             }
         }.getOrNull() ?: return null
-        return runCatching {
-            when {
-                startsWith(head, 0, "ID3") -> readId3v2Cover(file)
-                startsWith(head, 0, "fLaC") -> readFlacCover(file)
-                startsWith(head, 4, "ftyp") || ext == "m4a" || ext == "mp4" -> readMp4Cover(file)
-                ext == "mp3" -> readId3v2Cover(file)
-                else -> null
-            }
-        }.getOrNull()?.takeIf { looksLikeImage(it) }
+        return cover.takeIf { looksLikeImage(it) }
     }
 
-    private fun readId3v2Cover(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
-        if (raf.length() < 10) return@use null
+    private fun readId3v2Cover(raf: RandomAccessFile): ByteArray? {
+        raf.seek(0)
+        if (raf.length() < 10) return null
         val head = ByteArray(10)
         raf.readFully(head)
-        if (!startsWith(head, 0, "ID3")) return@use null
+        if (!startsWith(head, 0, "ID3")) return null
         val major = head[3].toInt() and 0xFF
         val flags = head[5].toInt() and 0xFF
         val size = synchsafe(head, 6)
-        if (size <= 0) return@use null
+        if (size <= 0) return null
         val body = ByteArray(minOf(size, MAX_TAG_BYTES))
         raf.readFully(body)
-        parseId3v2Cover(body, major, flags)
+        return parseId3v2Cover(body, major, flags)
     }
 
     private fun parseId3v2Cover(raw: ByteArray, major: Int, flags: Int): ByteArray? {
@@ -380,11 +533,12 @@ object AudioTags {
         return -1
     }
 
-    private fun readFlacCover(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
-        if (raf.length() < 8) return@use null
+    private fun readFlacCover(raf: RandomAccessFile): ByteArray? {
+        if (raf.length() < 8) return null
+        raf.seek(0)
         val magic = ByteArray(4)
         raf.readFully(magic)
-        if (!startsWith(magic, 0, "fLaC")) return@use null
+        if (!startsWith(magic, 0, "fLaC")) return null
         val header = ByteArray(4)
         var fallback: ByteArray? = null
         while (raf.read(header) == 4) {
@@ -399,7 +553,7 @@ object AudioTags {
                 if (raf.read(body) == len) {
                     val pic = parseFlacPicture(body)
                     if (pic != null) {
-                        if (pic.first == 3) return@use pic.second
+                        if (pic.first == 3) return pic.second
                         if (fallback == null) fallback = pic.second
                     }
                 }
@@ -407,7 +561,7 @@ object AudioTags {
             if (last) break
             raf.seek(bodyStart + len)
         }
-        fallback
+        return fallback
     }
 
     private fun parseFlacPicture(data: ByteArray): Pair<Int, ByteArray>? {
@@ -442,12 +596,12 @@ object AudioTags {
 
     // ---------------------------------------------------------------- MP4 / M4A
 
-    private fun readMp4(file: File): TagInfo? {
-        val moov = readMp4Moov(file) ?: return null
+    private fun readMp4(raf: RandomAccessFile): TagInfo? {
+        val moov = readMp4Moov(raf) ?: return null
         return findIlst(moov, 0, moov.size, 0)
     }
 
-    private fun readMp4Moov(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
+    private fun readMp4Moov(raf: RandomAccessFile): ByteArray? {
         val fileLen = raf.length()
         var pos = 0L
         while (pos + 8 <= fileLen) {
@@ -468,18 +622,18 @@ object AudioTags {
             if (size < headerLen) break
             if (type == "moov") {
                 val payload = size - headerLen
-                if (payload <= 0 || payload > MAX_MOOV_BYTES) return@use null
+                if (payload <= 0 || payload > MAX_MOOV_BYTES) return null
                 val buf = ByteArray(payload.toInt())
-                if (raf.read(buf) != buf.size) return@use null
-                return@use buf
+                if (raf.read(buf) != buf.size) return null
+                return buf
             }
             pos += size
         }
-        null
+        return null
     }
 
-    private fun readMp4Cover(file: File): ByteArray? {
-        val moov = readMp4Moov(file) ?: return null
+    private fun readMp4Cover(raf: RandomAccessFile): ByteArray? {
+        val moov = readMp4Moov(raf) ?: return null
         return findCovr(moov, 0, moov.size, 0)
     }
 
@@ -598,12 +752,13 @@ object AudioTags {
 
     // ---------------------------------------------------------------- WAV / RIFF INFO
 
-    private fun readWav(file: File): TagInfo? = RandomAccessFile(file, "r").use { raf ->
+    private fun readWav(raf: RandomAccessFile): TagInfo? {
         val len = raf.length()
-        if (len < 12) return@use null
+        if (len < 12) return null
+        raf.seek(0)
         val head = ByteArray(12)
         raf.readFully(head)
-        if (!startsWith(head, 0, "RIFF") || !startsWith(head, 8, "WAVE")) return@use null
+        if (!startsWith(head, 0, "RIFF") || !startsWith(head, 8, "WAVE")) return null
         var title = ""
         var artist = ""
         var album = ""
@@ -635,7 +790,7 @@ object AudioTags {
             }
             pos += 8 + size + (size and 1L)
         }
-        TagInfo(title, artist, album)
+        return TagInfo(title, artist, album)
     }
 
     // ---------------------------------------------------------------- byte helpers

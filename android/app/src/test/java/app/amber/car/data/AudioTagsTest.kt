@@ -327,4 +327,94 @@ class AudioTagsTest {
         assertNull(AudioTags.readCover(f))
         assertNull(AudioTags.readCover(write("plain.flac", "fLaC".toByteArray() + ByteArray(4096))))
     }
+
+    // ------------------------------------------------------------------ stream reader (SAF content:// tracks)
+
+    @Test
+    fun streamReaderReadsId3v23() {
+        val frames = id3v23Frame("TIT2", 3, "稻香") + id3v23Frame("TPE1", 3, "周杰伦") +
+            id3v23Frame("TALB", 3, "魔杰座")
+        val info = AudioTags.readStream(id3v2(frames, 3).inputStream(), "mp3")
+        assertNotNull(info)
+        assertEquals("稻香", info!!.title)
+        assertEquals("周杰伦", info.artist)
+        assertEquals("魔杰座", info.album)
+    }
+
+    @Test
+    fun streamReaderReadsFlacVorbisComment() {
+        val out = ByteArrayOutputStream()
+        out.write("fLaC".toByteArray())
+        out.write(byteArrayOf(0x00, 0x00, 0x00, 0x22))
+        out.write(ByteArray(34))
+        val comment = vorbisComment(listOf("TITLE=贝加尔湖畔", "ARTIST=李健", "ALBUM=依然"))
+        out.write(byteArrayOf(0x84.toByte(), ((comment.size ushr 16) and 0xFF).toByte(),
+            ((comment.size ushr 8) and 0xFF).toByte(), (comment.size and 0xFF).toByte()))
+        out.write(comment)
+        out.write(ByteArray(500) { 0x11 }) // audio frames after the metadata blocks
+        val info = AudioTags.readStream(out.toByteArray().inputStream(), "flac")
+        assertNotNull(info)
+        assertEquals("贝加尔湖畔", info!!.title)
+        assertEquals("李健", info.artist)
+        assertEquals("依然", info.album)
+    }
+
+    @Test
+    fun streamReaderReadsOggOpusTags() {
+        val out = ByteArrayOutputStream()
+        out.write("OggS".toByteArray())
+        out.write(ByteArray(22))
+        out.write("OpusHead".toByteArray())
+        out.write(ByteArray(19))
+        out.write("OggS".toByteArray())
+        out.write(ByteArray(22))
+        out.write("OpusTags".toByteArray())
+        out.write(vorbisComment(listOf("ARTIST=朴树", "TITLE=平凡之路")))
+        val info = AudioTags.readStream(out.toByteArray().inputStream(), "opus")
+        assertNotNull(info)
+        assertEquals("朴树", info!!.artist)
+        assertEquals("平凡之路", info.title)
+    }
+
+    @Test
+    fun streamReaderReadsWavInfoChunk() {
+        val info = ByteArrayOutputStream()
+        info.write("INFO".toByteArray())
+        fun chunk(id: String, text: String) {
+            val b = text.toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+            info.write(id.toByteArray())
+            info.write(le32(b.size))
+            info.write(b)
+            if (b.size and 1 == 1) info.write(0)
+        }
+        chunk("IART", "陈奕迅")
+        chunk("INAM", "十年")
+        chunk("IPRD", "黑白灰")
+        val listBody = info.toByteArray()
+        val out = ByteArrayOutputStream()
+        out.write("RIFF".toByteArray())
+        out.write(le32(4 + 8 + listBody.size))
+        out.write("WAVE".toByteArray())
+        out.write("fmt ".toByteArray())
+        out.write(le32(16))
+        out.write(ByteArray(16))
+        out.write("LIST".toByteArray())
+        out.write(le32(listBody.size))
+        out.write(listBody)
+        val got = AudioTags.readStream(out.toByteArray().inputStream(), "wav")
+        assertNotNull(got)
+        assertEquals("陈奕迅", got!!.artist)
+        assertEquals("十年", got.title)
+        assertEquals("黑白灰", got.album)
+    }
+
+    @Test
+    fun streamReaderSkipsUntaggedAndMp4() {
+        assertNull(AudioTags.readStream(ByteArray(2048) { 0xFF.toByte() }.inputStream(), "mp3"))
+        val ilst = mp4Box("ilst", ilstItem("\u00A9nam", "告白气球"))
+        val moov = mp4Box("moov", mp4Box("udta", mp4Box("meta", ByteArray(4) + ilst)))
+        val ftyp = mp4Box("ftyp", "M4A ".toByteArray() + ByteArray(8))
+        // MP4 metadata lives in the moov box wherever it lands: handled by MediaMetadataRetriever.
+        assertNull(AudioTags.readStream((ftyp + moov).inputStream(), "m4a"))
+    }
 }

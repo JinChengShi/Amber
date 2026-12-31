@@ -40,6 +40,9 @@ class LibraryRepository(context: Context) {
     private var m3uImports: List<M3uImport> = emptyList()
     private var restricted = false
 
+    /** Serialises scans: folder picks / imports can request a scan while another one is running. */
+    private val scanLock = Any()
+
     /** Signalled once the cached library has been restored (or found missing) off the main thread. */
     private val preloadDone = java.util.concurrent.CountDownLatch(1)
 
@@ -105,44 +108,46 @@ class LibraryRepository(context: Context) {
      */
     fun scan() {
         preloadDone.await()
-        _state.update { it.copy(loading = true, restoringCache = false, scanMessage = "准备扫描存储…") }
-        val result = scanner.scan { msg -> _state.update { it.copy(scanMessage = msg) } }
-        val newIndex = TrackIndex(result.allTracks)
-        val newRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
-        val newImports = result.m3uPlaylists + importedPlaylists()
-        val safTrees = SafStorage.trees(appContext).map { it.toString() }
-        synchronized(this) {
-            index = newIndex
-            restricted = newRestricted
-            m3uImports = newImports
-            publish(
-                allTracks = result.allTracks,
-                scannedRoots = result.scannedRoots,
-                diagnostics = result.diagnostics,
-                safTrees = safTrees,
-                walkFound = result.walkFound,
-                mediaStoreFound = result.mediaStoreFound,
-                safFound = result.safFound,
-                manualFolders = result.manualFolders,
-                manualDirs = result.manualDirs,
-                loading = false,
-                scanMessage = "",
+        synchronized(scanLock) {
+            _state.update { it.copy(loading = true, restoringCache = false, scanMessage = "准备扫描存储…") }
+            val result = scanner.scan { msg -> _state.update { it.copy(scanMessage = msg) } }
+            val newIndex = TrackIndex(result.allTracks)
+            val newRestricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !StorageAccess.hasFullAccess(appContext)
+            val newImports = result.m3uPlaylists + importedPlaylists()
+            val safTrees = SafStorage.trees(appContext).map { it.toString() }
+            synchronized(this) {
+                index = newIndex
+                restricted = newRestricted
+                m3uImports = newImports
+                publish(
+                    allTracks = result.allTracks,
+                    scannedRoots = result.scannedRoots,
+                    diagnostics = result.diagnostics,
+                    safTrees = safTrees,
+                    walkFound = result.walkFound,
+                    mediaStoreFound = result.mediaStoreFound,
+                    safFound = result.safFound,
+                    manualFolders = result.manualFolders,
+                    manualDirs = result.manualDirs,
+                    loading = false,
+                    scanMessage = "",
+                )
+            }
+            cache.save(
+                LibraryCacheSnapshot(
+                    tracks = result.allTracks,
+                    m3uImports = newImports,
+                    scannedRoots = result.scannedRoots,
+                    diagnostics = result.diagnostics,
+                    safTrees = safTrees,
+                    walkFound = result.walkFound,
+                    mediaStoreFound = result.mediaStoreFound,
+                    safFound = result.safFound,
+                    manualFolders = result.manualFolders,
+                    manualDirs = result.manualDirs,
+                ),
             )
         }
-        cache.save(
-            LibraryCacheSnapshot(
-                tracks = result.allTracks,
-                m3uImports = newImports,
-                scannedRoots = result.scannedRoots,
-                diagnostics = result.diagnostics,
-                safTrees = safTrees,
-                walkFound = result.walkFound,
-                mediaStoreFound = result.mediaStoreFound,
-                safFound = result.safFound,
-                manualFolders = result.manualFolders,
-                manualDirs = result.manualDirs,
-            ),
-        )
     }
 
     /**

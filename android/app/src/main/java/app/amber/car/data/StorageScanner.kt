@@ -7,11 +7,13 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import android.util.Log
 import app.amber.car.StorageAccess
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 data class ScanResult(
@@ -48,6 +50,10 @@ data class ScanResult(
  */
 class StorageScanner(private val context: Context) {
 
+    /** Tags read on earlier scans; turns a rescan of a big USB drive from minutes into seconds. */
+    private val tagCache = TagCache.forApp(context)
+    private val tagCacheHits = AtomicInteger(0)
+
     private data class MediaMeta(
         val title: String,
         val artist: String,
@@ -62,6 +68,8 @@ class StorageScanner(private val context: Context) {
     )
 
     fun scan(onProgress: (String) -> Unit): ScanResult {
+        val scanStartedAt = SystemClock.elapsedRealtime()
+        tagCacheHits.set(0)
         val diag = ArrayList<String>()
         val fullAccess = StorageAccess.hasFullAccess(context)
         val restricted = !fullAccess && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -101,6 +109,16 @@ class StorageScanner(private val context: Context) {
         val rootStats = ArrayList<String>()
         var visited = 0
         var discovered = 0
+        // pathKey() resolves canonical paths (a stat per path component, slow on USB / FUSE); all
+        // files of one directory share the same canonical parent, so resolve it once per folder.
+        val dirCanon = HashMap<String, String>()
+        fun walkKey(f: File): String {
+            val parent = f.parent ?: return pathKey(f.absolutePath)
+            val pk = dirCanon.getOrPut(parent) {
+                runCatching { File(parent).canonicalPath }.getOrDefault(parent).replace('\\', '/')
+            }
+            return if (pk.endsWith("/")) pk + f.name else "$pk/${f.name}"
+        }
 
         for (root in roots) {
             if (!root.isDirectory) {
@@ -119,7 +137,9 @@ class StorageScanner(private val context: Context) {
             var rootAudio = 0
             var filesSeen = 0
             var dirsSeen = 0
-            onProgress("正在扫描 ${root.displayName()}…")
+            val rootLabel = root.displayName()
+            var lastWalkProgress = SystemClock.elapsedRealtime()
+            onProgress("正在扫描 $rootLabel…")
             var walkError: String? = null
             // Plain java.io traversal instead of Files.walkFileTree: some TV / projector firmware
             // ships FUSE-backed USB mounts where NIO throws (or silently reports nothing), while
@@ -150,13 +170,17 @@ class StorageScanner(private val context: Context) {
                     // name keeps such tracks visible; playback or MediaStore decides what is usable.
                     visited++
                     filesSeen++
-                    if (visited % 400 == 0) {
-                        onProgress("正在扫描存储…已发现 $discovered 首歌曲")
+                    if (visited % 64 == 0) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastWalkProgress >= 900L) {
+                            lastWalkProgress = now
+                            onProgress("正在扫描 $rootLabel…已发现 $discovered 首")
+                        }
                     }
                     val ext = name.substringAfterLast('.', "").lowercase()
                     when (ext) {
                         in AUDIO_EXTENSIONS -> {
-                            val key = pathKey(f.absolutePath)
+                            val key = walkKey(f)
                             if (audioFiles.putIfAbsent(key, f) == null) {
                                 discovered++
                                 rootAudio++
@@ -165,7 +189,7 @@ class StorageScanner(private val context: Context) {
                         "m3u", "m3u8" -> {
                             val len = runCatching { f.length() }.getOrDefault(0L)
                             if (len <= MAX_M3U_BYTES && !isExportedPlaylist(f)) {
-                                m3uFiles.putIfAbsent(pathKey(f.absolutePath), f)
+                                m3uFiles.putIfAbsent(walkKey(f), f)
                             }
                         }
                     }
@@ -287,15 +311,74 @@ class StorageScanner(private val context: Context) {
             safAdded++
         }
 
-        onProgress("正在读取歌曲标签…")
+        // Tag enrichment is the slowest part of a scan on USB drives (every track needs a file
+        // open); run it on a few worker threads and report progress so a big library never looks
+        // frozen on the scan screen.
+        val entries = tracksByPath.entries.toList()
+        val totalTracks = entries.size
         var tagged = 0
-        val enriched = LinkedHashMap<String, Track>(tracksByPath.size)
-        for ((key, t) in tracksByPath) {
-            val filled = enrichTrackTags(t)
-            if (filled !== t) tagged++
-            enriched[key] = filled
+        val enriched = LinkedHashMap<String, Track>(totalTracks)
+        if (totalTracks > 0) {
+            onProgress("正在读取歌曲标签… 0/$totalTracks")
+            val results = arrayOfNulls<Track>(totalTracks)
+            val nextIndex = AtomicInteger(0)
+            val doneCount = AtomicInteger(0)
+            val taggedCount = AtomicInteger(0)
+            val cores = Runtime.getRuntime().availableProcessors()
+            val workers = maxOf(1, minOf(4, maxOf(2, cores), totalTracks))
+            val progressLock = Any()
+            var lastProgressAt = SystemClock.elapsedRealtime()
+            fun reportProgress(force: Boolean) {
+                synchronized(progressLock) {
+                    val n = doneCount.get()
+                    val now = SystemClock.elapsedRealtime()
+                    if (force || n == totalTracks || n % 25 == 0 || now - lastProgressAt >= 700L) {
+                        lastProgressAt = now
+                        onProgress("正在读取歌曲标签… $n/$totalTracks")
+                    }
+                }
+            }
+            val threads = ArrayList<Thread>(workers)
+            repeat(workers) { worker ->
+                val t = Thread({
+                    while (true) {
+                        val i = nextIndex.getAndIncrement()
+                        if (i >= totalTracks) break
+                        val (_, track) = entries[i]
+                        val filled = try {
+                            enrichTrackTags(track)
+                        } catch (_: Throwable) {
+                            track
+                        }
+                        results[i] = filled
+                        if (filled !== track) taggedCount.incrementAndGet()
+                        doneCount.incrementAndGet()
+                        reportProgress(false)
+                    }
+                }, "amber-tags-$worker")
+                t.isDaemon = true
+                threads += t
+                t.start()
+            }
+            var interrupted = false
+            for (t in threads) {
+                while (t.isAlive) {
+                    try {
+                        t.join()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt()
+            for (i in entries.indices) {
+                enriched[entries[i].key] = results[i] ?: entries[i].value
+            }
+            tagged = taggedCount.get()
+            runCatching { tagCache.flush() }
         }
         if (tagged > 0) diag += "内嵌标签补充：$tagged 首（艺人 / 专辑 / 标题直接读自音频文件标签）"
+        diag += "标签缓存命中：${tagCacheHits.get()} 首（未变动的文件不再重新读取）"
         val allTracks = sortTracks(enriched.values.toList())
         val index = TrackIndex(allTracks)
 
@@ -339,6 +422,8 @@ class StorageScanner(private val context: Context) {
             diag += "=== 存储挂载（/proc/mounts）==="
             diag.addAll(mounts.take(30))
         }
+        diag += ""
+        diag += "扫描耗时：${SystemClock.elapsedRealtime() - scanStartedAt} ms"
 
         return ScanResult(
             allTracks = allTracks,
@@ -389,16 +474,40 @@ class StorageScanner(private val context: Context) {
                 emptySet()
             }
             .ifEmpty { setOf(MediaStore.VOLUME_EXTERNAL) }
+        var anyFailed = false
         for (volume in volumes) {
-            val collection = MediaStore.Audio.Media.getContentUri(volume)
+            var error: String? = null
+            var n = 0
+            // Some builds return a volume name from getExternalVolumeNames() that MediaProvider
+            // rejects in its per-volume content URI ("Volume ... not found" — e.g. a case mismatch
+            // or a removable volume MediaProvider has not registered yet): try the other spelling
+            // before giving up on the volume.
+            for (candidate in listOf(volume, volume.uppercase(), volume.lowercase()).distinct()) {
+                val collection = MediaStore.Audio.Media.getContentUri(candidate)
+                error = null
+                n = runCatching {
+                    queryCollection(collection, projection, preferContentUri, out, notes, candidate)
+                }.getOrElse {
+                    error = "${it.javaClass.simpleName}: ${it.message}"
+                    0
+                }
+                if (error == null) break
+            }
+            notes.add("· $volume：$n 首" + (error?.let { "（$it）" } ?: ""))
+            if (error != null) anyFailed = true
+        }
+        if (anyFailed) {
+            // "external" is the virtual volume covering every attached volume; when a per-volume
+            // query is rejected this still returns the USB drive's indexed tracks.
+            val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             var error: String? = null
             val n = runCatching {
-                queryCollection(collection, projection, preferContentUri, out, notes, volume)
+                queryCollection(collection, projection, preferContentUri, out, notes, "external")
             }.getOrElse {
                 error = "${it.javaClass.simpleName}: ${it.message}"
                 0
             }
-            notes.add("· $volume：$n 首" + (error?.let { "（$it）" } ?: ""))
+            notes.add("· external（全部卷回退）：$n 首" + (error?.let { "（$it）" } ?: ""))
         }
         return out.values.toList()
     }
@@ -647,10 +756,24 @@ class StorageScanner(private val context: Context) {
         val name = track.fileName.ifBlank { track.path.substringAfterLast('/').substringAfterLast('\\') }
         val titleIsFallback = TrackTitles.isFallbackTitle(track.title, name)
         if (track.artist.isNotBlank() && track.album.isNotBlank() && !titleIsFallback) return track
-        val info = if (track.path.startsWith("content://")) {
-            readTagsFromUri(track.path)
+        val isUri = track.path.startsWith("content://")
+        val file = if (isUri) null else File(track.path)
+        // Cache key: file size + mtime for real files (so a replaced file re-reads its tags),
+        // constant for content:// documents (their provider URI is stable for the same file).
+        val sig = if (file != null) {
+            val len = runCatching { file.length() }.getOrDefault(-1L)
+            if (len > 0L) "$len:${runCatching { file.lastModified() }.getOrDefault(0L)}" else null
         } else {
-            AudioTags.read(File(track.path))
+            URI_SIG
+        }
+        val cached = if (sig != null) tagCache.get(track.path, sig) else null
+        val info: TagInfo? = if (cached != null) {
+            tagCacheHits.incrementAndGet()
+            cached
+        } else {
+            val read = if (isUri) readTagsFromUri(track.path, name) else AudioTags.read(file!!)
+            if (sig != null) tagCache.put(track.path, sig, read ?: TagInfo())
+            read
         }
         val newArtist = track.artist.ifBlank { info?.artist.orEmpty() }
         val newAlbum = track.album.ifBlank { info?.album.orEmpty() }
@@ -664,10 +787,28 @@ class StorageScanner(private val context: Context) {
         return track.copy(title = newTitle, artist = newArtist, album = newAlbum)
     }
 
-    private fun readTagsFromUri(path: String): TagInfo? {
+    /**
+     * Reads tags for a `content://` track. MP3 / FLAC / Ogg / WAV keep their tag block near the
+     * start of the stream, so the pure-Kotlin reader handles them without spinning up the native
+     * MediaMetadataRetriever for every document (which made SAF scans of big folders take
+     * minutes). MP4 / M4A — and MP3 files whose tags live only in a trailing ID3v1 chunk — still
+     * use the platform retriever.
+     */
+    private fun readTagsFromUri(path: String, fileName: String): TagInfo? {
+        val uri = runCatching { Uri.parse(path) }.getOrNull() ?: return null
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext in STREAM_TAG_EXTENSIONS) {
+            val streamed = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    AudioTags.readStream(input, ext)
+                }
+            }.getOrNull()
+            if (streamed != null && !streamed.isEmpty()) return streamed
+            if (ext != "mp3") return null
+        }
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, Uri.parse(path))
+            retriever.setDataSource(context, uri)
             val info = TagInfo(
                 title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.cleanTagValue().orEmpty(),
                 artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.cleanTagValue().orEmpty(),
@@ -712,7 +853,10 @@ class StorageScanner(private val context: Context) {
         const val MAX_DEPTH = 12
         const val MAX_VISITED = 250_000
         const val MAX_M3U_BYTES = 4L * 1024 * 1024
+        const val URI_SIG = "content"
         val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
+        /** Formats whose tag block sits at the start of the file and can be parsed from a stream. */
+        val STREAM_TAG_EXTENSIONS = setOf("mp3", "flac", "wav", "ogg", "opus")
         val SKIP_DIRS = setOf(
             "android",
             "lost.dir",
