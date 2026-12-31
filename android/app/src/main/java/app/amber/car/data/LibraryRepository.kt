@@ -386,6 +386,17 @@ class LibraryRepository(context: Context) {
         return !liked
     }
 
+    /** Marks every path in [paths] as liked in one publish; returns how many were newly added. */
+    @Synchronized
+    fun addLiked(paths: List<String>): Int {
+        val existing = store.likedPaths().toHashSet()
+        val fresh = paths.filter { it.isNotBlank() && existing.add(it) }
+        if (fresh.isEmpty()) return 0
+        fresh.forEach { store.setLiked(it, true) }
+        publish()
+        return fresh.size
+    }
+
     /** Moves [path] to the top of 最近播放. */
     @Synchronized
     fun recordRecent(path: String) {

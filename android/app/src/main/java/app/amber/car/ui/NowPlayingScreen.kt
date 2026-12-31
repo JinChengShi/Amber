@@ -478,15 +478,23 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
         addTargets?.let { targets ->
             AddToPlaylistDialog(
                 tracks = targets,
+                liked = library.liked,
                 playlists = userPlaylists,
                 onDismiss = { addTargets = null },
                 onPick = { playlist ->
                     val single = targets.singleOrNull()
                     if (single != null) {
                         val exists = playlist.tracks.any { it.path == single.path }
-                        notice = if (exists) "「${playlist.name}」里已经有这首歌了"
-                        else "已添加到歌单「${playlist.name}」"
-                        vm.addTrackToPlaylist(playlist.id, single)
+                        notice = when {
+                            exists -> "「${playlist.name}」里已经有这首歌了"
+                            playlist.id == Playlist.ID_LIKED -> "已添加到「我喜欢」"
+                            else -> "已添加到歌单「${playlist.name}」"
+                        }
+                        if (playlist.id == Playlist.ID_LIKED) {
+                            vm.addTracksToPlaylist(playlist.id, targets)
+                        } else {
+                            vm.addTrackToPlaylist(playlist.id, single)
+                        }
                     } else {
                         // Batch add reports its own result through vm.messages (shown as notice).
                         vm.addTracksToPlaylist(playlist.id, targets)
@@ -1732,13 +1740,15 @@ private fun QueueRow(
 @Composable
 internal fun AddToPlaylistDialog(
     tracks: List<Track>,
+    liked: Playlist,
     playlists: List<Playlist>,
     onDismiss: () -> Unit,
     onPick: (Playlist) -> Unit,
     onCreateNew: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(playlists.size) {
+    val entries = remember(liked, playlists) { listOf(liked) + playlists }
+    LaunchedEffect(entries.size) {
         delay(140)
         runCatching { firstFocus.requestFocus() }
     }
@@ -1785,68 +1795,75 @@ internal fun AddToPlaylistDialog(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (playlists.isEmpty()) {
-                        Box(
-                            Modifier.fillMaxWidth().height(110.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "还没有自建歌单\n点下方按钮新建一个并添加" + if (tracks.size > 1) "这些歌曲" else "这首歌",
-                                color = TextMain.copy(alpha = 0.55f),
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            itemsIndexed(playlists, key = { _, p -> p.id }) { index, playlist ->
-                                var focused by remember { mutableStateOf(false) }
-                                Surface(
-                                    onClick = { onPick(playlist) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (focused) FocusBg else Surface2,
-                                    border = BorderStroke(
-                                        if (focused) 2.dp else 1.dp,
-                                        if (focused) Amber else Color.White.copy(alpha = 0.08f),
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().height(64.dp)
-                                        .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier)
-                                        .onFocusChanged { focused = it.isFocused },
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(entries, key = { _, p -> p.id }) { index, playlist ->
+                            val isLiked = playlist.id == Playlist.ID_LIKED
+                            var focused by remember { mutableStateOf(false) }
+                            Surface(
+                                onClick = { onPick(playlist) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (focused) FocusBg else Surface2,
+                                border = BorderStroke(
+                                    if (focused) 2.dp else 1.dp,
+                                    if (focused) Amber else Color.White.copy(alpha = 0.08f),
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(64.dp)
+                                    .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier)
+                                    .onFocusChanged { focused = it.isFocused },
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                    Box(
+                                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                                            .background(AmberSoft),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Box(
-                                            Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
-                                                .background(AmberSoft),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
+                                        if (isLiked) {
+                                            Icon(
+                                                imageVector = AppIcons.HeartFilled,
+                                                contentDescription = null,
+                                                tint = Amber,
+                                                modifier = Modifier.size(21.dp),
+                                            )
+                                        } else {
                                             Text("♫", color = Amber, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                playlist.name,
-                                                color = TextMain,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                "${playlist.tracks.size} 首",
-                                                color = TextMain.copy(alpha = 0.55f),
-                                                fontSize = 12.sp,
-                                            )
-                                        }
-                                        Text("添加", color = Amber, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                     }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            playlist.name,
+                                            color = TextMain,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            if (isLiked) "收藏的歌曲 · ${playlist.tracks.size} 首"
+                                            else "${playlist.tracks.size} 首",
+                                            color = TextMain.copy(alpha = 0.55f),
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                    Text("添加", color = Amber, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 }
+                            }
+                        }
+                        if (playlists.isEmpty()) {
+                            item(key = "__no_playlist__") {
+                                Text(
+                                    "还没有自建歌单，可点下方「新建歌单并添加」",
+                                    color = TextMain.copy(alpha = 0.55f),
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                )
                             }
                         }
                     }

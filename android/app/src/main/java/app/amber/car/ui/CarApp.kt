@@ -808,6 +808,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
         BackHandler { addToPlaylistTracks = null }
         AddToPlaylistDialog(
             tracks = tracks,
+            liked = lib.liked,
             playlists = userPlaylists,
             onDismiss = { addToPlaylistTracks = null },
             onPick = { playlist ->
