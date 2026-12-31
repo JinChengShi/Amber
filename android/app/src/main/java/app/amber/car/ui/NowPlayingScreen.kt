@@ -772,82 +772,49 @@ private fun PlayerTopBar(
         Spacer(Modifier.width(10.dp))
         LikeIconButton(liked = liked, enabled = hasTrack, size = 44.dp, onClick = onToggleLike)
         Spacer(Modifier.width(10.dp))
-        var focused by remember { mutableStateOf(false) }
-        Surface(
+        CircleButton(
+            icon = AppIcons.Playlist,
+            description = if (queueSize > 0) "播放列表（$queueSize 首）" else "播放列表",
+            size = 46.dp,
             onClick = onOpenQueue,
             enabled = hasTrack,
-            shape = RoundedCornerShape(22.dp),
-            color = if (focused) FocusBg else Color.Black.copy(alpha = 0.25f),
-            border = BorderStroke(1.dp, if (focused) Amber else Color.White.copy(alpha = 0.14f)),
-            modifier = Modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
-        ) {
-            Row(
-                Modifier.padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("≡", color = if (hasTrack) TextMain else TextDim, fontSize = 19.sp)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (queueSize > 0) "播放列表 $queueSize" else "播放列表",
-                    color = if (hasTrack) TextMain else TextDim,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
+        )
     }
 }
 
 /**
- * 「自动全屏」 pill switch in the now-playing top bar: while on, 15 s without any remote key or
- * touch automatically enters the full-screen lyrics mode. State is persisted in the shared prefs.
+ * Icon-only 「自动全屏」 toggle in the now-playing top bar: while on (amber), 15 s without any
+ * remote key or touch automatically enters the full-screen lyrics mode. State is persisted in the
+ * shared prefs.
  */
 @Composable
 private fun AutoImmersiveSwitch(checked: Boolean, onToggle: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onToggle,
-        shape = RoundedCornerShape(22.dp),
+        shape = CircleShape,
         color = when {
             focused -> FocusBg
-            checked -> Amber.copy(alpha = 0.18f)
+            checked -> Amber.copy(alpha = 0.24f)
             else -> Color.Black.copy(alpha = 0.25f)
         },
         border = BorderStroke(
             if (focused) 2.dp else 1.dp,
             when {
                 focused -> if (checked) TextMain else Amber
-                checked -> Amber.copy(alpha = 0.70f)
+                checked -> Amber.copy(alpha = 0.75f)
                 else -> Color.White.copy(alpha = 0.14f)
             },
         ),
-        modifier = Modifier.height(44.dp).onFocusChanged { focused = it.isFocused },
+        modifier = Modifier.size(46.dp).onFocusChanged { focused = it.isFocused },
     ) {
-        Row(
-            Modifier.padding(start = 16.dp, end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "自动全屏",
-                color = if (checked) Amber else TextMain.copy(alpha = 0.78f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = AppIcons.AutoFullscreen,
+                contentDescription = if (checked) "自动全屏（已开启）" else "自动全屏（已关闭）",
+                tint = if (checked) Amber else TextMain.copy(alpha = 0.86f),
+                modifier = Modifier.size(23.dp),
             )
-            Spacer(Modifier.width(9.dp))
-            Box(
-                Modifier.size(width = 34.dp, height = 18.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (checked) Amber else Color.White.copy(alpha = 0.18f)),
-                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-            ) {
-                Box(
-                    Modifier.padding(horizontal = 2.dp).size(14.dp)
-                        .clip(CircleShape)
-                        .background(if (checked) OnAccent else Color.White.copy(alpha = 0.72f)),
-                )
-            }
         }
     }
 }
@@ -1232,10 +1199,17 @@ private fun ControlsRow(
 }
 
 @Composable
-private fun CircleButton(icon: ImageVector, description: String, size: Dp, onClick: () -> Unit) {
+private fun CircleButton(
+    icon: ImageVector,
+    description: String,
+    size: Dp,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
     var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = CircleShape,
         color = if (focused) FocusBg else Color.Black.copy(alpha = 0.25f),
         border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Amber else Color.White.copy(alpha = 0.14f)),
@@ -1245,7 +1219,7 @@ private fun CircleButton(icon: ImageVector, description: String, size: Dp, onCli
             Icon(
                 imageVector = icon,
                 contentDescription = description,
-                tint = TextMain,
+                tint = if (enabled) TextMain else TextDim.copy(alpha = 0.45f),
                 modifier = Modifier.size(size * 0.52f),
             )
         }

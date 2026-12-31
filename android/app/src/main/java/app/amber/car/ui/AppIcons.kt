@@ -432,6 +432,20 @@ object AppIcons {
         }
     }
 
+    /** 自动全屏: full-screen corner brackets wrapping a small clock (enters full screen after idle). */
+    val AutoFullscreen: ImageVector by lazy {
+        strokeIcon("AutoFullscreen", width = 2f) {
+            moveTo(4f, 9f); verticalLineTo(4f); horizontalLineTo(9f)
+            moveTo(15f, 4f); horizontalLineTo(20f); verticalLineTo(9f)
+            moveTo(20f, 15f); verticalLineTo(20f); horizontalLineTo(15f)
+            moveTo(9f, 20f); horizontalLineTo(4f); verticalLineTo(15f)
+            moveTo(12f, 8.6f)
+            arcTo(3.4f, 3.4f, 0f, false, true, 12f, 15.4f)
+            arcTo(3.4f, 3.4f, 0f, false, true, 12f, 8.6f)
+            moveTo(12f, 10.4f); verticalLineTo(12f); horizontalLineTo(13.2f)
+        }
+    }
+
     /** 搜索: magnifier. */
     val Search: ImageVector by lazy {
         strokeIcon("Search", width = 2f) {
