@@ -17,8 +17,8 @@ android {
         // enforce scoped storage, under which USB volumes are completely invisible to third-party
         // apps (0 files from a folder that clearly has thousands of songs / the .lic file).
         targetSdk = 29
-        versionCode = 44
-        versionName = "0.4.29"
+        versionCode = 45
+        versionName = "0.4.30"
     }
 
     signingConfigs {

@@ -404,6 +404,7 @@ function buildLyricsPayload() {
     style: { ...cfg, clickThrough: cfg.locked, accent: currentSkin().accent },
     title: t?.title || '',
     artist: t?.artist || '',
+    liked: t ? S.liked.has(t.id) : false,
     playing: p.status === 'playing',
     synced,
     lines,
@@ -2961,7 +2962,7 @@ function dlTabHTML() {
         <div class="sr-side"><button class="switch ${enabled ? 'on' : ''}" data-action="toggle-dlyrics" role="switch" aria-checked="${enabled}" aria-label="显示桌面歌词"></button></div>
       </div>
       <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">任务栏歌词（Windows）</div><div class="sr-desc">把当前歌词单行显示在 Windows 任务栏上（位于应用图标与托盘之间，鼠标可穿透、不占任务栏按钮），播放时同步高亮。文字颜色、字体与粗体沿用这里的桌面歌词设置；macOS 暂不支持。</div></div>
+        <div class="sr-main"><div class="sr-title">任务栏歌词（Windows）</div><div class="sr-desc">在 Windows 任务栏托盘左侧以卡拉OK形式显示当前歌词（已播放部分蓝色、未播放灰色，颜色自动跟随任务栏深浅）；鼠标悬停时变为上一首 / 播放暂停 / 下一首 / 喜欢按钮，左键打开主界面，右键可开关桌面歌词或关闭任务栏歌词。字体与粗体沿用这里的桌面歌词设置；macOS 暂不支持。</div></div>
         <div class="sr-side"><button class="switch ${tbEnabled ? 'on' : ''}" data-action="toggle-taskbar-lyrics" role="switch" aria-checked="${tbEnabled}" aria-label="显示任务栏歌词"></button></div>
       </div>
       <div class="setting-row">
@@ -3871,6 +3872,8 @@ function syncLikeButtons(id) {
     b.innerHTML = icon(liked ? 'heartFilled' : 'heart', 14);
     b.title = liked ? '取消喜欢' : '喜欢';
   });
+  // Taskbar lyrics heart mirrors the like state.
+  if (lyricsOverlayActive()) pushDesktopLyrics(true);
 }
 
 // ---------------------------------------------------------------------------- sound effects
@@ -7549,6 +7552,29 @@ async function registerBackendEvents() {
     });
     await api.listen('tb_lyrics:hello', () => {
       pushDesktopLyrics(true);
+    });
+    // 托盘菜单 / 右键菜单能开关任务栏歌词：把开关状态同步回设置并刷新任务栏歌词数据。
+    await api.listen('tb_lyrics:opened', () => {
+      if (S.settings.taskbar_lyrics_enabled !== '1') {
+        S.settings.taskbar_lyrics_enabled = '1';
+        api.setSetting('taskbar_lyrics_enabled', '1').catch(() => {});
+        if (S.route.view === 'settings') rerenderSettingsPane();
+      }
+      pushDesktopLyrics(true);
+    });
+    await api.listen('tb_lyrics:closed', () => {
+      if (S.settings.taskbar_lyrics_enabled === '1') {
+        S.settings.taskbar_lyrics_enabled = '0';
+        api.setSetting('taskbar_lyrics_enabled', '0').catch(() => {});
+        if (S.route.view === 'settings') rerenderSettingsPane();
+      }
+      pushDesktopLyrics(true);
+    });
+    await api.listen('tb_lyrics:navigate', async (e) => {
+      if (e?.payload === 'settings') {
+        S.settingsTab = 'dlyrics';
+        await nav('settings');
+      }
     });
     await api.listen('tb_lyrics:error', (e) => {
       toast(String(e?.payload || '任务栏歌词窗口创建失败'), 'err', 3200);

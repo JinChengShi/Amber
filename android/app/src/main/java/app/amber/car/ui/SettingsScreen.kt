@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -185,7 +189,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.29" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.30" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -275,11 +279,12 @@ private fun <T> SettingsGrid(items: List<T>, columns: Int, card: @Composable (In
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items.chunked(columns).forEachIndexed { rowIndex, row ->
             Row(
-                Modifier.fillMaxWidth(),
+                // 同一行卡片等高：带「多声道」标签的卡片会多一行，其余卡片拉伸对齐。
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 row.forEachIndexed { colIndex, item ->
-                    Box(Modifier.weight(1f)) { card(rowIndex * columns + colIndex, item) }
+                    Box(Modifier.weight(1f).fillMaxHeight()) { card(rowIndex * columns + colIndex, item) }
                 }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
@@ -300,7 +305,7 @@ private fun EffectCard(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) AmberSoft else Surface1,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) Amber else Hairline),
-        modifier = modifier.fillMaxWidth().heightIn(min = 82.dp).focusRing(RoundedCornerShape(14.dp)),
+        modifier = modifier.fillMaxWidth().heightIn(min = 82.dp).fillMaxHeight().focusRing(RoundedCornerShape(14.dp)),
     ) {
         Row(
             Modifier.padding(horizontal = if (compact) 10.dp else 14.dp, vertical = 12.dp),
@@ -308,17 +313,34 @@ private fun EffectCard(
         ) {
             // Same gold preset glyphs as the desktop 音效 picker (原声 is monochrome and tinted).
             val glyphBox = if (compact) 32.dp else 40.dp
-            Box(
-                Modifier.size(glyphBox).clip(RoundedCornerShape(12.dp))
-                    .background(if (selected) Amber.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                FxGlyph(
-                    id = fx.id,
-                    size = if (compact) 26.dp else 32.dp,
-                    // 原声是单色图形，统一用金色着色，和其他预设的金色图标保持一致。
-                    tint = Amber.copy(alpha = if (selected) 1f else 0.78f),
-                )
+            Box(Modifier.size(glyphBox)) {
+                Box(
+                    Modifier.matchParentSize().clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Amber.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FxGlyph(
+                        id = fx.id,
+                        size = if (compact) 26.dp else 32.dp,
+                        // 原声是单色图形，统一用金色着色，和其他预设的金色图标保持一致。
+                        tint = Amber.copy(alpha = if (selected) 1f else 0.78f),
+                    )
+                }
+                // 选中角标叠在图标右上角：不占标题行宽度，窄卡片上也不会把名称挤成省略号。
+                if (selected) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
+                            .size(16.dp).clip(CircleShape).background(Amber),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Check,
+                            contentDescription = "已选中",
+                            tint = Color(0xFF1B1408),
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
             Column(Modifier.weight(1f)) {
@@ -334,8 +356,7 @@ private fun EffectCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    // 双列窄卡片不放「多声道」标签：否则会把「环绕丽音」「5.1全景」挤成省略号，
-                    // 名称完整优先（描述里仍写明多声道环绕）；宽屏有空间时照常显示标签。
+                    // 宽屏时「多声道」标签跟在名称右侧；窄卡片放到名称下方单独一行（见下）。
                     if (fx.tag.isNotBlank() && !compact) {
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -349,12 +370,20 @@ private fun EffectCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
-                    // 双列窄卡片不显示行内 ✓（选中已有琥珀边框与底色，标题也是琥珀色），
-                    // 把宽度留给名称和「多声道」标签。
-                    if (selected && !compact) {
-                        Spacer(Modifier.width(4.dp))
-                        Text("✓", color = Amber, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
+                }
+                // 双列窄卡片：多声道标签独占一行，名称保持完整（如「环绕丽音」「5.1全景」）。
+                if (fx.tag.isNotBlank() && compact) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        fx.tag,
+                        color = Amber,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Amber.copy(alpha = 0.16f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(

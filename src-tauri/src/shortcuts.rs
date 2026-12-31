@@ -39,7 +39,7 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
-fn handle_action(app: &AppHandle, action: &str) {
+pub(crate) fn handle_action(app: &AppHandle, action: &str) {
     match action {
         "show_hide" => toggle_main_window(app),
         "dlyrics" => crate::dlyrics::toggle_from_shortcut(app),

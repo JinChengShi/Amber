@@ -1,4 +1,21 @@
-/* Windows taskbar lyric strip (transparent window positioned over the taskbar). */
+/* Windows taskbar lyric strip (transparent window over the taskbar, KuGou-style). */
+
+:root {
+  --played: #1d77f2;
+  --unplayed: #3a3a3a;
+  --ink: #262626;
+  --btn-hover: rgba(0, 0, 0, 0.09);
+  --heart: #ff4757;
+}
+
+html.dark {
+  --played: #6fb4ff;
+  --unplayed: #e3e3e3;
+  --ink: #f0f0f0;
+  --btn-hover: rgba(255, 255, 255, 0.16);
+  --heart: #ff5c6a;
+}
+
 html,
 body {
   margin: 0;
@@ -9,52 +26,178 @@ body {
   background: transparent;
   user-select: none;
   -webkit-user-select: none;
+  cursor: default;
 }
 
 .tb-wrap {
   box-sizing: border-box;
   width: 100%;
   height: 100%;
-  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.tb-strip {
+  position: relative;
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 172px;
+  max-width: 100%;
+  padding: 0 6px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+/* ---------- lyric line: single element, karaoke sweep via background-clip ---------- */
+
+.tb-lyric {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  transition: opacity 0.1s ease;
+}
+
 .tb-line {
-  position: relative;
-  max-width: 100%;
-  overflow: hidden;
   white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
+  max-width: calc(100vw - 35px);
   font-family: var(--tb-font, "Microsoft YaHei", "PingFang SC", sans-serif);
-  font-size: var(--tb-size, 15px);
+  font-size: var(--tb-size, 18px);
   font-weight: var(--tb-weight, 600);
-  line-height: 1.2;
-  color: var(--tb-unplayed, #9dd0ff);
-  text-shadow: var(--tb-shadow, 0 1px 2px rgba(0, 0, 0, 0.85));
-  opacity: var(--tb-opacity, 0.96);
+  line-height: 1.25;
+  letter-spacing: 0.2px;
+  --p: 0;
+  background-image: linear-gradient(
+    90deg,
+    var(--played) calc(var(--p) * 1%),
+    var(--unplayed) calc(var(--p) * 1%)
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
-.tb-base {
+.tb-line.is-plain {
+  background-image: none;
+  color: var(--unplayed);
+  -webkit-text-fill-color: var(--unplayed);
+}
+
+.tb-logo {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.95;
+}
+
+.tb-logo svg {
+  width: 17px;
+  height: 17px;
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.tb-play {
+/* ---------- hover controls (replace the lyric like KuGou's taskbar bar) ---------- */
+
+.tb-ctrl {
   position: absolute;
-  left: 0;
-  top: 0;
-  width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  color: var(--tb-played, #ffe45c);
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  opacity: 0;
   pointer-events: none;
+  transition: opacity 0.1s ease;
 }
 
-.tb-play-text {
+.tb-strip:hover .tb-lyric,
+.tb-strip:focus-within .tb-lyric {
+  opacity: 0;
+}
+
+.tb-strip:hover .tb-ctrl,
+.tb-strip:focus-within .tb-ctrl {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tb-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.84;
+  cursor: default;
+  outline: none;
+}
+
+.tb-btn:hover {
+  background: var(--btn-hover);
+  opacity: 1;
+}
+
+.tb-btn:active {
+  transform: scale(0.94);
+}
+
+.tb-btn[disabled] {
+  opacity: 0.28;
+}
+
+.tb-btn svg {
+  width: 17px;
+  height: 17px;
   display: block;
-  white-space: nowrap;
+}
+
+.tb-brand svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* play / pause swap */
+.ic-play {
+  display: block;
+}
+.ic-pause {
+  display: none;
+}
+body.playing .ic-play {
+  display: none;
+}
+body.playing .ic-pause {
+  display: block;
+}
+
+/* heart outline / filled swap */
+.tb-heart .ic-filled {
+  display: none;
+}
+.tb-heart.liked {
+  color: var(--heart);
+  opacity: 1;
+}
+.tb-heart.liked .ic-outline {
+  display: none;
+}
+.tb-heart.liked .ic-filled {
+  display: block;
 }

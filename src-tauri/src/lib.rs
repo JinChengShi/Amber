@@ -105,6 +105,7 @@ pub struct AppState {
     pub tray_play: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
     pub tray_compact: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
     pub tray_dlyrics: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
+    pub tray_taskbar: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
     /// Set when the user picked "quit" from the tray menu so close-to-tray lets the exit through.
     pub quitting: Arc<AtomicBool>,
     /// Previewed library-doctor repair plans waiting for confirmation (plan id → payload).
@@ -712,6 +713,9 @@ fn update_tray_ui(app: &AppHandle) {
     if let Some(item) = state.tray_dlyrics.lock().unwrap().as_ref() {
         let _ = item.set_text(if dlyrics::is_open(app) { "关闭桌面歌词" } else { "桌面歌词" });
     }
+    if let Some(item) = state.tray_taskbar.lock().unwrap().as_ref() {
+        let _ = item.set_text(if taskbar_lyrics::is_window_open(app) { "关闭任务栏歌词" } else { "任务栏歌词" });
+    }
     let _ = tray.set_tooltip(Some(tray_tooltip(&snap)));
 }
 
@@ -730,16 +734,18 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let sep2 = PredefinedMenuItem::separator(app)?;
     let compact = MenuItem::with_id(app, "tray_compact", "精简模式", true, None::<&str>)?;
     let dlyrics_item = MenuItem::with_id(app, "tray_dlyrics", "桌面歌词", true, None::<&str>)?;
+    let taskbar_item = MenuItem::with_id(app, "tray_taskbar_lyrics", "任务栏歌词", true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "tray_quit", "退出琥珀", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&show, &sep1, &play, &prev, &next, &sep2, &compact, &dlyrics_item, &sep3, &quit],
+        &[&show, &sep1, &play, &prev, &next, &sep2, &compact, &dlyrics_item, &taskbar_item, &sep3, &quit],
     )?;
     if let Some(state) = app.try_state::<AppState>() {
         *state.tray_play.lock().unwrap() = Some(play.clone());
         *state.tray_compact.lock().unwrap() = Some(compact.clone());
         *state.tray_dlyrics.lock().unwrap() = Some(dlyrics_item.clone());
+        *state.tray_taskbar.lock().unwrap() = Some(taskbar_item.clone());
     }
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("琥珀音乐 · 本地音乐播放器")
@@ -773,6 +779,23 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "tray_dlyrics" => {
                 dlyrics::toggle_from_shortcut(app);
+            }
+            "tray_taskbar_lyrics" => {
+                taskbar_lyrics::toggle_from_shortcut(app);
+            }
+            // Native context menu popped up by right-clicking the taskbar lyric strip.
+            "tb_menu_dlyrics" => {
+                dlyrics::toggle_from_shortcut(app);
+            }
+            "tb_menu_close" => {
+                taskbar_lyrics::hide_from_menu(app);
+            }
+            "tb_menu_open" => {
+                tray_show_window(app);
+            }
+            "tb_menu_settings" => {
+                tray_show_window(app);
+                let _ = app.emit("tb_lyrics:navigate", "settings");
             }
             "tray_quit" => {
                 if let Some(state) = app.try_state::<AppState>() {
@@ -2038,6 +2061,7 @@ pub fn run() {
                 tray_play: Arc::new(Mutex::new(None)),
                 tray_compact: Arc::new(Mutex::new(None)),
                 tray_dlyrics: Arc::new(Mutex::new(None)),
+                tray_taskbar: Arc::new(Mutex::new(None)),
                 quitting: Arc::new(AtomicBool::new(false)),
                 doctor_plans: Arc::new(Mutex::new(HashMap::new())),
             });
@@ -2144,6 +2168,11 @@ pub fn run() {
             taskbar_lyrics::taskbar_lyrics_toggle,
             taskbar_lyrics::taskbar_lyrics_status,
             taskbar_lyrics::taskbar_lyrics_supported,
+            taskbar_lyrics::taskbar_lyrics_set_width,
+            taskbar_lyrics::taskbar_lyrics_open_main,
+            taskbar_lyrics::taskbar_lyrics_like,
+            taskbar_lyrics::taskbar_lyrics_menu,
+            taskbar_lyrics::taskbar_theme_light,
             export_audio_preview,
             export_audio_start,
             export_audio_cancel,
