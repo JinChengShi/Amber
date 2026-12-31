@@ -4,9 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -112,6 +115,20 @@ fun LicenseScreen(
                     info = null
                 }
             }
+        }
+    }
+    // Phones / tablets ship a real system document picker: prefer it so the user can pick the .lic
+    // from the SD card / USB / Downloads through the system file browser (which can read mounts
+    // that third-party apps may not list directly, e.g. `/mnt/knox`, even with all-files access).
+    val pickerKind = remember(context) { StorageAccess.documentPickerKind(context) }
+    val hasSystemPicker = pickerKind != StorageAccess.PickerKind.NONE
+    val systemPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val text = readLicenseText(context, null, uri)
+            showBrowser = false
+            activateFromText(text)
         }
     }
     // Always focus the import button on entry so the D-pad / remote has a focus owner even on
@@ -232,7 +249,7 @@ fun LicenseScreen(
                 Text("输入激活码", color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "收到授权方发来的 .lic 许可文件时，点下方「从文件导入」会在应用内打开文件浏览，直接点选文件即可激活；也可以把激活码或整份许可文件内容粘贴到这里。",
+                    "收到授权方发来的 .lic 许可文件时，点下方「从文件导入」：手机 / 平板会打开系统文件选择器（在 SD 卡、U 盘或 Download 里找到文件点选即可）；电视 / 车机没有系统选择器时会在应用内打开文件浏览。也可以把激活码或整份许可文件内容粘贴到这里。",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -289,9 +306,31 @@ fun LicenseScreen(
                         onClick = {
                         error = null
                         info = null
-                        // Use the built-in browser directly: no system "open with" chooser for .lic.
-                        showBrowser = true
+                        // System file picker when the device has one (phones / tablets); fall back
+                        // to the built-in browser on TVs / head units without a usable picker.
+                        if (hasSystemPicker) {
+                            val launched = runCatching { systemPicker.launch(arrayOf("*/*")) }.isSuccess
+                            if (!launched) showBrowser = true
+                        } else {
+                            showBrowser = true
+                        }
                     },
+                    )
+                }
+                if (hasSystemPicker) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "系统选择器里找不到许可文件？点这里改用应用内浏览",
+                        color = Amber,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                error = null
+                                info = null
+                                showBrowser = true
+                            }
+                            .padding(vertical = 6.dp),
                     )
                 }
                 if (state.hasKey) {
@@ -523,13 +562,14 @@ private fun SmallButton(label: String, onClick: () -> Unit) {
  * list the folder via the media library (mounts the app cannot open directly), otherwise straight
  * from the raw path. Bounded to [LICENSE_FILE_LIMIT] bytes.
  */
-private fun readLicenseText(context: Context, file: File, uri: Uri?): String? {
+private fun readLicenseText(context: Context, file: File?, uri: Uri?): String? {
     if (uri != null) {
         val fromUri = runCatching {
             context.contentResolver.openInputStream(uri)?.use { readBoundedUtf8(it) }
         }.getOrNull()
         if (fromUri != null) return fromUri
     }
+    if (file == null) return null
     return runCatching {
         if (file.length() > LICENSE_FILE_LIMIT) null
         else file.inputStream().use { readBoundedUtf8(it) }

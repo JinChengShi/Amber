@@ -1125,7 +1125,8 @@ private fun ImmersivePlayer(
                 }
             }
         } else {
-            // Portrait full-screen lyrics: the disc spins at the bottom as a backdrop.
+            // Portrait full-screen lyrics: the disc spins behind the lyrics, vertically and
+            // horizontally centred like the regular play page (instead of hanging off the bottom).
             Box(Modifier.fillMaxSize()) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val backdropSize = maxWidth
@@ -1133,8 +1134,7 @@ private fun ImmersivePlayer(
                         cover = cover,
                         size = backdropSize,
                         playing = playing,
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                            .offset(y = backdropSize * 0.48f)
+                        modifier = Modifier.align(Alignment.Center)
                             .graphicsLayer { alpha = 0.42f },
                     )
                 }

@@ -89,14 +89,15 @@ private const val LICENSE_FILE_MAX_BYTES = 64 * 1024
 private const val MAX_BROWSER_ENTRIES = 400
 
 /**
- * Built-in file browser for picking a `.lic` license file on devices without a system document
- * picker (many Android TV boxes and projectors only ship the framework stub). It browses the
- * storage roots discovered by `StorageScanner` (internal storage + USB drives) directly.
+ * Built-in file browser for picking a `.lic` license file on devices without a usable system
+ * document picker (many Android TV boxes and projectors only ship the framework stub) or as a
+ * fallback when the system picker cannot see the file. It browses the storage roots discovered by
+ * `StorageScanner` (internal storage + USB drives) directly.
  *
- * When the firmware refuses raw directory listing for a mount (some car head units expose the USB
- * stick at `/mnt/...` and only let MediaProvider read it, even with "all files access"), the
- * browser falls back to MediaStore.Files rows and opens picked files through their `content://`
- * URI, and offers a manual file-name entry as a last resort.
+ * When the system refuses raw directory listing for a mount (some phones / head units expose
+ * removable storage at raw paths like `/mnt/...` that only MediaProvider or the system picker may
+ * read, even with "all files access"), the browser falls back to MediaStore.Files rows and opens
+ * picked files through their `content://` URI, and offers a manual file-name entry as a last resort.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -149,6 +150,10 @@ fun LicenseFileBrowser(
         val found = withContext(Dispatchers.IO) {
             findLicenseDir(roots) ?: runCatching {
                 MediaStoreFiles.findLicenseDir(context.applicationContext, roots)
+            }.getOrNull() ?: runCatching {
+                // The browsable root may be a raw alias (e.g. /mnt/knox) that MediaProvider indexes
+                // under its /storage/... path: look the licence file up across all labelled rows.
+                MediaStoreFiles.findAnyLicenseDir(context.applicationContext)
             }.getOrNull()
         }
         if (found != null && dir == initial) dir = found
@@ -307,11 +312,12 @@ fun LicenseFileBrowser(
                         text = if (!fullAccess) {
                             "无法读取该目录（可能没有「全部文件权限」）。请点下方按钮授权后返回重试，或在下方直接输入许可文件名尝试打开。"
                         } else {
-                            "无法读取该目录：系统（常见于车机 / 电视固件）只允许系统媒体库访问这个存储挂载，即使已打开「所有文件访问」也不允许应用直接列出目录。\n" +
-                                "① 在下方输入许可文件名（如 amber.lic）直接尝试打开；\n" +
-                                "② 把 .lic 改名为 .mp3（如 license.mp3）再拷入 U 盘，重新打开本页；\n" +
-                                "③ 把 .lic 复制到「App 目录」或「App 媒体目录」后点上方对应按钮；\n" +
-                                "④ 返回授权页直接粘贴激活码。"
+                            "无法读取该目录：这个存储挂载只允许系统媒体库 / 系统文件选择器访问，应用即使已打开「所有文件访问」也不能直接列出目录（常见于部分手机的 SD 卡 / U 盘挂载）。\n" +
+                                "① 返回上一页，点「从文件导入」用系统文件选择器直接选中许可文件（手机 / 平板适用）；\n" +
+                                "② 在下方输入许可文件名（如 amber.lic）直接尝试打开；\n" +
+                                "③ 把 .lic 改名为 .mp3（如 license.mp3）再拷入存储卡，重新打开本页；\n" +
+                                "④ 把 .lic 复制到「App 目录」或「App 媒体目录」后点上方对应按钮；\n" +
+                                "⑤ 返回授权页直接粘贴激活码。"
                         },
                         onGrant = if (!fullAccess) grantAllFiles else null,
                     )
@@ -471,9 +477,11 @@ private fun resolveManual(context: Context, dir: File, rawName: String): Browser
     var stored = runCatching { MediaStoreFiles.findByName(context, targetDir, name) }.getOrNull()
     if (stored == null) {
         // Not in the index yet (freshly copied, or the directory scan request was ignored): scan
-        // this exact file path once, then look it up again.
+        // this exact file path once, then look it up again. If the directory is a raw mount alias
+        // indexed under another path, fall back to a name-only lookup.
         runCatching { MediaStoreFiles.scanFile(context, direct) }
         stored = runCatching { MediaStoreFiles.findByName(context, targetDir, name) }.getOrNull()
+            ?: runCatching { MediaStoreFiles.findAnyByName(context, name) }.getOrNull()
     }
     val found = stored ?: return null
     if (found.size > LICENSE_FILE_MAX_BYTES) return null

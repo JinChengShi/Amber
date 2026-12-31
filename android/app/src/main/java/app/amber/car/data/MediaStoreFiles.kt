@@ -23,12 +23,11 @@ data class StoreFile(
 /**
  * MediaStore.Files based fallback for directories the app cannot enumerate with `File.listFiles()`.
  *
- * Some car head units mount the USB stick at a firmware-specific path (e.g. `/mnt/knox`) that only
- * MediaProvider is allowed to read: third-party apps get EACCES on `opendir()` even with "all files
- * access", while the songs still show up in the library because the system media library indexed
- * the volume and Amber lists / plays them through the MediaStore rows. The same rows let the
- * in-app license browser list `.lic` files in that folder, and opening the returned `content://`
- * URI streams the bytes through MediaProvider (which does have read access to the mount).
+ * Some phones and head units expose removable storage at a firmware-specific mount (e.g.
+ * `/mnt/knox`) that third-party apps may not list even with "all files access": they get EACCES on
+ * `opendir()`, while songs still show up in the library because the system media library indexed
+ * the volume. The same rows let the in-app license browser list `.lic` files in that folder, and
+ * opening the returned `content://` URI streams the bytes through MediaProvider.
  */
 object MediaStoreFiles {
 
@@ -141,6 +140,115 @@ object MediaStoreFiles {
         if (want.isEmpty()) return null
         val rows = rowsUnder(context, dir) ?: return null
         return directChildren(dir, rows).firstOrNull { !it.isDir && it.file.name.lowercase(Locale.US) == want }
+    }
+
+    /**
+     * Name-only fallback used when the directory-scoped lookup misses: some phones / head units
+     * expose one volume under several paths (e.g. the raw `/mnt/...` mount the browser shows and
+     * the `/storage/...` path indexed by MediaProvider), so the indexed row sits under a different
+     * prefix. Returns the first small file whose trailing file name matches exactly.
+     */
+    fun findAnyByName(context: Context, name: String, maxBytes: Long = 64L * 1024L): StoreFile? {
+        val want = name.trim().lowercase(Locale.US)
+        if (want.isEmpty()) return null
+        val columns = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DATA,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+        )
+        val selection = "${MediaStore.Files.FileColumns.DATA} LIKE ?"
+        val args = arrayOf("%/$want")
+        var found: StoreFile? = null
+        for (collection in collections(context)) {
+            val cursor = runCatching {
+                context.contentResolver.query(collection, columns, selection, args, null)
+            }.getOrNull() ?: continue
+            runCatching {
+                cursor.use { c ->
+                    val idIdx = c.getColumnIndex(MediaStore.Files.FileColumns._ID)
+                    val dataIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                    val sizeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+                    val typeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    if (dataIdx < 0) return@use
+                    var read = 0
+                    while (c.moveToNext() && found == null && read < MAX_ROWS) {
+                        read++
+                        val data = if (!c.isNull(dataIdx)) c.getString(dataIdx) else null
+                        if (data.isNullOrBlank()) continue
+                        val clean = data.trimEnd('/')
+                        val fileName = clean.substringAfterLast('/')
+                        if (fileName.lowercase(Locale.US) != want) continue
+                        val sizeNull = sizeIdx >= 0 && c.isNull(sizeIdx)
+                        val typeNull = typeIdx < 0 || c.isNull(typeIdx)
+                        if (sizeNull && typeNull) continue
+                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else -1L
+                        if (size > maxBytes) continue
+                        val id = if (idIdx >= 0 && !c.isNull(idIdx)) c.getLong(idIdx) else -1L
+                        val uri = if (id >= 0) runCatching { ContentUris.withAppendedId(collection, id) }.getOrNull() else null
+                        found = StoreFile(File(clean), size, false, uri)
+                    }
+                }
+            }
+            if (found != null) break
+        }
+        return found
+    }
+
+    /**
+     * Global fallback for auto-locating the license folder when none of the browsable roots has
+     * indexed rows: scans every MediaStore.Files row for small `.lic` / `.txt` files and returns
+     * the folder of the best candidate (`.lic` first, then names hinting at a license).
+     */
+    fun findAnyLicenseDir(context: Context, maxBytes: Long = 64L * 1024L): File? {
+        val columns = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DATA,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+        )
+        val selection = "(${MediaStore.Files.FileColumns.DATA} LIKE '%.lic' OR ${MediaStore.Files.FileColumns.DATA} LIKE '%.txt')"
+        var best: File? = null
+        var bestRank = Int.MAX_VALUE
+        for (collection in collections(context)) {
+            val cursor = runCatching {
+                context.contentResolver.query(collection, columns, selection, null, null)
+            }.getOrNull() ?: continue
+            runCatching {
+                cursor.use { c ->
+                    val dataIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                    val sizeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+                    val typeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    if (dataIdx < 0) return@use
+                    var read = 0
+                    while (c.moveToNext() && read < MAX_ROWS) {
+                        read++
+                        val data = if (!c.isNull(dataIdx)) c.getString(dataIdx) else null
+                        if (data.isNullOrBlank()) continue
+                        val clean = data.trimEnd('/')
+                        val name = clean.substringAfterLast('/')
+                        if (name.isEmpty() || name.startsWith(".")) continue
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                        if (ext != "lic" && ext != "txt") continue
+                        val sizeNull = sizeIdx >= 0 && c.isNull(sizeIdx)
+                        val typeNull = typeIdx < 0 || c.isNull(typeIdx)
+                        if (sizeNull && typeNull) continue
+                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else -1L
+                        if (size > maxBytes) continue
+                        val lower = name.lowercase(Locale.US)
+                        val rank = (if (ext == "lic") 0 else 2) + (if (lower.contains("amber") || lower.contains("licen")) 0 else 1)
+                        if (rank < bestRank) {
+                            val parent = clean.substringBeforeLast('/')
+                            if (parent.isNotBlank()) {
+                                best = File(parent)
+                                bestRank = rank
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return best
     }
 
     /** First directory under [roots] whose indexed rows contain a `.lic` / `.txt` file. */

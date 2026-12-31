@@ -720,7 +720,9 @@ fn update_tray_ui(app: &AppHandle) {
 }
 
 /// Engine events fire on the playback thread; hop to the main thread before touching the tray.
-fn schedule_tray_ui(app: &AppHandle) {
+/// Also called from the taskbar-lyrics module whenever the strip is shown or hidden so the tray
+/// entry text never disagrees with the actual window state.
+pub(crate) fn schedule_tray_ui(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || update_tray_ui(&handle));
 }

@@ -431,7 +431,7 @@ class StorageScanner(private val context: Context) {
                 val data = if (dataIdx >= 0 && !c.isNull(dataIdx)) c.getString(dataIdx)?.takeIf { it.isNotBlank() } else null
                 val contentUri = if (id >= 0) ContentUris.withAppendedId(collection, id).toString() else null
                 // A raw path that the app cannot open (open() would fail with EACCES even though the
-                // media library lists it, e.g. USB sticks on vendor mounts like /mnt/knox) must stay
+                // media library lists it, e.g. removable storage on vendor mounts like /mnt/knox) must stay
                 // addressed through MediaProvider's content:// URI so ExoPlayer can play it.
                 val rawReadable = data != null && runCatching { File(data).canRead() }.getOrDefault(false)
                 val path = when {
@@ -503,11 +503,19 @@ class StorageScanner(private val context: Context) {
             if (clean == "/storage/emulated" || clean == "/storage/self") return
             val f = File(clean)
             if (!runCatching { f.isDirectory }.getOrDefault(false)) return
-            val canonical = runCatching { f.canonicalFile }.getOrDefault(f.absoluteFile)
+            val abs = f.absoluteFile
+            val canonical = runCatching { f.canonicalFile }.getOrDefault(abs)
             if (!runCatching { canonical.isDirectory }.getOrDefault(false)) return
-            val key = canonical.absolutePath
+            // Prefer the canonical path, except when it resolves into a system-only raw mount
+            // (e.g. a /storage/... symlink pointing at /mnt/media_rw/...): apps must keep using
+            // the /storage alias, so keep that path instead of dropping the volume.
+            val key = if (isSystemMount(canonical.absolutePath) && !isSystemMount(abs.absolutePath)) {
+                abs.absolutePath
+            } else {
+                canonical.absolutePath
+            }
             if (isSystemMount(key)) return
-            candidates.putIfAbsent(key, canonical)
+            candidates.putIfAbsent(key, if (key == abs.absolutePath) abs else canonical)
         }
 
         // App-specific dirs exist on every mounted volume (internal + USB/SD) without permission;

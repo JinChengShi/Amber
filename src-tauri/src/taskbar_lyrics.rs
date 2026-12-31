@@ -373,16 +373,19 @@ fn show_internal(app: &AppHandle) -> CmdResult<()> {
         let _ = win.show();
         raise_window(&win);
         let _ = app.emit("tb_lyrics:opened", ());
+        crate::schedule_tray_ui(app);
         return Ok(());
     }
     let handle = app.clone();
     app.run_on_main_thread(move || match create_window(&handle, true) {
         Ok(_) => {
             let _ = handle.emit("tb_lyrics:opened", ());
+            crate::schedule_tray_ui(&handle);
         }
         Err(e) => {
             eprintln!("[amber] taskbar lyrics window: {e}");
             let _ = handle.emit("tb_lyrics:error", e);
+            crate::schedule_tray_ui(&handle);
         }
     })
     .map_err(e2s)
@@ -393,6 +396,9 @@ fn hide_internal(app: &AppHandle) {
         let _ = win.hide();
     }
     let _ = app.emit("tb_lyrics:closed", ());
+    // Keep the tray entry ("任务栏歌词" / "关闭任务栏歌词") in sync with the strip right away, no
+    // matter whether it was toggled from the tray, the settings switch or the strip's menu.
+    crate::schedule_tray_ui(app);
 }
 
 /// Background watcher: keeps the visible strip above the Windows taskbar and follows taskbar
