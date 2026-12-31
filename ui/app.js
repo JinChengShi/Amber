@@ -41,6 +41,9 @@ const S = {
   roots: [],
   settings: {},
   doctor: {},
+  doctorReport: null,
+  doctorKind: null,
+  doctorBatches: [],
   info: {},
   liked: new Set(),
   covers: new Map(),
@@ -791,7 +794,13 @@ function renderSidebar() {
   const s = S.stats || {};
   const active = navActiveKey();
   const doc = S.doctor || {};
-  const issues = (doc.missing_cover || 0) + (doc.missing_lyrics || 0) + (doc.missing_metadata || 0) + (doc.missing_files || 0);
+  const issues =
+    (doc.missing_cover || 0) +
+    (doc.missing_lyrics || 0) +
+    (doc.missing_metadata || 0) +
+    (doc.missing_files || 0) +
+    (doc.duplicate_files || 0) +
+    (doc.naming_issues || 0);
 
   const item = (view, ic, label, extra = '') =>
     `<button class="nav-item ${active === view ? 'active' : ''}" data-action="nav" data-nav="${view}">${icon(ic, 18)}<span class="label">${label}</span>${extra}</button>`;
@@ -965,7 +974,7 @@ function topbarMeta() {
     case 'top':
       return { title: '最常播放', sub: '按播放次数排序' };
     case 'doctor':
-      return { title: '曲库医生', sub: '只读体检 · 不会修改你的文件' };
+      return { title: '曲库医生', sub: '先预览、再写回、可回滚' };
     case 'unlock':
       return { title: '加密音乐解锁与导出', sub: '本机解密导出 · 不修改源文件' };
     case 'tagedit':
@@ -1862,33 +1871,339 @@ async function viewAutoList(kind) {
   return `${head}${trackTableHTML(tracks, { ctx: ctxKey, showAlbum: kind !== 'liked' })}`;
 }
 
-async function viewDoctor() {
-  const [doc, stats] = await Promise.all([api.doctor(), api.stats()]);
-  S.doctor = doc || {};
-  S.stats = stats;
-  renderSidebar();
-  const totalIssues = (doc.missing_cover || 0) + (doc.missing_lyrics || 0) + (doc.missing_metadata || 0) + (doc.missing_files || 0);
-  const card = (num, label, hint, goodWhenZero = true) => {
-    const cls = num === 0 ? (goodWhenZero ? 'good' : '') : 'warn';
-    return `<div class="stat-card"><div class="num ${cls}">${num}</div><div class="label">${label}</div><div class="hint">${hint}</div></div>`;
-  };
-  return `<div class="note" style="margin-top:0">${icon('info', 17)}<div>体检是<b>只读</b>的：只统计问题，不会修改任何文件。自动修复、写回与回滚将在下一个里程碑开放（写回会先预览、走事务日志并支持回滚）。</div></div>
-    <div class="stat-grid">
-      ${card(doc.missing_cover || 0, '缺封面', '内嵌封面或同目录 cover.jpg / folder.jpg 都没有的曲目。')}
-      ${card(doc.missing_lyrics || 0, '无歌词', '内嵌、同目录 .lrc / .krc 都未命中的曲目；可在播放页手动查找或导入。')}
-      ${card(doc.missing_metadata || 0, '标签不全', '标题、艺人或专辑仍为“未知”的曲目，可在专业模式中补全。')}
-      ${card(doc.missing_files || 0, '索引中缺失的文件', '上次扫描后找不到源文件的曲目；索引会保留它们，文件回来后自动恢复。', false)}
-    </div>
-    <div class="stat-grid">
-      <div class="stat-card"><div class="num">${stats.trackCount}</div><div class="label">曲库曲目</div><div class="hint">${stats.withCover} 首已有封面 · ${stats.losslessCount} 首无损</div></div>
-      <div class="stat-card"><div class="num">${fmtBytes(stats.totalSize)}</div><div class="label">曲库体积</div><div class="hint">${stats.trackCount} 首 · ${fmtTotal(stats.totalDurationMs)}</div></div>
-      <div class="stat-card"><div class="num ${totalIssues === 0 ? 'good' : ''}">${totalIssues === 0 ? '健康' : totalIssues}</div><div class="label">待处理项</div><div class="hint">${totalIssues === 0 ? '这份曲库目前没有体检发现的问题。' : '汇总以上各项；修复功能上线后可一键预览处理。'}</div></div>
-    </div>
-    <div class="note">${icon('sparkle', 17)}<div><b>下一站：曲库医生会自动做什么？</b> 从 MusicBrainz / Cover Art Archive / iTunes 等公开来源多源刮削封面与标签，并把歌词候选列出来让你确认；所有写回都先预览、可回滚，永不删除音频文件。</div></div>
-    <div class="hero-actions" style="margin-top:20px">
-      <button class="btn primary" data-action="refresh-doctor">${icon('refresh', 16)} 重新体检</button>
-      <button class="btn soft" data-action="scan">${icon('folder', 16)} 重新扫描曲库</button>
+// ---------------------------------------------------------------------------- doctor view & repair flow
+
+const DOCTOR_FIX_KINDS = ['cover', 'lyrics', 'metadata'];
+
+function doctorIssuesHTML() {
+  const kind = S.doctorKind;
+  if (!kind) return '';
+  const rep = S.doctorReport || {};
+  const sum = rep.summary || {};
+  const trackRow = (t, extra = '', showPlay = true) => `<div class="doctor-issue-row">
+      <div class="di-main"><b>${esc(t.title || t.filename)}</b><span>${esc(t.artist || '')}${t.album ? ` · ${esc(t.album)}` : ''}</span></div>
+      <div class="di-path" title="${esc(t.path)}">${esc(t.path)}</div>
+      ${extra}
+      ${showPlay ? `<button class="btn ghost sm di-play" data-action="doctor-play" data-id="${t.id}" title="播放这首歌">${icon('play', 14)}</button>` : ''}
     </div>`;
+  let title = '';
+  let total = 0;
+  let shown = 0;
+  let body = '';
+  let fixBtn = '';
+  if (kind === 'cover' || kind === 'lyrics' || kind === 'metadata') {
+    const items = kind === 'cover' ? rep.missingCover || [] : kind === 'lyrics' ? rep.missingLyrics || [] : rep.missingMetadata || [];
+    title = kind === 'cover' ? '缺封面' : kind === 'lyrics' ? '无歌词' : '标签不全';
+    total = (kind === 'cover' ? sum.missingCover : kind === 'lyrics' ? sum.missingLyrics : sum.missingMetadata) || 0;
+    shown = items.length;
+    const labels = { cover: '封面', lyrics: '歌词', metadata: '标签' };
+    fixBtn = `<button class="btn primary sm" data-action="doctor-preview-kind" data-kind="${kind}">${icon('sparkle', 14)} 生成${labels[kind]}修复预览</button>`;
+    body = items.map((t) => trackRow(t)).join('');
+  } else if (kind === 'duplicates') {
+    title = '重复文件';
+    total = sum.duplicateFiles || 0;
+    const groups = rep.duplicates || [];
+    shown = total;
+    body = groups.map((g) => `<div class="doctor-dup-group">
+        <div class="dup-head">${icon('queue', 14)} ${g.tracks.length} 个内容完全相同的文件 · ${fmtBytes(g.fileSize)} · 修改前请自行确认保留哪一个（曲库医生不会删除音频文件）</div>
+        ${g.tracks.map((t) => trackRow(t, `<span class="chip">${esc(t.format)}${t.bitrate ? ` · ${t.bitrate} kbps` : ''} · ${fmtTime(t.durationMs)}</span>`)).join('')}
+      </div>`).join('');
+  } else if (kind === 'naming') {
+    title = '命名异常';
+    total = sum.namingIssues || 0;
+    const items = rep.naming || [];
+    shown = items.length;
+    body = items.map((n) => trackRow(n.track, `<div class="di-reasons">${(n.reasons || []).map((r) => `<span class="chip warn">${esc(r)}</span>`).join('')}</div>`)).join('');
+  } else if (kind === 'missing') {
+    title = '索引中缺失的文件';
+    total = sum.missingFiles || 0;
+    const items = rep.missingFiles || [];
+    shown = items.length;
+    body = items.map((t) => trackRow(t, '', false)).join('');
+  } else {
+    return '';
+  }
+  const shownNote = shown < total ? `，仅显示前 ${shown} 首` : '';
+  return `<div class="doctor-panel">
+    <div class="doctor-panel-head">
+      <div class="dph-title"><b>${esc(title)}</b><span class="sub">共 ${total} 首${shownNote}</span></div>
+      <div class="doctor-panel-actions">
+        ${fixBtn}
+        <button class="btn ghost sm" data-action="doctor-close-issues">${icon('x', 14)} 收起</button>
+      </div>
+    </div>
+    <div class="doctor-issue-list">${body || `<div class="doctor-empty">${icon('check', 16)} 没有此类问题。</div>`}</div>
+    ${rep.truncated ? `<div class="doctor-list-note">明细仅展示前 300 首；修复预览会按批次继续处理剩余曲目。</div>` : ''}
+  </div>`;
+}
+
+async function viewDoctor() {
+  let report = null;
+  let batches = [];
+  let stats = null;
+  try {
+    [report, batches, stats] = await Promise.all([api.doctorReport(), api.doctorBatches().catch(() => []), api.stats()]);
+  } catch (e) {
+    report = { summary: {}, missingCover: [], missingLyrics: [], missingMetadata: [], missingFiles: [], duplicates: [], naming: [] };
+    toast(`体检失败：${e.message || e}`, 'err', 3600);
+  }
+  const sum = (report && report.summary) || {};
+  S.doctorReport = report || {};
+  S.doctorBatches = batches || [];
+  S.stats = stats || S.stats;
+  S.doctor = {
+    missing_cover: sum.missingCover || 0,
+    missing_lyrics: sum.missingLyrics || 0,
+    missing_metadata: sum.missingMetadata || 0,
+    missing_files: sum.missingFiles || 0,
+    duplicate_groups: sum.duplicateGroups || 0,
+    duplicate_files: sum.duplicateFiles || 0,
+    naming_issues: sum.namingIssues || 0,
+  };
+  renderSidebar();
+  const doc = S.doctor;
+  const pro = proUnlocked();
+  const totalFixable = (doc.missing_cover || 0) + (doc.missing_lyrics || 0) + (doc.missing_metadata || 0);
+  const totalIssues = totalFixable + (doc.duplicate_files || 0) + (doc.naming_issues || 0) + (doc.missing_files || 0);
+  const issueCard = (kind, num, label, hint) => {
+    const active = S.doctorKind === kind;
+    const cls = num === 0 ? 'good' : 'warn';
+    return `<button class="stat-card doctor-card ${active ? 'active' : ''}" data-action="doctor-open" data-kind="${kind}">
+      <div class="num ${cls}">${num}</div>
+      <div class="label">${label}</div>
+      <div class="hint">${hint}</div>
+      <div class="doctor-card-foot">${num === 0 ? `${icon('check', 13)} 没有发现问题` : `查看问题曲目 ${icon('chevronRight', 13)}`}</div>
+    </button>`;
+  };
+  const stat = (num, label, hint, cls = '') => `<div class="stat-card"><div class="num ${cls}">${num}</div><div class="label">${label}</div><div class="hint">${hint}</div></div>`;
+  const batchRows = (S.doctorBatches || []).map((b) => {
+    const reverted = !!b.revertedAt;
+    return `<div class="doctor-batch ${reverted ? 'reverted' : ''}">
+      <div class="db-main">
+        <b>${esc(fmtDate(b.createdAt))}</b>
+        <span>${b.appliedCount} 项改动${b.failedCount ? ` · ${b.failedCount} 项失败` : ''}${reverted ? '' : ` · ${b.pendingCount} 项未回滚`}</span>
+      </div>
+      ${reverted
+        ? `<span class="lic-badge off">已回滚</span>`
+        : `<button class="btn soft sm" data-action="doctor-rollback" data-id="${b.id}">${icon('refresh', 14)} 回滚本批</button>`}
+    </div>`;
+  }).join('');
+  const fixNote = totalFixable === 0
+    ? '曲库目前没有可自动修复的缺封面 / 无歌词 / 标签不全项。'
+    : `缺封面、无歌词、标签不全三类可以自动修复（共 ${totalFixable} 首）：先预览改前 → 改后，确认后再写回，并按批次记录回滚点。` + (pro ? '' : ' 自动修复属于专业版功能，当前为免费版只读体检。');
+  return `<div class="note" style="margin-top:0">${icon('info', 17)}<div><b>曲库医生</b> 体检只读、不改任何文件；修复采用<b>先预览、再写回、可回滚</b>的方式，永不删除音频文件。${fixNote}</div></div>
+    <div class="stat-grid doctor-issues">
+      ${issueCard('cover', doc.missing_cover, '缺封面', '内嵌封面与同目录 cover / folder / front 图片都没有的曲目。')}
+      ${issueCard('lyrics', doc.missing_lyrics, '无歌词', '内嵌、同目录 .lrc / .krc 都未命中的曲目；可本地补查或在线匹配并写入 .lrc。')}
+      ${issueCard('metadata', doc.missing_metadata, '标签不全', '标题、艺人或专辑仍为占位 / “未知”的曲目，可在线匹配或由文件名补全。')}
+      ${issueCard('duplicates', doc.duplicate_files, '重复文件', `按文件内容 SHA-256 分组的重复曲目${(doc.duplicate_groups || 0) ? `（${doc.duplicate_groups} 组，每组保留 1 个）` : ''}；仅报告，不删除文件。`)}
+      ${issueCard('naming', doc.naming_issues, '命名异常', '首尾有空格或点、含非法字符、文件名无意义（如 01.mp3）的曲目。')}
+    </div>
+    ${doctorIssuesHTML()}
+    <div class="stat-grid">
+      ${stat(S.stats?.trackCount ?? '—', '曲库曲目', `${S.stats?.withCover ?? 0} 首已有封面 · ${S.stats?.losslessCount ?? 0} 首无损`)}
+      ${stat(fmtBytes(S.stats?.totalSize || 0), '曲库体积', `${S.stats?.trackCount ?? 0} 首 · ${fmtTotal(S.stats?.totalDurationMs || 0)}`)}
+      ${stat(doc.missing_files || 0, '索引中缺失的文件', '上次扫描后找不到源文件的曲目；文件回来后重新扫描即可恢复。', (doc.missing_files || 0) === 0 ? 'good' : 'warn')}
+      ${stat(totalIssues === 0 ? '健康' : totalIssues, '待处理项', totalIssues === 0 ? '这份曲库目前没有体检发现的问题。' : '汇总以上各项；可修复项先预览再写回。', totalIssues === 0 ? 'good' : '')}
+    </div>
+    <div class="hero-actions" style="margin-top:20px">
+      <button class="btn primary" data-action="doctor-preview">${icon(pro ? 'sparkle' : 'lock', 16)} 自动修复 · 预览${pro ? '' : '（专业版）'}</button>
+      <button class="btn soft" data-action="refresh-doctor">${icon('refresh', 16)} 重新体检</button>
+      <button class="btn soft" data-action="scan">${icon('folder', 16)} 重新扫描曲库</button>
+    </div>
+    ${(S.doctorBatches || []).length ? `<div class="doctor-history"><h3>${icon('clock', 16)} 修复记录</h3><p class="card-desc">每个批次可整批回滚：恢复修改前的标签字段与原封面，并移除本次新增的 .lrc 文件。保留最近 20 批。</p>${batchRows}</div>` : ''}
+    <div class="note">${icon('sparkle', 17)}<div><b>修复说明</b> 缺失标签与封面来自 iTunes Search（只发送曲名 / 艺人 / 时长，不发送音频文件）；歌词优先使用本地已有歌词，其次在同目录写入 .lrc（来源：QQ 音乐 / 酷狗 / 网易云音乐 / LRCLIB）。已有非空标签不会被覆盖；重复文件与命名异常目前仅报告。</div></div>`;
+}
+
+async function openDoctorPreview(opts = {}) {
+  if (!proUnlocked()) {
+    await ensurePro('曲库医生自动修复');
+    return;
+  }
+  const req = {
+    kinds: opts.kinds || null,
+    onlineMetadata: opts.onlineMetadata !== false,
+    onlineLyrics: opts.onlineLyrics !== false,
+    offset: opts.offset || 0,
+  };
+  const wrap = openModal(
+    `<h2>${icon('doctor', 20)} 修复预览</h2>
+     <p class="modal-desc">${spinner()} 正在检查曲库并匹配标签 / 封面 / 歌词…${req.onlineMetadata || req.onlineLyrics ? '（包含在线匹配，可能需要等待）' : ''}</p>`,
+    { className: 'modal-lg', dismissable: false }
+  );
+  let plan;
+  try {
+    plan = await api.doctorPreview(req);
+  } catch (e) {
+    closeModal(wrap);
+    toast(`生成修复预览失败：${e.message || e}`, 'err', 3600);
+    return;
+  }
+  closeModal(wrap);
+  showDoctorPreviewModal(plan, req);
+}
+
+function showDoctorPreviewModal(plan, req) {
+  const items = plan.items || [];
+  const skipped = plan.skipped || [];
+  const skippedHTML = skipped.length
+    ? `<details class="doctor-skipped"><summary>未找到可用匹配（${skipped.length} 首）</summary><div class="doctor-skipped-list">${skipped
+        .map((s) => `<div class="ds-row"><b>${esc(s.title || s.filename)}</b><span>${esc(s.artist || '')}${s.artist ? ' · ' : ''}${esc(s.reason)}</span></div>`)
+        .join('')}</div></details>`
+    : '';
+  if (!items.length) {
+    openModal(
+      `<h2>${icon('doctor', 20)} 修复预览</h2>
+       <p class="modal-desc">本次检查了 ${plan.candidateTotal} 首候选，没有可自动修复的内容。</p>
+       ${skippedHTML}
+       <div class="modal-foot">
+         ${plan.truncated > 0 ? `<button class="btn soft" data-role="next">${icon('chevronRight', 14)} 继续预览下一批（剩 ${plan.truncated} 首）</button>` : ''}
+         <button class="btn primary" data-dismiss>知道了</button>
+       </div>`,
+      {
+        className: 'modal-lg',
+        onMount(modal, close) {
+          modal.querySelector('[data-role="next"]')?.addEventListener('click', () => {
+            close();
+            openDoctorPreview({ ...req, offset: plan.nextOffset });
+          });
+        },
+      }
+    );
+    return;
+  }
+  const rowHTML = (it) => `<label class="doctor-plan-item">
+      <input type="checkbox" data-role="pick" value="${it.trackId}" checked>
+      <div class="dp-main">
+        <div class="dp-title"><b>${esc(it.title || it.filename)}</b><span class="dp-sub">${esc(it.artist || '')}${it.album ? ` · ${esc(it.album)}` : ''}</span><span class="dp-source">${esc(it.source || '')}</span></div>
+        <div class="dp-path" title="${esc(it.path)}">${esc(it.filename)}</div>
+        ${it.matchNote ? `<div class="dp-note">${esc(it.matchNote)}</div>` : ''}
+        <div class="dp-changes">${(it.changes || [])
+          .map(
+            (c) => `<div class="dp-change">
+            <span class="dp-kind">${esc(c.label)}</span>
+            <span class="dp-before">${esc(c.before)}</span>
+            <span class="dp-arrow">→</span>
+            <span class="dp-after">${esc(c.after)}</span>
+            ${c.preview ? (c.kind === 'cover' && String(c.preview).startsWith('data:image/') ? `<img class="dp-cover" src="${c.preview}" alt="封面预览">` : `<span class="dp-lyric">${esc(c.preview)}</span>`) : ''}
+            ${c.note ? `<span class="dp-tag">${esc(c.note)}</span>` : ''}
+          </div>`
+          )
+          .join('')}</div>
+      </div>
+    </label>`;
+  const html = `<h2>${icon('doctor', 20)} 修复预览</h2>
+    <p class="modal-desc">本次检查 ${plan.candidateTotal} 首候选，可修复 <b>${items.length}</b> 首${skipped.length ? `，未找到匹配 ${skipped.length} 首` : ''}${plan.truncated > 0 ? `，还有 ${plan.truncated} 首未检查` : ''}。<b>预览不会改动任何文件</b>，确认后写入并记录回滚点。</p>
+    <div class="doctor-plan-tools">
+      <label class="dp-all"><input type="checkbox" data-role="all" checked> 全选</label>
+      <span class="dp-hint">${plan.onlineMetadata ? '标签 / 封面：在线 iTunes 匹配' : '标签 / 封面：仅文件名推断（离线）'} · ${plan.onlineLyrics ? '歌词：本地优先，其次在线匹配' : '歌词：仅本地已有'}</span>
+    </div>
+    <div class="doctor-plan-list" data-role="list">${items.map(rowHTML).join('')}</div>
+    ${skippedHTML}
+    <div class="modal-foot">
+      <button class="btn ghost" data-dismiss>取消</button>
+      ${plan.truncated > 0 ? `<button class="btn soft" data-role="next">${icon('chevronRight', 14)} 下一批（剩 ${plan.truncated} 首）</button>` : ''}
+      <button class="btn primary" data-role="apply">${icon('check', 16)} 应用选中项（<span data-role="count">${items.length}</span>）</button>
+    </div>`;
+  openModal(html, {
+    className: 'modal-lg doctor-plan-modal',
+    onMount(modal, close) {
+      const picks = () => [...modal.querySelectorAll('input[data-role="pick"]')];
+      const all = modal.querySelector('input[data-role="all"]');
+      const applyBtn = modal.querySelector('[data-role="apply"]');
+      const sync = () => {
+        const n = picks().filter((p) => p.checked).length;
+        const total = picks().length;
+        const countEl = modal.querySelector('[data-role="count"]');
+        if (countEl) countEl.textContent = String(n);
+        if (all) {
+          all.checked = n === total;
+          all.indeterminate = n > 0 && n < total;
+        }
+        if (applyBtn) applyBtn.disabled = n === 0;
+      };
+      all?.addEventListener('change', () => {
+        picks().forEach((p) => {
+          p.checked = all.checked;
+        });
+        sync();
+      });
+      picks().forEach((p) => p.addEventListener('change', sync));
+      sync();
+      modal.querySelector('[data-role="next"]')?.addEventListener('click', () => {
+        close();
+        openDoctorPreview({ ...req, offset: plan.nextOffset });
+      });
+      applyBtn.addEventListener('click', async () => {
+        const selected = picks().filter((p) => p.checked).map((p) => Number(p.value));
+        if (!selected.length) return;
+        applyBtn.disabled = true;
+        applyBtn.innerHTML = `${spinner()} 正在写入…`;
+        try {
+          const res = await api.doctorApply(plan.id, selected);
+          close();
+          await refreshLibraryLight();
+          openDoctorApplyResult(res);
+          if (S.route.view === 'doctor') render();
+        } catch (e) {
+          toast(`写入失败：${e.message || e}`, 'err', 3600);
+          applyBtn.disabled = false;
+          applyBtn.innerHTML = `${icon('check', 16)} 应用选中项（<span data-role="count">${selected.length}</span>）`;
+        }
+      });
+    },
+  });
+}
+
+function openDoctorApplyResult(res) {
+  const items = res.items || [];
+  const okItems = items.filter((i) => i.ok);
+  const failed = items.filter((i) => !i.ok);
+  const okHTML = okItems
+    .map((i) => `<div class="doctor-result-row"><span class="rr-ic ok">${icon('check', 13)}</span><div><b>${esc(i.title || i.path)}</b><div class="dr-changes">${(i.changes || []).map((c) => esc(c)).join(' · ') || '已更新'}</div></div></div>`)
+    .join('');
+  const failHTML = failed
+    .map((i) => `<div class="doctor-result-row"><span class="rr-ic bad">${icon('x', 13)}</span><div><b>${esc(i.title || i.path)}</b><div class="dr-changes">${esc(i.error || '写入失败')}</div></div></div>`)
+    .join('');
+  openModal(
+    `<h2>${icon('check', 20)} 修复完成</h2>
+     <p class="modal-desc">已修复 <b>${res.fixedTracks}</b> 首（${res.applied} 项改动）${failed.length ? `，${failed.length} 项失败` : ''}。本次写入已记录为可回滚批次。</p>
+     <div class="doctor-result-list">${okHTML}${failHTML}</div>
+     <div class="modal-foot">
+       ${res.applied > 0 ? `<button class="btn soft" data-role="rollback">${icon('refresh', 15)} 回滚本批</button>` : ''}
+       <button class="btn primary" data-role="done">完成</button>
+     </div>`,
+    {
+      className: 'modal-lg',
+      onMount(modal, close) {
+        modal.querySelector('[data-role="done"]')?.addEventListener('click', close);
+        modal.querySelector('[data-role="rollback"]')?.addEventListener('click', async () => {
+          close();
+          await doctorRollbackFlow(res.batchId);
+        });
+      },
+    }
+  );
+}
+
+async function doctorRollbackFlow(batchId) {
+  const ok = await confirmDialog({
+    title: '回滚这批修复？',
+    desc: '将恢复本批修改过的标签字段与原封面，并删除本次新增的 .lrc 歌词文件；不会删除音频文件本身。',
+    okText: '回滚本批',
+    cancelText: '取消',
+  });
+  if (!ok) return;
+  try {
+    const res = await api.doctorRollback(batchId);
+    const failed = res.failed || [];
+    if (failed.length) toast(`已回滚 ${res.restored} 项，${failed.length} 项失败：${failed[0].error}`, 'warn', 4200);
+    else toast(`已回滚本批（${res.restored} 项）`, 'ok');
+  } catch (e) {
+    toast(`回滚失败：${e.message || e}`, 'err', 3600);
+  }
+  await refreshLibraryLight();
+  if (S.route.view === 'doctor') render();
 }
 
 // ---------------------------------------------------------------------------- unlock / export page
@@ -2750,7 +3065,7 @@ function aboutTabHTML() {
   return `<div class="cards">
     <div class="card">
       <h3>${icon('info', 18)} 隐私与关于</h3>
-      <p class="card-desc">没有账号、没有广告、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、获取歌手照片或检查更新时。源文件除你确认的写回外不会被修改，永不删除音频文件。</p>
+      <p class="card-desc">没有账号、没有广告、没有遥测。联网只发生在你主动点击查找歌词、开启在线歌词、获取歌手照片、曲库医生生成修复预览或检查更新时。源文件除你确认的写回（标签编辑、曲库医生修复）外不会被修改，永不删除音频文件。</p>
       <div class="kv">
         <div class="k">应用</div><div class="v">${esc(S.info.name || '琥珀 Amber')} v${esc(S.info.version || '0.1.0')}</div>
         <div class="k">核心引擎</div><div class="v">${esc(S.info.engine || 'Rust · rodio/symphonia · SQLite')}</div>
@@ -8496,6 +8811,35 @@ async function handleAction(action, el, e) {
         toast('体检已更新', 'ok', 1600);
         render();
         break;
+      case 'doctor-open':
+        S.doctorKind = d.kind || null;
+        render();
+        break;
+      case 'doctor-close-issues':
+        S.doctorKind = null;
+        render();
+        break;
+      case 'doctor-preview':
+        await openDoctorPreview();
+        break;
+      case 'doctor-preview-kind':
+        if (DOCTOR_FIX_KINDS.includes(d.kind)) await openDoctorPreview({ kinds: [d.kind] });
+        break;
+      case 'doctor-rollback':
+        await doctorRollbackFlow(Number(d.id));
+        break;
+      case 'doctor-play': {
+        const id = Number(d.id);
+        if (!id) break;
+        try {
+          await api.playTracks([id], 0);
+          refreshPlayer();
+          toast('开始播放', 'ok', 1400);
+        } catch (e) {
+          toast(`无法播放：${e.message || e}`, 'err', 3200);
+        }
+        break;
+      }
       case 'open-welcome':
         showWelcome();
         break;

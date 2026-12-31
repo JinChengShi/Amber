@@ -501,6 +501,31 @@ pub fn embedded_cover_data_url(path: &Path) -> Option<String> {
     Some(format!("data:{mime};base64,{b64}"))
 }
 
+/// Returns the raw bytes (and MIME) of the first embedded cover picture, used by the library
+/// doctor to snapshot the original cover before replacing it.
+pub fn embedded_cover_bytes(path: &Path) -> Option<(Vec<u8>, String)> {
+    if crate::unlock::is_encrypted_path(path) {
+        return None;
+    }
+    let tagged = lofty::read_from_path(path).ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    let pic = tag
+        .pictures()
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or_else(|| tag.pictures().first())?;
+    let data = pic.data();
+    if data.is_empty() || data.len() > 12_000_000 {
+        return None;
+    }
+    let mime = pic
+        .mime_type()
+        .map(|m| m.as_str().to_string())
+        .or_else(|| sniff_image_mime(data).map(|s| s.to_string()))
+        .unwrap_or_else(|| "image/jpeg".to_string());
+    Some((data.to_vec(), mime))
+}
+
 /// Re-reads one file after a tag write and refreshes its library row (if it is indexed).
 /// Returns `true` when a row was updated.
 pub fn sync_library_track(db: &Db, path: &Path) -> Result<bool, String> {

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use amber_core::audio_export::{self, AudioExportPlan, AudioExportReport, AudioExportRequest, ExportPreset, ExportProgress, FfmpegInfo, ItemOutcome};
 use amber_core::effects::{self, EffectInfo, SoundEffect};
+use amber_core::doctor;
 use amber_core::eq::{self, EqConfig, EqPreset};
 use amber_core::models::*;
 use amber_core::scanner::{self};
@@ -105,6 +106,8 @@ pub struct AppState {
     pub tray_dlyrics: Arc<Mutex<Option<MenuItem<tauri::Wry>>>>,
     /// Set when the user picked "quit" from the tray menu so close-to-tray lets the exit through.
     pub quitting: Arc<AtomicBool>,
+    /// Previewed library-doctor repair plans waiting for confirmation (plan id → payload).
+    pub doctor_plans: Arc<Mutex<HashMap<String, doctor::PendingRepair>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1704,6 +1707,107 @@ async fn doctor_summary(state: State<'_, AppState>) -> CmdResult<HashMap<String,
     Ok(items.into_iter().collect())
 }
 
+/// Full five-category health check with per-issue detail lists (hashes duplicate-size files).
+#[tauri::command]
+async fn doctor_report(state: State<'_, AppState>) -> CmdResult<doctor::DoctorReport> {
+    let amber = state.amber.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = amber.db.lock().unwrap();
+        doctor::report(
+            &db,
+            &doctor::ReportOptions { hash_duplicates: true, detail: true },
+        )
+        .map_err(e2s)
+    })
+    .await
+    .map_err(|e| format!("体检任务异常：{e}"))?
+}
+
+/// Builds a repair preview (before → after) for missing metadata / cover / lyrics. No file is
+/// written here; the plan is cached server-side until `doctor_apply` or replaced.
+#[tauri::command]
+async fn doctor_preview(
+    state: State<'_, AppState>,
+    req: Option<doctor::PlanRequest>,
+) -> CmdResult<doctor::DoctorPlan> {
+    require_pro(&state, amber_core::license::Feature::TagWrite)?;
+    let req = req.unwrap_or_default();
+    let amber = state.amber.clone();
+    let pending = tauri::async_runtime::spawn_blocking(move || {
+        let db = amber.db.lock().unwrap();
+        let source = doctor::OnlineSource::new();
+        doctor::build_plan(&db, &req, &source, amber_core::db::now_ms())
+    })
+    .await
+    .map_err(|e| format!("生成修复预览任务异常：{e}"))?
+    .map_err(e2s)?;
+    let plan = pending.plan.clone();
+    {
+        let mut plans = state.doctor_plans.lock().unwrap();
+        if plans.len() >= 8 {
+            let mut ids: Vec<String> = plans.keys().cloned().collect();
+            ids.sort();
+            for id in ids.into_iter().take(plans.len().saturating_sub(7)) {
+                plans.remove(&id);
+            }
+        }
+        plans.insert(plan.id.clone(), pending);
+    }
+    Ok(plan)
+}
+
+/// Writes the selected preview items to disk, recording a rollback journal for the batch.
+#[tauri::command]
+async fn doctor_apply(
+    state: State<'_, AppState>,
+    plan_id: String,
+    selected: Vec<i64>,
+) -> CmdResult<doctor::ApplyResult> {
+    require_pro(&state, amber_core::license::Feature::TagWrite)?;
+    let pending = {
+        let plans = state.doctor_plans.lock().unwrap();
+        plans
+            .get(&plan_id)
+            .cloned()
+            .ok_or_else(|| "修复预览已过期，请重新生成预览".to_string())?
+    };
+    let amber = state.amber.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let db = amber.db.lock().unwrap();
+        doctor::apply_plan(&db, &pending, &selected, amber_core::db::now_ms())
+    })
+    .await
+    .map_err(|e| format!("写入修复任务异常：{e}"))?
+    .map_err(e2s)?;
+    state.doctor_plans.lock().unwrap().remove(&plan_id);
+    Ok(res)
+}
+
+/// Rolls back all still-applied items of a doctor batch.
+#[tauri::command]
+async fn doctor_rollback(state: State<'_, AppState>, batch_id: i64) -> CmdResult<doctor::RollbackResult> {
+    require_pro(&state, amber_core::license::Feature::TagWrite)?;
+    let amber = state.amber.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = amber.db.lock().unwrap();
+        doctor::rollback_batch(&db, batch_id, amber_core::db::now_ms()).map_err(e2s)
+    })
+    .await
+    .map_err(|e| format!("回滚任务异常：{e}"))?
+}
+
+/// Recent repair batches (newest first, up to 20).
+#[tauri::command]
+async fn doctor_batches(state: State<'_, AppState>) -> CmdResult<Vec<doctor::DoctorBatchInfo>> {
+    let amber = state.amber.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = amber.db.lock().unwrap();
+        doctor::list_batches(&db).map_err(e2s)
+    })
+    .await
+    .map_err(|e| format!("读取修复记录任务异常：{e}"))?
+}
+
 #[tauri::command]
 async fn app_info() -> HashMap<String, String> {
     let mut m = HashMap::new();
@@ -1934,6 +2038,7 @@ pub fn run() {
                 tray_compact: Arc::new(Mutex::new(None)),
                 tray_dlyrics: Arc::new(Mutex::new(None)),
                 quitting: Arc::new(AtomicBool::new(false)),
+                doctor_plans: Arc::new(Mutex::new(HashMap::new())),
             });
             // "恢复上次会话": once the window is up, put the last queue / track / position back
             // (paused, not playing) unless the launch itself asked to play a file. A background
@@ -2088,6 +2193,11 @@ pub fn run() {
             import_lyrics_file,
             clear_lyrics_cache,
             doctor_summary,
+            doctor_report,
+            doctor_preview,
+            doctor_apply,
+            doctor_rollback,
+            doctor_batches,
             app_info
         ])
         .run(tauri::generate_context!());

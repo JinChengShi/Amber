@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "amber"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "amber-core",
  "serde",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "amber-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aes",
  "anyhow",

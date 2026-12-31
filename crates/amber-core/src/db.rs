@@ -308,11 +308,33 @@ impl Db {
                 source TEXT NOT NULL DEFAULT '',
                 fetched_at INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS doctor_batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                applied_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                reverted_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS doctor_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id INTEGER NOT NULL REFERENCES doctor_batches(id) ON DELETE CASCADE,
+                track_id INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                before_json TEXT NOT NULL DEFAULT '',
+                after_json TEXT NOT NULL DEFAULT '',
+                reverted INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_doctor_items_batch ON doctor_items(batch_id);
             "#,
         )?;
         // Incremental migrations for databases created by earlier versions.
         self.ensure_column("tracks", "play_path", "TEXT NOT NULL DEFAULT ''")?;
         self.ensure_column("tracks", "src_kind", "TEXT NOT NULL DEFAULT ''")?;
+        // Cached SHA-256 of the source file content for the library doctor's duplicate check.
+        self.ensure_column("tracks", "content_hash", "TEXT NOT NULL DEFAULT ''")?;
         Ok(())
     }
 
@@ -468,6 +490,36 @@ impl Db {
 
     /// Marks a track as seen in the current scan generation, forcing a re-index if it was missing.
     /// Clears the cached cover key for a track (used after tag editing removed embedded art).
+    /// Lists tracks matching a SQL condition on `tracks t` (same joins and column set as
+    /// `Track`), with a caller-supplied ORDER BY clause.
+    pub fn tracks_where(&self, cond: &str, order: &str, limit: i64, offset: i64) -> Result<Vec<Track>> {
+        let sql = format!(
+            "SELECT {TRACK_COLS} {TRACK_FROM} WHERE {cond} ORDER BY {order} LIMIT ?1 OFFSET ?2"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit, offset], row_to_track)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Stores the cached content hash (SHA-256 hex) for a track path.
+    pub fn set_track_content_hash(&self, path: &str, hash: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET content_hash = ?2 WHERE path = ?1",
+            params![path, hash],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a single track's cached lyrics so the next lookup starts fresh.
+    pub fn delete_lyrics_cache_one(&self, track_id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM lyrics_cache WHERE track_id = ?1", params![track_id])?;
+        Ok(())
+    }
+
     pub fn clear_track_cover(&self, path: &str) -> Result<()> {
         self.conn.execute("UPDATE tracks SET cover_key = NULL WHERE path = ?1", params![path])?;
         Ok(())
@@ -1637,20 +1689,19 @@ impl Db {
         })
     }
 
-    /// Health report data for the library doctor (read-only checks in v0.1).
+    /// Fast health summary for the library doctor (sidebar badge / boot). Full duplicate
+    /// hashing lives in `doctor::report`; this only reuses cached hashes.
     pub fn doctor_summary(&self) -> Result<Vec<(String, i64)>> {
-        let mut out = Vec::new();
-        let queries: [(&str, &str); 4] = [
-            ("missing_cover", "SELECT COUNT(*) FROM tracks WHERE missing = 0 AND cover_key IS NULL"),
-            ("missing_lyrics", "SELECT COUNT(*) FROM tracks WHERE missing = 0 AND has_lyrics = 0"),
-            ("missing_metadata", "SELECT COUNT(*) FROM tracks WHERE missing = 0 AND (artist = '未知艺人' OR album = '未知专辑' OR title = '')"),
-            ("missing_files", "SELECT COUNT(*) FROM tracks WHERE missing = 1"),
-        ];
-        for (name, sql) in queries {
-            let n: i64 = self.conn.query_row(sql, [], |r| r.get(0))?;
-            out.push((name.to_string(), n));
-        }
-        Ok(out)
+        let s = crate::doctor::quick_summary(self)?;
+        Ok(vec![
+            ("missing_cover".to_string(), s.missing_cover),
+            ("missing_lyrics".to_string(), s.missing_lyrics),
+            ("missing_metadata".to_string(), s.missing_metadata),
+            ("missing_files".to_string(), s.missing_files),
+            ("duplicate_groups".to_string(), s.duplicate_groups),
+            ("duplicate_files".to_string(), s.duplicate_files),
+            ("naming_issues".to_string(), s.naming_issues),
+        ])
     }
 }
 

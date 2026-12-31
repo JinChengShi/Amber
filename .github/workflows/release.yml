@@ -72,7 +72,7 @@ jobs:
             "Amber_${VER}_x64_portable.exe"
           )
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "琥珀 Amber $TAG" --notes "Windows 与 macOS 安装包见下方附件。使用说明：[docs/USAGE.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/USAGE.md)"
+            gh release create "$TAG" --title "琥珀 Amber $TAG" --notes "Windows、macOS 与 Android 安装包见下方附件。使用说明：[docs/USAGE.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/USAGE.md)"
           for f in "${files[@]}"; do
             echo "上传 $f ($(du -h "$f" | cut -f1))"
             gh release upload "$TAG" "$f" --clobber
@@ -167,15 +167,69 @@ jobs:
             files=("Amber_${VER}_macos_universal.zip")
           fi
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "琥珀 Amber $TAG" --notes "Windows 与 macOS 安装包见下方附件。使用说明：[docs/USAGE.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/USAGE.md)"
+            gh release create "$TAG" --title "琥珀 Amber $TAG" --notes "Windows、macOS 与 Android 安装包见下方附件。使用说明：[docs/USAGE.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/USAGE.md)"
           for f in "${files[@]}"; do
             echo "上传 $f ($(du -h "$f" | cut -f1))"
             gh release upload "$TAG" "$f" --clobber
           done
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 准备 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装编译所需的 SDK 组件
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 构建安卓安装包（含单元测试）
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest assembleRelease --console=plain --no-daemon
+
+      - name: 整理产物
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 'versionName = ' android/app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "安卓版本 $VER"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/Amber-Android-${VER}.apk"
+          ls -lh "dist/Amber-Android-${VER}.apk"
+
+      - name: 上传到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER=$(grep -m1 'versionName = ' android/app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "琥珀 Amber $TAG" --notes "Windows、macOS 与 Android 安装包见下方附件。使用说明：[docs/USAGE.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/USAGE.md)"
+          echo "上传 Amber-Android-${VER}.apk"
+          gh release upload "$TAG" "dist/Amber-Android-${VER}.apk" --clobber
+
   # 重新上传会丢掉附件的说明文字，这里统一补回
   label:
-    needs: [windows, macos]
+    needs: [windows, macos, android]
     runs-on: ubuntu-latest
     steps:
       - name: 补写附件说明
@@ -188,6 +242,7 @@ jobs:
             --jq '.assets[] | "\(.id)\t\(.name)"' |
           while IFS=$'\t' read -r id name; do
             case "$name" in
+              Amber-Android-*.apk) label="Android 安装包（手机 / 平板 / 电视 / 车机）" ;;
               *-setup.exe)    label="NSIS 安装包（推荐）" ;;
               *.msi)          label="MSI 安装包（批量部署）" ;;
               *portable.exe)  label="Portable / 绿色版（免安装，单个 exe）" ;;

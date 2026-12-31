@@ -8,6 +8,7 @@ pub mod audio_export;
 pub mod covers;
 pub mod credits;
 pub mod db;
+pub mod doctor;
 pub mod effects;
 pub mod eq;
 pub mod exclusive;
@@ -283,7 +284,10 @@ mod tests {
         assert_eq!(stats.total_duration_ms, 0);
         assert_eq!(stats.total_play_count, 0);
         let doc = db.doctor_summary().unwrap();
-        assert_eq!(doc.len(), 4);
+        assert_eq!(doc.len(), 7);
+        for key in ["missing_cover", "missing_lyrics", "missing_metadata", "missing_files", "duplicate_groups", "duplicate_files", "naming_issues"] {
+            assert!(doc.iter().any(|(k, _)| k == key), "missing doctor key {key}: {:?}", doc);
+        }
         assert!(doc.iter().all(|(_, n)| *n == 0), "empty library should have zero issues: {:?}", doc);
         assert!(db.list_albums().unwrap().is_empty());
         assert!(db.list_artists().unwrap().is_empty());

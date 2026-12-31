@@ -69,7 +69,10 @@ function connectCdp(wsUrl) {
 async function main() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
   const targets = await res.json();
-  const page = targets.find((t) => t.type === 'page');
+  // 主窗口与桌面歌词窗口都是 page 目标；歌词页可能排在前面，必须挑主界面。
+  const page =
+    targets.find((t) => t.type === 'page' && (t.url || '').includes('tauri.localhost') && !(t.url || '').includes('lyrics.html')) ||
+    targets.find((t) => t.type === 'page');
   if (!page) throw new Error('未找到页面调试目标：应用是否以调试端口启动？');
   const cdp = await connectCdp(page.webSocketDebuggerUrl);
 
@@ -360,15 +363,26 @@ async function main() {
     return { recent: recent.map((t) => t.title).slice(0, 4), top: top.map((t) => t.title + 'x' + t.playCount).slice(0, 3) };
   });
 
-  await step('曲库医生：4 项只读体检，数字合理且可刷新', async () => {
+  await step('曲库医生：5 类体检 + 问题明细，数字合理且可刷新', async () => {
     click('.sidebar [data-nav="doctor"]');
-    await waitFor(() => $$('#view .stat-card').length === 7, 5000, 'doctor cards');
+    await waitFor(() => $$('#view .stat-card').length === 9, 8000, 'doctor cards');
     const cards = $$('#view .stat-card').map((c) => text(c));
     assert(cards.some((c) => c.includes('缺封面')), 'missing cover card');
+    assert(cards.some((c) => c.includes('重复文件')), 'duplicates card');
+    assert(cards.some((c) => c.includes('命名异常')), 'naming card');
     const d = await invoke('doctor_summary');
     assert(d.missing_cover === 2, 'missing_cover=2, got ' + d.missing_cover);
     assert(d.missing_files === 0, 'missing_files=0');
     assert(d.missing_metadata === 1, 'missing_metadata=1');
+    const rep = await invoke('doctor_report');
+    assert(rep.summary.missingCover === 2, 'report missingCover=2, got ' + rep.summary.missingCover);
+    assert(rep.summary.missingMetadata === 1, 'report missingMetadata=1');
+    assert(typeof rep.summary.duplicateGroups === 'number' && typeof rep.summary.namingIssues === 'number', 'report exposes duplicate/naming counts');
+    click('#view [data-action="doctor-open"][data-kind="metadata"]');
+    await waitFor(() => $('#view .doctor-panel') && text($('#view .doctor-panel')).includes('标签不全'), 5000, 'doctor issue panel');
+    assert($$('#view .doctor-issue-row').length === 1, 'metadata issue row shown');
+    click('#view [data-action="doctor-close-issues"]');
+    await waitFor(() => !$('#view .doctor-panel'), 5000, 'doctor issue panel closed');
     click('#view [data-action="refresh-doctor"]');
     await sleep(400);
     return { cards: cards.map((c) => c.slice(0, 24)), summary: d };

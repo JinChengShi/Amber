@@ -205,6 +205,11 @@ export const api = {
   importLyrics: (trackId, path) => call('import_lyrics_file', { trackId, path }),
   clearLyricsCache: () => call('clear_lyrics_cache'),
   doctor: () => call('doctor_summary'),
+  doctorReport: () => call('doctor_report'),
+  doctorPreview: (req) => call('doctor_preview', { req }),
+  doctorApply: (planId, selected) => call('doctor_apply', { planId, selected }),
+  doctorRollback: (batchId) => call('doctor_rollback', { batchId }),
+  doctorBatches: () => call('doctor_batches'),
   info: () => call('app_info'),
 
   // global shortcuts

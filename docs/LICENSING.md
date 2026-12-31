@@ -9,17 +9,18 @@ Amber 桌面版采用**离线激活码**授权：安装包内只内置 Ed25519 �
 
 | 版本 | 可用功能 | 说明 |
 | --- | --- | --- |
-| 免费版 | 曲库扫描与浏览、本地与加密音频播放、**本地歌词**（内嵌 / 同目录 .lrc / .krc / 手动导入）与桌面歌词、均衡器与音效、可视化、皮肤、歌单（新建 / 管理，不含导入导出）、收藏、最近播放、曲库医生、加密音乐解密缓存与导入曲库 | 永久可用，无需激活；**不含**在线歌词、在线搜索专辑 / 艺人图片、音乐导出、歌单导入导出 |
-| 专业版 | **在线歌词**（QQ 音乐 / 酷狗 / 网易云 / LRCLIB）<br>**在线搜索专辑 / 艺人图片**（自动搜索并获取歌手照片）<br>**音乐导出**：音频转码与批量导出（原样复制 / MP3 / AAC / FLAC / Opus / WAV，可改写导出文件标签与封面）、加密音乐解锁导出（明文或转 MP3 / FLAC / WAV）<br>**歌单导入与导出**（M3U8 / JSON / CSV）<br>**批量标签编辑**（写回标签与封面并同步曲库） | 激活后可用；每台电脑可免费试用 **7 天**（自首次启动本版本起算） |
+| 免费版 | 曲库扫描与浏览、本地与加密音频播放、**本地歌词**（内嵌 / 同目录 .lrc / .krc / 手动导入）与桌面歌词、均衡器与音效、可视化、皮肤、歌单（新建 / 管理，不含导入导出）、收藏、最近播放、**曲库医生（体检、明细与修复记录查看）**、加密音乐解密缓存与导入曲库 | 永久可用，无需激活；**不含**在线歌词、在线搜索专辑 / 艺人图片、音乐导出、歌单导入导出、曲库医生自动修复 |
+| 专业版 | **在线歌词**（QQ 音乐 / 酷狗 / 网易云 / LRCLIB）<br>**在线搜索专辑 / 艺人图片**（自动搜索并获取歌手照片）<br>**音乐导出**：音频转码与批量导出（原样复制 / MP3 / AAC / FLAC / Opus / WAV，可改写导出文件标签与封面）、加密音乐解锁导出（明文或转 MP3 / FLAC / WAV）<br>**歌单导入与导出**（M3U8 / JSON / CSV）<br>**批量标签编辑**（写回标签与封面并同步曲库）<br>**曲库医生自动修复**（标签 / 封面 / 歌词先预览后写回，可预览、可按批次回滚） | 激活后可用；每台电脑可免费试用 **7 天**（自首次启动本版本起算） |
 
 - 专业功能在授权到期或试用结束后，界面会给出提示并引导到「设置 → 授权激活」，不会影响播放等免费功能。
 - 门控位置：
   - 后端：`export_audio_start`（`Feature::AudioExport`）、`tag_write_files`（`Feature::TagWrite`）、
     `get_lyrics` 的在线分支（`Feature::OnlineLyrics`，本地 / 缓存歌词照常返回）、`get_artist_image` 的在线分支
     （`Feature::OnlineImages`，已缓存照片照常显示）、`export_playlist` / `preview_playlist_import` /
-    `import_playlist_files`（`Feature::PlaylistIo`）、`unlock_export`（`Feature::UnlockExport`）；
+    `import_playlist_files`（`Feature::PlaylistIo`）、`unlock_export`（`Feature::UnlockExport`）、
+    `doctor_preview` / `doctor_apply` / `doctor_rollback`（`Feature::TagWrite`，复用标签写回门控）；
   - 前端：`openAudioExportWizard`、标签编辑页、`openExportModal` / `openImportFlow`、`runUnlockExport`、
-    在线歌词与歌手照片开关（`ensurePro`）；免费版不再自动请求在线歌手照片。
+    `openDoctorPreview` / `doctorRollbackFlow`、在线歌词与歌手照片开关（`ensurePro`）；免费版不再自动请求在线歌手照片。
   - 要调整范围，改 `crates/amber-core/src/license.rs` 里的 `Feature` 列表与各调用点即可。
 - 免费 / 专业划分、试用天数（`TRIAL_DAYS`）都在 `license.rs` 顶部常量里。
 
