@@ -1187,38 +1187,79 @@ private fun ControlsRow(
     compact: Boolean = false,
 ) {
     val sideSize = if (compact) 36.dp else 46.dp
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        // Left group takes all leftover width so the effect pill can grow to its full name on
-        // wide screens and shrink with an ellipsis on narrow phones, never pushing the transport.
+    val transport: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipPrevious)
+            Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
+            PlayPauseBigButton(
+                player = player,
+                focusRequester = playFocus,
+                size = if (compact) 48.dp else 64.dp,
+                onClick = vm::togglePlayPause,
+            )
+            Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
+            BigTransportButton(AppIcons.SkipNext, "下一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipNext)
+        }
+    }
+    if (compact) {
+        // Portrait / narrow layout: the service row sits on top (mode + effect pill + add to
+        // playlist) so the pill has room for the full effect name, while the transport row below
+        // stays perfectly centred on the page.
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
+                Spacer(Modifier.width(4.dp))
+                EffectsPill(
+                    effect = effect,
+                    height = sideSize,
+                    compact = true,
+                    onClick = onOpenEffects,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    AddToPlaylistIconButton(enabled = hasTrack, size = sideSize, onClick = onAddToPlaylist)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                transport()
+            }
+        }
+    } else {
+        // Wide / landscape layout: symmetric side columns keep the transport centred on the page
+        // no matter how long the effect name is (the pill only takes its own content width).
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
-            Spacer(Modifier.width(if (compact) 4.dp else 8.dp))
-            EffectsPill(
-                effect = effect,
-                height = sideSize,
-                compact = compact,
-                onClick = onOpenEffects,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                PlayModeButton(player = player, size = sideSize, onClick = onCycleMode)
+                Spacer(Modifier.width(8.dp))
+                EffectsPill(
+                    effect = effect,
+                    height = sideSize,
+                    compact = false,
+                    onClick = onOpenEffects,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+            transport()
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                AddToPlaylistIconButton(enabled = hasTrack, size = sideSize, onClick = onAddToPlaylist)
+            }
         }
-        BigTransportButton(AppIcons.SkipPrevious, "上一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipPrevious)
-        Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
-        PlayPauseBigButton(
-            player = player,
-            focusRequester = playFocus,
-            size = if (compact) 48.dp else 64.dp,
-            onClick = vm::togglePlayPause,
-        )
-        Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
-        BigTransportButton(AppIcons.SkipNext, "下一首", if (compact) 40.dp else 50.dp, hasTrack, vm::skipNext)
-        Spacer(Modifier.width(if (compact) 6.dp else 12.dp))
-        AddToPlaylistIconButton(enabled = hasTrack, size = sideSize, onClick = onAddToPlaylist)
     }
 }
 
