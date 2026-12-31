@@ -187,6 +187,12 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
     var skinId by remember { mutableStateOf(prefs.getString(KEY_SKIN, "amber") ?: "amber") }
     var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
+    // Single owner for the selected sound effect: both the settings page and the player page
+    // route through here so Home's 「当前：…」 card, the settings list and the player stay in sync.
+    val selectEffect: (String) -> Unit = { id ->
+        effectId = id
+        prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
+    }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -505,6 +511,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
         NowPlayingScreen(
             player = player,
             vm = vm,
+            effectId = effectId,
+            onSelectEffect = selectEffect,
             onBack = { showNowPlaying = false },
         )
         return
@@ -551,10 +559,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
         when (settingsPage) {
             PAGE_EFFECTS -> EffectsScreen(
                 effectId = effectId,
-                onSelectEffect = { id ->
-                    effectId = id
-                    prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
-                },
+                onSelectEffect = selectEffect,
                 onBack = { settingsPage = null },
             )
             PAGE_SKIN -> SkinScreen(

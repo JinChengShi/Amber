@@ -111,7 +111,13 @@ import kotlinx.coroutines.withContext
  * transport controls along the bottom, a slide-in play queue and a Kugou-style 「选择歌单」 sheet.
  */
 @Composable
-fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> Unit) {
+fun NowPlayingScreen(
+    player: PlayerUiState,
+    vm: PlayerViewModel,
+    effectId: String,
+    onSelectEffect: (String) -> Unit,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val library by vm.library.collectAsStateWithLifecycle()
     val userPlaylists = library.playlists.filter { it.kind == PlaylistKind.USER }
@@ -149,7 +155,6 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     val prefs = remember {
         context.getSharedPreferences(SoundEffects.PREFS, Context.MODE_PRIVATE)
     }
-    var effectId by remember { mutableStateOf(prefs.getString(SoundEffects.PREF_KEY, "off") ?: "off") }
     // Idle auto full-screen toggle, persisted so the choice survives restarts.
     var autoImmersive by remember { mutableStateOf(prefs.getBoolean(PREF_AUTO_IMMERSIVE, true)) }
     var showEffects by remember { mutableStateOf(false) }
@@ -231,17 +236,26 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
     }
     val listState = rememberLazyListState()
     var holdUntil by remember { mutableStateOf(0L) }
+    var autoScrolling by remember { mutableStateOf(false) }
     LaunchedEffect(trackKey, doc) {
         if (doc != null) runCatching { listState.scrollToItem(0) }
     }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling) holdUntil = System.currentTimeMillis() + 6000L
+            // Only a manual drag/fling should pause the follow for a moment; our own smooth
+            // scroll must not extend the hold (otherwise the follow would re-trigger itself).
+            if (scrolling && !autoScrolling) holdUntil = System.currentTimeMillis() + MANUAL_SCROLL_HOLD_MS
         }
     }
-    LaunchedEffect(currentLine, doc) {
-        if (doc?.synced == true && currentLine >= 0 && System.currentTimeMillis() >= holdUntil) {
-            runCatching { listState.animateScrollToItem((currentLine - 2).coerceAtLeast(0)) }
+    LaunchedEffect(currentLine, doc, holdUntil) {
+        if (doc?.synced != true || currentLine < 0) return@LaunchedEffect
+        val wait = holdUntil - System.currentTimeMillis()
+        if (wait > 0) delay(wait)
+        autoScrolling = true
+        try {
+            keepActiveLineAboveMiddle(listState, currentLine)
+        } finally {
+            autoScrolling = false
         }
     }
 
@@ -548,8 +562,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             currentId = effectId,
             onDismiss = { showEffects = false },
             onPick = { id ->
-                prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
-                effectId = id
+                onSelectEffect(id)
                 showEffects = false
                 notice = "音效：${SoundEffects.find(id)?.name ?: "原声"}"
             },
@@ -1464,6 +1477,22 @@ private fun BigTransportButton(
     }
 }
 
+/**
+ * Smooth-scrolls the lyric list so the active line's top sits at [LYRICS_ANCHOR_FRACTION] of the
+ * viewport height, keeping the playing line (and its centre) above the vertical middle even for
+ * tall wrapped lines or at the very end of the song (the list carries a trailing spacer for that).
+ */
+private suspend fun keepActiveLineAboveMiddle(listState: LazyListState, lineIndex: Int) {
+    val viewport = listState.layoutInfo.viewportSize.height
+    if (viewport > 0) {
+        // A negative scroll offset places the item below the viewport's top edge.
+        val anchorPx = -(viewport * LYRICS_ANCHOR_FRACTION).toInt()
+        runCatching { listState.animateScrollToItem(lineIndex, anchorPx) }
+    } else {
+        runCatching { listState.animateScrollToItem((lineIndex - 2).coerceAtLeast(0)) }
+    }
+}
+
 @Composable
 private fun LyricsPanel(
     lyrics: LyricsState,
@@ -1556,6 +1585,13 @@ private fun LyricsPanel(
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = if (active) 7.dp else 5.dp),
                             )
+                        }
+                        if (synced) {
+                            // Trailing spacer so even the very last line can scroll up to the
+                            // anchor position (keeps the active line above the vertical middle).
+                            item(key = "lyrics-tail-spacer") {
+                                Spacer(Modifier.fillMaxWidth().fillParentMaxHeight(0.64f))
+                            }
                         }
                     }
                 }
@@ -2059,6 +2095,12 @@ private const val AUTO_IMMERSIVE_MS = 15_000L
 
 /** Shared-preferences flag for the 「自动全屏」 switch on the now-playing page (default on). */
 private const val PREF_AUTO_IMMERSIVE = "auto_immersive_fullscreen"
+
+/** The playing lyric line is anchored at this fraction of the lyrics viewport's height. */
+private const val LYRICS_ANCHOR_FRACTION = 0.36f
+
+/** Pause auto-follow after a manual lyric scroll (drag / fling) before snapping back. */
+private const val MANUAL_SCROLL_HOLD_MS = 6000L
 
 private data class CoverPalette(val top: Color, val mid: Color, val bottom: Color)
 
