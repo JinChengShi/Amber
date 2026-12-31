@@ -178,7 +178,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.25" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.26" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()

@@ -145,10 +145,11 @@ private fun LibraryContent(vm: PlayerViewModel) {
     var detailPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var localTab by rememberSaveable { mutableStateOf(LOCAL_TAB_SONGS) }
     var groupKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var showDirectories by rememberSaveable { mutableStateOf(false) }
     var dirKey by rememberSaveable { mutableStateOf<String?>(null) }
     var artistQuery by rememberSaveable { mutableStateOf("") }
     var albumQuery by rememberSaveable { mutableStateOf("") }
+    var playlistQuery by rememberSaveable { mutableStateOf("") }
+    var dirQuery by rememberSaveable { mutableStateOf("") }
     var showPickerId by rememberSaveable { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -391,21 +392,39 @@ private fun LibraryContent(vm: PlayerViewModel) {
     val resetLocal: () -> Unit = {
         localTab = LOCAL_TAB_SONGS
         groupKey = null
-        showDirectories = false
         dirKey = null
         artistQuery = ""
         albumQuery = ""
+        playlistQuery = ""
+        dirQuery = ""
     }
-    val localTabs: @Composable () -> Unit = {
-        LocalModeTabs(
+    val openLocalTab: (String) -> Unit = { tab ->
+        groupKey = null
+        dirKey = null
+        localTab = tab
+    }
+    val localBack: () -> Unit = {
+        page = PAGE_HOME
+        resetLocal()
+    }
+    val localPlaylists = remember(playlists) {
+        playlists.filter { it.kind == PlaylistKind.USER || it.kind == PlaylistKind.M3U }
+    }
+    val localCounts = LocalTabCounts(
+        songs = libraryTracks.size,
+        playlists = localPlaylists.size,
+        artists = artistGroups.size,
+        albums = albumGroups.size,
+        dirs = directoryGroups.size,
+    )
+    val localHeader: @Composable () -> Unit = {
+        LocalPageHeader(
+            subtitle = "${libraryTracks.size} 首 · " +
+                (allPlaylist?.subtitle?.ifBlank { null } ?: "本机与 U 盘"),
             mode = localTab,
-            trackCount = libraryTracks.size,
-            artistCount = artistGroups.size,
-            albumCount = albumGroups.size,
-            onSelect = { tab ->
-                groupKey = null
-                localTab = tab
-            },
+            counts = localCounts,
+            onBack = localBack,
+            onSelectTab = openLocalTab,
         )
     }
 
@@ -570,19 +589,16 @@ private fun LibraryContent(vm: PlayerViewModel) {
         return
     }
 
-    // Hardware / remote back: 艺人/专辑 song list → the grid; grid → 本地音乐 songs tab;
-    // playlist detail → 歌单 list; otherwise any second-level page returns to home.
+    // Hardware / remote back: 目录歌单 → 目录列表；歌单详情 → 本地歌单 tab；艺人/专辑歌曲 → 网格；
+    // 其他二级页面返回首页。
     BackHandler(
-        enabled = detailPlaylist != null || dirPlaylist != null || showDirectories ||
-            groupPlaylist != null ||
-            (page == PAGE_LOCAL && localTab != LOCAL_TAB_SONGS) || page != PAGE_HOME,
+        enabled = detailPlaylist != null || dirPlaylist != null ||
+            groupPlaylist != null || page != PAGE_HOME,
     ) {
         when {
             dirPlaylist != null -> dirKey = null
-            showDirectories -> showDirectories = false
             detailPlaylist != null -> detailPlaylistId = null
             groupPlaylist != null -> groupKey = null
-            page == PAGE_LOCAL && localTab != LOCAL_TAB_SONGS -> resetLocal()
             else -> {
                 page = PAGE_HOME
                 resetLocal()
@@ -626,16 +642,6 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
                             onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
-                        )
-                    } else if (showDirectories) {
-                        DirectoryScreen(
-                            directories = directoryGroups,
-                            totalTracks = libraryTracks.size,
-                            onBack = { showDirectories = false },
-                            onOpen = { group ->
-                                showDirectories = true
-                                dirKey = group.path
-                            },
                         )
                     } else if (groupPlaylist != null) {
                         DetailPane(
@@ -715,36 +721,61 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 modifier = Modifier.fillMaxSize(),
                             )
                             PAGE_LOCAL -> when (localTab) {
+                                LOCAL_TAB_PLAYLISTS -> LocalPlaylistListScreen(
+                                    playlists = localPlaylists,
+                                    query = playlistQuery,
+                                    onQueryChange = { playlistQuery = it },
+                                    onBack = localBack,
+                                    onOpen = { playlist -> detailPlaylistId = playlist.id },
+                                    onRescan = { vm.scanLibrary() },
+                                    mode = localTab,
+                                    counts = localCounts,
+                                    onSelectTab = openLocalTab,
+                                )
                                 LOCAL_TAB_ARTISTS -> ArtistGridScreen(
                                     artists = artistGroups,
                                     totalTracks = libraryTracks.size,
                                     query = artistQuery,
                                     onQueryChange = { artistQuery = it },
-                                    onBack = { resetLocal() },
+                                    onBack = localBack,
                                     onOpen = { groupKey = LibraryGroups.ARTIST_ID_PREFIX + it.key },
-                                    tabs = localTabs,
+                                    onRescan = { vm.scanLibrary() },
+                                    mode = localTab,
+                                    counts = localCounts,
+                                    onSelectTab = openLocalTab,
                                 )
                                 LOCAL_TAB_ALBUMS -> AlbumGridScreen(
                                     albums = albumGroups,
                                     totalTracks = libraryTracks.size,
                                     query = albumQuery,
                                     onQueryChange = { albumQuery = it },
-                                    onBack = { resetLocal() },
+                                    onBack = localBack,
                                     onOpen = { groupKey = LibraryGroups.ALBUM_ID_PREFIX + it.key },
-                                    tabs = localTabs,
+                                    onRescan = { vm.scanLibrary() },
+                                    mode = localTab,
+                                    counts = localCounts,
+                                    onSelectTab = openLocalTab,
+                                )
+                                LOCAL_TAB_DIRS -> DirectoryScreen(
+                                    directories = directoryGroups,
+                                    totalTracks = libraryTracks.size,
+                                    query = dirQuery,
+                                    onQueryChange = { dirQuery = it },
+                                    onBack = localBack,
+                                    onOpen = { group -> dirKey = group.path },
+                                    onRescan = { vm.scanLibrary() },
+                                    mode = localTab,
+                                    counts = localCounts,
+                                    onSelectTab = openLocalTab,
                                 )
                                 else -> DetailPane(
                                     playlist = allPlaylist,
                                     player = player,
                                     showBack = true,
-                                    onBack = {
-                                        page = PAGE_HOME
-                                        resetLocal()
-                                    },
+                                    onBack = localBack,
                                     onPlayAll = { vm.playPlaylist(allPlaylist, 0) },
                                     onPlayIndex = { index -> vm.playPlaylist(allPlaylist, index) },
                                     onRescan = { vm.scanLibrary() },
-                                    onOpenDirectories = { showDirectories = true },
                                     restricted = lib.restricted,
                                     manualFolders = lib.manualFolders,
                                     scannedRoots = lib.scannedRoots,
@@ -754,7 +785,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     onToggleLike = { vm.toggleLike(it) },
                                     onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
                                     onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
-                                    tabBar = localTabs,
+                                    tabBar = localHeader,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

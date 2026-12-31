@@ -258,7 +258,6 @@ fun DetailPane(
     onAddToPlaylist: ((Track) -> Unit)? = null,
     onBatchAddToPlaylist: ((List<Track>) -> Unit)? = null,
     onClearRecent: (() -> Unit)? = null,
-    onOpenDirectories: (() -> Unit)? = null,
     tabBar: (@Composable () -> Unit)? = null,
     searchable: Boolean = true,
     modifier: Modifier = Modifier,
@@ -292,12 +291,87 @@ fun DetailPane(
         selectedPaths = emptySet()
     }
     LaunchedEffect(playlist.id, playlist.kind, showBack, tv) {
-        if (tv && showBack) {
+        if (tv && showBack && tabBar == null) {
             delay(180)
             runCatching { backFocus.requestFocus() }
         }
     }
     Column(modifier.fillMaxSize()) {
+        if (tabBar != null) {
+            // 本地音乐：酷狗式紧凑头部 —— 标题与分类标签一行，操作按钮与搜索框一行。
+            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                tabBar()
+                Spacer(Modifier.height(8.dp))
+                if (selecting) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CompactChip(if (allFilteredSelected) "取消全选" else "全选") {
+                            val paths = filtered.map { it.value.path }.toSet()
+                            selectedPaths = if (allFilteredSelected) selectedPaths - paths else selectedPaths + paths
+                        }
+                        CompactChip(
+                            label = "添加到歌单 (${selectedTracks.size})",
+                            enabled = selectedTracks.isNotEmpty(),
+                            primary = true,
+                        ) {
+                            if (selectedTracks.isNotEmpty()) {
+                                onBatchAddToPlaylist?.invoke(selectedTracks)
+                                leaveSelecting()
+                            }
+                        }
+                        CompactChip("取消") { leaveSelecting() }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "已选 ${selectedTracks.size} 首 · 点歌曲勾选 / 取消勾选，点「添加到歌单」可批量加入歌单",
+                        color = Amber.copy(alpha = 0.92f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LocalPlayAllButton(onClick = onPlayAll, enabled = playlist.tracks.isNotEmpty())
+                        if (playlist.tracks.isNotEmpty()) {
+                            if (onBatchAddToPlaylist != null) {
+                                LocalActionIcon(
+                                    icon = AppIcons.Check,
+                                    description = "全选",
+                                    onClick = {
+                                        selecting = true
+                                        selectedPaths = filtered.map { it.value.path }.toSet()
+                                    },
+                                )
+                            }
+                            LocalActionIcon(AppIcons.Refresh, "重新扫描", onRescan)
+                            if (onOpenStorage != null) {
+                                LocalActionIcon(AppIcons.Storage, "存储与扫描", onOpenStorage)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        if (searchable && playlist.tracks.isNotEmpty()) {
+                            ListSearchBar(
+                                query = query,
+                                onQueryChange = { query = it },
+                                placeholder = "搜索",
+                                modifier = Modifier.weight(1f),
+                                onLeaveField = { runCatching { firstRowFocus.requestFocus() } },
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = Hairline)
+        } else {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 24.dp, top = 16.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showBack) {
@@ -346,9 +420,6 @@ fun DetailPane(
                     Icon(AppIcons.Play, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("播放全部", fontSize = 16.sp)
-                }
-                if (onOpenDirectories != null) {
-                    SoftButton("目录", onClick = onOpenDirectories, enabled = playlist.tracks.isNotEmpty())
                 }
                 if (onBatchAddToPlaylist != null && playlist.tracks.isNotEmpty()) {
                     if (!selecting) {
@@ -428,6 +499,7 @@ fun DetailPane(
             }
         }
         HorizontalDivider(color = Hairline)
+        }
 
         if (playlist.tracks.isEmpty()) {
             Column(
@@ -726,7 +798,7 @@ private fun TrackRow(
     }
 }
 
-private fun playlistMeta(p: Playlist): String {
+internal fun playlistMeta(p: Playlist): String {
     val parts = ArrayList<String>()
     parts.add(
         p.subtitle.ifBlank {
