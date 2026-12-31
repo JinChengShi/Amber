@@ -421,6 +421,10 @@ function pushDesktopLyrics(force = false) {
   const now = performance.now();
   if (!force && now - dlPushAt < 380) return;
   dlPushAt = now;
+  // A restored paused session (or turning an overlay on later) may have a current track whose
+  // lyrics were never requested: fetch them here so the strip does not stay on 「正在准备歌词…」.
+  const cur = S.player?.current;
+  if (cur && !S.lyricsCache.has(cur.id) && !S.lyricsLoading.has(cur.id)) ensureLyrics(cur);
   const payload = buildLyricsPayload();
   if (wantDl) api.emit('dlyrics:state', payload).catch(() => {});
   if (wantTb) api.emit('taskbar:state', payload).catch(() => {});
@@ -434,7 +438,7 @@ async function setTaskbarLyrics(on) {
     await api.setSetting('taskbar_lyrics_enabled', on ? '1' : '0');
     if (on) pushDesktopLyrics(true);
     rerenderSettingsPane();
-    toast(on ? '任务栏歌词已开启（Windows 任务栏，托盘左侧）' : '任务栏歌词已关闭', 'ok', 2200);
+    toast(on ? '任务栏歌词已开启（任务栏图标左侧，可按住拖动）' : '任务栏歌词已关闭', 'ok', 2200);
   } catch (e) {
     toast(e?.message || String(e), 'err');
   }
@@ -2962,7 +2966,7 @@ function dlTabHTML() {
         <div class="sr-side"><button class="switch ${enabled ? 'on' : ''}" data-action="toggle-dlyrics" role="switch" aria-checked="${enabled}" aria-label="显示桌面歌词"></button></div>
       </div>
       <div class="setting-row">
-        <div class="sr-main"><div class="sr-title">任务栏歌词（Windows）</div><div class="sr-desc">在 Windows 任务栏托盘左侧以卡拉OK形式显示当前歌词（已播放部分蓝色、未播放灰色，颜色自动跟随任务栏深浅）；鼠标悬停时变为上一首 / 播放暂停 / 下一首 / 喜欢按钮，左键打开主界面，右键可开关桌面歌词或关闭任务栏歌词。字体与粗体沿用这里的桌面歌词设置；macOS 暂不支持。</div></div>
+        <div class="sr-main"><div class="sr-title">任务栏歌词（Windows）</div><div class="sr-desc">在 Windows 任务栏应用图标左侧（酷狗式位置）以卡拉OK形式显示当前歌词（已播放部分蓝色、未播放灰色，颜色自动跟随任务栏深浅）；宽度有上限，过长歌词在条内滚动显示；按住歌词可沿任务栏左右拖动调整位置，右键「重置歌词位置」恢复默认。鼠标悬停时变为上一首 / 播放暂停 / 下一首 / 喜欢 / 打开按钮，左键打开主界面，右键可开关桌面歌词或关闭任务栏歌词。字体与粗体沿用这里的桌面歌词设置；macOS 暂不支持。</div></div>
         <div class="sr-side"><button class="switch ${tbEnabled ? 'on' : ''}" data-action="toggle-taskbar-lyrics" role="switch" aria-checked="${tbEnabled}" aria-label="显示任务栏歌词"></button></div>
       </div>
       <div class="setting-row">

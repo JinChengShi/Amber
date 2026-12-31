@@ -8,29 +8,24 @@
   </head>
   <body>
     <div class="tb-wrap">
-      <div class="tb-strip" id="strip">
+      <div class="tb-strip" id="strip" title="按住鼠标拖动可调整歌词位置">
         <div class="tb-lyric" id="lyricView">
-          <div class="tb-line" id="line"></div>
-          <span class="tb-logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <path d="M12 2.2 3.4 8.6 12 21.8l8.6-13.2z" fill="#f2a33c" />
-              <path d="M12 2.2 8.1 8.6 12 21.8l3.9-13.2z" fill="#ffc969" opacity=".92" />
-            </svg>
-          </span>
+          <div class="tb-view" id="lineView"><div class="tb-line" id="line"></div></div>
+          <img class="tb-logo" id="logo" src="amber-mark.png" alt="" draggable="false" />
         </div>
 
         <div class="tb-ctrl" id="ctrlView">
-          <button class="tb-btn" data-act="prev" title="上一首" aria-label="上一首">
+          <button class="tb-btn" data-act="prev" aria-label="上一首">
             <svg viewBox="0 0 24 24"><path d="M6 5h2.4v14H6zM19.5 4.8v14.4L9.2 12z" fill="currentColor" /></svg>
           </button>
-          <button class="tb-btn" data-act="toggle" id="btnToggle" title="播放 / 暂停" aria-label="播放或暂停">
+          <button class="tb-btn" data-act="toggle" id="btnToggle" aria-label="播放或暂停">
             <svg class="ic-play" viewBox="0 0 24 24"><path d="M7.6 4.6v14.8L19.8 12z" fill="currentColor" /></svg>
             <svg class="ic-pause" viewBox="0 0 24 24"><path d="M7.5 5h3.2v14H7.5zM13.3 5h3.2v14h-3.2z" fill="currentColor" /></svg>
           </button>
-          <button class="tb-btn" data-act="next" title="下一首" aria-label="下一首">
+          <button class="tb-btn" data-act="next" aria-label="下一首">
             <svg viewBox="0 0 24 24"><path d="M15.6 5H18v14h-2.4zM4.5 4.8v14.4L14.8 12z" fill="currentColor" /></svg>
           </button>
-          <button class="tb-btn tb-heart" data-act="like" id="btnLike" title="喜欢" aria-label="喜欢">
+          <button class="tb-btn tb-heart" data-act="like" id="btnLike" aria-label="喜欢">
             <svg class="ic-outline" viewBox="0 0 24 24">
               <path
                 d="M12 20.3 4.4 12.8a4.8 4.8 0 0 1 0-6.9 4.9 4.9 0 0 1 6.9 0l.7.7.7-.7a4.9 4.9 0 0 1 6.9 0 4.8 4.8 0 0 1 0 6.9z"
@@ -47,11 +42,8 @@
               />
             </svg>
           </button>
-          <button class="tb-btn tb-brand" data-act="open" title="打开琥珀" aria-label="打开琥珀">
-            <svg viewBox="0 0 24 24">
-              <path d="M12 2.2 3.4 8.6 12 21.8l8.6-13.2z" fill="#f2a33c" />
-              <path d="M12 2.2 8.1 8.6 12 21.8l3.9-13.2z" fill="#ffc969" opacity=".92" />
-            </svg>
+          <button class="tb-btn tb-brand" data-act="open" aria-label="打开琥珀">
+            <img class="tb-brand-img" src="amber-mark.png" alt="" draggable="false" />
           </button>
         </div>
       </div>

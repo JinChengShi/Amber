@@ -1,11 +1,23 @@
 // Windows taskbar lyric strip (KuGou-style).
 // The main window pushes lyric state through the `taskbar:state` event (same packet as the
 // desktop lyrics overlay). This page renders one karaoke line + the Amber badge; hovering swaps
-// the lyric for playback controls, right-click opens the native strip menu.
+// the lyric for playback controls, right-click opens the native strip menu, and dragging the
+// strip sideways adjusts its position along the taskbar (persisted by the Rust side).
 
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const emit = (ev, payload) => window.__TAURI__.event.emit(ev, payload);
 const $ = (id) => document.getElementById(id);
+
+// Strip padding (12) + badge (19) + gap (6) — everything in the window except the lyric viewport.
+const CHROME = 37;
+const MIN_W = 172;
+const MAX_W = 220;
+// Marquee (long lyrics scroll inside the capped strip instead of stretching across the taskbar).
+const MARQUEE_SPEED = 30; // logical px per second
+const MARQUEE_START_HOLD = 900;
+const MARQUEE_END_HOLD = 900;
+const MARQUEE_RESET_HOLD = 700;
+const DRAG_THRESHOLD = 4;
 
 const S = {
   style: null,
@@ -22,10 +34,23 @@ const S = {
   hasTrack: false,
   lastSig: '',
   lastText: '',
-  lastWidth: 0,
-  raf: 0,
+  winW: 200,
+  lastDesired: -1,
   fitTimer: 0,
+  fitSeq: 0,
+  raf: 0,
+  hover: false,
   themeLight: null,
+  dragEndedAt: 0,
+};
+
+const M = {
+  active: false,
+  overflow: 0,
+  offset: 0,
+  phase: 'idle', // hold-start | scroll | hold-end
+  phaseUntil: 0,
+  lastT: 0,
 };
 
 // ---------------------------------------------------------------- theme (follows Windows taskbar)
@@ -105,6 +130,7 @@ function render(force = false) {
     if (S.lastText !== msg) {
       line.textContent = msg;
       S.lastText = msg;
+      resetMarqueeVisual();
       scheduleFit();
     }
     return;
@@ -113,44 +139,232 @@ function render(force = false) {
   if (S.lastText !== v.cur) {
     line.textContent = v.cur;
     S.lastText = v.cur;
+    resetMarqueeVisual();
     scheduleFit();
   }
   line.style.setProperty('--p', String(fracPct));
 }
 
-function tick() {
+function tick(now) {
   S.raf = 0;
   render();
-  if (S.playing) S.raf = requestAnimationFrame(tick);
+  updateMarquee(now || performance.now());
+  if (S.playing || M.active) S.raf = requestAnimationFrame(tick);
 }
 
 function scheduleTick() {
-  if (!S.raf && S.playing) S.raf = requestAnimationFrame(tick);
+  if (!S.raf && (S.playing || M.active)) S.raf = requestAnimationFrame(tick);
 }
 
 // ---------------------------------------------------------------- window sizing (fits the lyric)
 
 function scheduleFit(delay = 50) {
   clearTimeout(S.fitTimer);
-  S.fitTimer = setTimeout(fitWidth, delay);
+  S.fitTimer = setTimeout(() => fitWidth(false), delay);
 }
 
-function fitWidth() {
+function clampWidth(w) {
+  return Math.min(MAX_W, Math.max(MIN_W, w));
+}
+
+async function fitWidth(force) {
   const line = $('line');
   if (!line) return;
-  // scrollWidth returns the full text width even while the element is ellipsized.
-  const contentW = line.scrollWidth || 0;
-  // padding (12) + logo (17) + gap (6) + small slack
-  const desired = Math.min(640, Math.max(200, Math.ceil(contentW + 40)));
-  if (Math.abs(desired - S.lastWidth) < 4) return;
-  S.lastWidth = desired;
-  invoke('taskbar_lyrics_set_width', { width: desired }).catch(() => {});
+  const rectW = line.getBoundingClientRect().width || 0;
+  const natural = Math.ceil(rectW);
+  const desired = clampWidth(Math.ceil(natural + CHROME));
+  if (!force && desired === S.lastDesired) {
+    refreshMarquee(false);
+    return;
+  }
+  S.lastDesired = desired;
+  const seq = ++S.fitSeq;
+  let eff = desired;
+  try {
+    const r = await invoke('taskbar_lyrics_set_width', { width: desired });
+    if (Number.isFinite(r) && r > 0) eff = r;
+  } catch {}
+  if (seq !== S.fitSeq) return;
+  S.winW = eff;
+  refreshMarquee(true);
+}
+
+// ---------------------------------------------------------------- marquee for long lyrics
+
+function resetMarqueeVisual() {
+  M.active = false;
+  M.overflow = 0;
+  M.offset = 0;
+  M.phase = 'idle';
+  const line = $('line');
+  if (line) line.style.transform = '';
+  const lv = $('lyricView');
+  if (lv) lv.classList.remove('scrolling');
+}
+
+function applyOffset() {
+  const line = $('line');
+  if (!line) return;
+  line.style.transform = M.offset > 0.05 ? `translateX(${-M.offset.toFixed(1)}px)` : '';
+}
+
+function refreshMarquee(reset) {
+  const line = $('line');
+  const lv = $('lyricView');
+  if (!line || !lv) return;
+  const natural = Math.ceil(line.getBoundingClientRect().width || 0);
+  const avail = Math.max(1, (S.winW || 200) - CHROME);
+  const overflow = natural - avail;
+  if (overflow > 1.5) {
+    lv.classList.add('scrolling');
+    M.active = true;
+    M.overflow = overflow;
+    // Also start fresh when a previous text reset left the phase idle (a long line followed by
+    // another long line keeps the same capped window width, so `reset` is false in that case).
+    if (reset || M.phase === 'idle') {
+      M.offset = 0;
+      M.phase = 'hold-start';
+      M.phaseUntil = performance.now() + MARQUEE_START_HOLD;
+      applyOffset();
+    }
+    scheduleTick();
+  } else {
+    lv.classList.remove('scrolling');
+    M.active = false;
+    M.overflow = 0;
+    M.offset = 0;
+    applyOffset();
+  }
+}
+
+function updateMarquee(now) {
+  if (!M.active) return;
+  if (S.hover || S.dragActive) return;
+  if (now < M.phaseUntil) return;
+  if (M.phase === 'hold-start') {
+    M.phase = 'scroll';
+    M.lastT = now;
+    return;
+  }
+  if (M.phase === 'scroll') {
+    const dt = Math.min(64, Math.max(0, now - (M.lastT || now)));
+    M.lastT = now;
+    M.offset += (MARQUEE_SPEED * dt) / 1000;
+    if (M.offset >= M.overflow) {
+      M.offset = M.overflow;
+      applyOffset();
+      M.phase = 'hold-end';
+      M.phaseUntil = now + MARQUEE_END_HOLD;
+      return;
+    }
+    applyOffset();
+    return;
+  }
+  if (M.phase === 'hold-end') {
+    M.offset = 0;
+    applyOffset();
+    M.phase = 'hold-start';
+    M.phaseUntil = now + MARQUEE_RESET_HOLD;
+  }
+}
+
+// ---------------------------------------------------------------- drag along the taskbar
+
+let drag = null;
+let tickBusy = false;
+let tickPending = false;
+
+function scheduleDragTick() {
+  if (tickBusy) {
+    tickPending = true;
+    return;
+  }
+  tickBusy = true;
+  invoke('taskbar_lyrics_drag_tick')
+    .then((still) => {
+      tickBusy = false;
+      if (still === false) {
+        finishDrag(null, true);
+        return;
+      }
+      if (tickPending) {
+        tickPending = false;
+        scheduleDragTick();
+      }
+    })
+    .catch(() => {
+      tickBusy = false;
+    });
+}
+
+function finishDrag(e, remoteEnded) {
+  if (!drag) return;
+  const active = drag.active;
+  const id = drag.id;
+  drag = null;
+  S.dragActive = false;
+  try {
+    if (!remoteEnded && e && $('strip').hasPointerCapture?.(id)) $('strip').releasePointerCapture(id);
+  } catch {}
+  if (active) {
+    document.body.classList.remove('dragging');
+    S.dragEndedAt = performance.now();
+    if (!remoteEnded) invoke('taskbar_lyrics_drag_end').catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------- interaction
 
 function bind() {
+  const strip = $('strip');
+
+  strip.addEventListener('pointerdown', (e) => {
+    S.hover = true;
+    if (e.button !== 0) return;
+    if (e.target?.closest?.('[data-act]')) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, active: false, ready: false };
+    try {
+      strip.setPointerCapture(e.pointerId);
+    } catch {}
+  });
+
+  strip.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.active) {
+      if (Math.abs(e.clientX - drag.x) < DRAG_THRESHOLD && Math.abs(e.clientY - drag.y) < DRAG_THRESHOLD) return;
+      drag.active = true;
+      drag.ready = false;
+      S.dragActive = true;
+      document.body.classList.add('dragging');
+      // Wait for the native drag state before polling it (the Rust side records the cursor
+      // origin; a tick that raced ahead would find no drag and end it immediately).
+      const cur = drag;
+      invoke('taskbar_lyrics_drag_start')
+        .then(() => {
+          if (drag !== cur) return;
+          cur.ready = true;
+          scheduleDragTick();
+        })
+        .catch(() => {
+          if (drag === cur) finishDrag(null, true);
+        });
+      return;
+    }
+    if (drag.ready) scheduleDragTick();
+  });
+
+  strip.addEventListener('pointerup', (e) => finishDrag(e, false));
+  strip.addEventListener('pointercancel', (e) => finishDrag(e, false));
+  strip.addEventListener('lostpointercapture', () => finishDrag(null, false));
+  strip.addEventListener('pointerenter', () => {
+    S.hover = true;
+  });
+  strip.addEventListener('pointerleave', () => {
+    if (!drag) S.hover = false;
+  });
+
   document.addEventListener('click', async (e) => {
+    if (performance.now() - S.dragEndedAt < 300) return;
     const btn = e.target?.closest?.('[data-act]');
     if (btn) {
       const act = btn.dataset.act;
@@ -166,6 +380,7 @@ function bind() {
       return;
     }
     // Click on the lyric itself opens the main window (like clicking the KuGou badge).
+    if (S.dragActive) return;
     try {
       await invoke('taskbar_lyrics_open_main');
     } catch {}
@@ -180,9 +395,10 @@ function bind() {
     }
   });
 
-  // Keep the strip from starting a drag.
+  // Keep the strip from starting a native drag.
   document.addEventListener('dragstart', (e) => e.preventDefault());
   window.addEventListener('resize', () => {
+    S.winW = Math.max(MIN_W, Math.round((window.innerWidth || S.winW) * 1));
     if (S.style) applyStyle(S.style);
     render(true);
     scheduleFit(120);
@@ -225,6 +441,8 @@ async function listenState() {
 }
 
 async function boot() {
+  S.dragActive = false;
+  S.winW = clampWidth(window.innerWidth || 200);
   bind();
   await refreshTheme();
   await listenState();

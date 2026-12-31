@@ -790,6 +790,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "tb_menu_close" => {
                 taskbar_lyrics::hide_from_menu(app);
             }
+            "tb_menu_reset_pos" => {
+                taskbar_lyrics::reset_from_menu(app);
+            }
             "tb_menu_open" => {
                 tray_show_window(app);
             }
@@ -2172,6 +2175,9 @@ pub fn run() {
             taskbar_lyrics::taskbar_lyrics_open_main,
             taskbar_lyrics::taskbar_lyrics_like,
             taskbar_lyrics::taskbar_lyrics_menu,
+            taskbar_lyrics::taskbar_lyrics_drag_start,
+            taskbar_lyrics::taskbar_lyrics_drag_tick,
+            taskbar_lyrics::taskbar_lyrics_drag_end,
             taskbar_lyrics::taskbar_theme_light,
             export_audio_preview,
             export_audio_start,

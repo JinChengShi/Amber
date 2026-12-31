@@ -35,20 +35,19 @@ body {
   height: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   overflow: hidden;
 }
 
 .tb-strip {
   position: relative;
   box-sizing: border-box;
+  width: 100%;
   height: 100%;
-  min-width: 172px;
-  max-width: 100%;
   padding: 0 6px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
 }
 
 /* ---------- lyric line: single element, karaoke sweep via background-clip ---------- */
@@ -56,16 +55,33 @@ body {
 .tb-lyric {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  width: 100%;
   min-width: 0;
   transition: opacity 0.1s ease;
 }
 
-.tb-line {
-  white-space: nowrap;
+/* Viewport clips the karaoke line; long lyrics are scrolled horizontally inside it. */
+.tb-view {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: calc(100vw - 35px);
+}
+
+.tb-lyric.scrolling .tb-view {
+  justify-content: flex-start;
+}
+
+.tb-line {
+  flex: 0 0 auto;
+  display: inline-block;
+  width: max-content;
+  white-space: nowrap;
   font-family: var(--tb-font, "Microsoft YaHei", "PingFang SC", sans-serif);
   font-size: var(--tb-size, 18px);
   font-weight: var(--tb-weight, 600);
@@ -81,6 +97,7 @@ body {
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
+  will-change: transform;
 }
 
 .tb-line.is-plain {
@@ -91,18 +108,12 @@ body {
 
 .tb-logo {
   flex: 0 0 auto;
-  width: 17px;
-  height: 17px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.95;
-}
-
-.tb-logo svg {
-  width: 17px;
-  height: 17px;
+  width: 19px;
+  height: 19px;
   display: block;
+  border-radius: 5px;
+  opacity: 0.95;
+  pointer-events: none;
 }
 
 /* ---------- hover controls (replace the lyric like KuGou's taskbar bar) ---------- */
@@ -168,22 +179,31 @@ body {
   display: block;
 }
 
-.tb-brand svg {
+.tb-brand-img {
   width: 18px;
   height: 18px;
+  display: block;
+  border-radius: 4px;
+  pointer-events: none;
 }
 
-/* play / pause swap */
-.ic-play {
+/* dragging the strip along the taskbar */
+body.dragging,
+body.dragging * {
+  cursor: grabbing !important;
+}
+
+/* play / pause swap (needs `.tb-btn` prefix to outrank `.tb-btn svg { display: block }`) */
+.tb-btn .ic-play {
   display: block;
 }
-.ic-pause {
+.tb-btn .ic-pause {
   display: none;
 }
-body.playing .ic-play {
+body.playing .tb-btn .ic-play {
   display: none;
 }
-body.playing .ic-pause {
+body.playing .tb-btn .ic-pause {
   display: block;
 }
 
