@@ -381,6 +381,7 @@ fun NowPlayingScreen(player: PlayerUiState, vm: PlayerViewModel, onBack: () -> U
             val wide = maxWidth >= 760.dp
             if (immersive) {
                 ImmersivePlayer(
+                    player = player,
                     lyrics = lyrics,
                     lines = doc?.lines.orEmpty(),
                     synced = doc?.synced == true,
@@ -771,6 +772,7 @@ private fun TrackHeader(
     lyrics: LyricsState,
     titleSize: Int,
     onSwitchLyrics: () -> Unit,
+    showSwitch: Boolean = true,
 ) {
     Column {
         Text(
@@ -807,7 +809,7 @@ private fun TrackHeader(
                     is LyricsState.Ready -> {
                         TagChip(lyrics.source)
                         // Right after the online-lyrics source chip: fetch the next provider.
-                        if (lyrics.source.startsWith("在线歌词")) {
+                        if (showSwitch && lyrics.source.startsWith("在线歌词")) {
                             LyricsRefreshChip(onClick = onSwitchLyrics)
                         }
                     }
@@ -971,12 +973,14 @@ private fun ProgressRow(player: PlayerUiState, vm: PlayerViewModel) {
 }
 
 /**
- * Kugou-style full-screen lyrics mode: only the lyrics and the spinning album disc are shown.
- * Tapping / clicking anywhere (or pressing OK on a remote) calls [onShowControls] to bring the
- * player controls back; Back also exits.
+ * Kugou-style full-screen lyrics mode: the song title / artist / album and the 本地歌曲 + 歌词来源
+ * chips stay at the top, lyrics and the spinning album disc fill the rest. Tapping / clicking
+ * anywhere (or pressing OK on a remote) calls [onShowControls] to bring the player controls back;
+ * Back also exits.
  */
 @Composable
 private fun ImmersivePlayer(
+    player: PlayerUiState,
     lyrics: LyricsState,
     lines: List<LyricLine>,
     synced: Boolean,
@@ -1019,31 +1023,42 @@ private fun ImmersivePlayer(
             .clickable(interactionSource = interaction, indication = null, onClick = onShowControls),
     ) {
         if (wide) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val discSize = minOf(maxHeight * 0.78f, maxWidth * 0.36f).coerceIn(220.dp, 480.dp)
-                Row(
-                    Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 26.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LyricsPanel(
-                        lyrics = lyrics,
-                        lines = lines,
-                        synced = synced,
-                        currentLine = currentLine,
-                        hasTrack = hasTrack,
-                        listState = listState,
-                        onRetry = onRetry,
-                        activeSize = 32,
-                        idleSize = 23,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                    Spacer(Modifier.width(40.dp))
-                    VinylDisc(cover = cover, size = discSize, playing = playing)
+            Column(Modifier.fillMaxSize().padding(start = 48.dp, end = 48.dp, top = 22.dp, bottom = 26.dp)) {
+                TrackHeader(
+                    player = player,
+                    hasTrack = hasTrack,
+                    lyrics = lyrics,
+                    titleSize = 26,
+                    onSwitchLyrics = {},
+                    showSwitch = false,
+                )
+                Spacer(Modifier.height(10.dp))
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val discSize = minOf(maxHeight * 0.86f, maxWidth * 0.36f).coerceIn(200.dp, 480.dp)
+                    Row(
+                        Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LyricsPanel(
+                            lyrics = lyrics,
+                            lines = lines,
+                            synced = synced,
+                            currentLine = currentLine,
+                            hasTrack = hasTrack,
+                            listState = listState,
+                            onRetry = onRetry,
+                            activeSize = 32,
+                            idleSize = 23,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                        Spacer(Modifier.width(40.dp))
+                        VinylDisc(cover = cover, size = discSize, playing = playing)
+                    }
                 }
             }
         } else {
             // Portrait full-screen lyrics: the disc spins at the bottom as a backdrop.
-            Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+            Box(Modifier.fillMaxSize()) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                     val backdropSize = maxWidth
                     VinylDisc(
@@ -1055,18 +1070,29 @@ private fun ImmersivePlayer(
                             .graphicsLayer { alpha = 0.42f },
                     )
                 }
-                LyricsPanel(
-                    lyrics = lyrics,
-                    lines = lines,
-                    synced = synced,
-                    currentLine = currentLine,
-                    hasTrack = hasTrack,
-                    listState = listState,
-                    onRetry = onRetry,
-                    activeSize = 22,
-                    idleSize = 17,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                Column(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
+                    TrackHeader(
+                        player = player,
+                        hasTrack = hasTrack,
+                        lyrics = lyrics,
+                        titleSize = 21,
+                        onSwitchLyrics = {},
+                        showSwitch = false,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LyricsPanel(
+                        lyrics = lyrics,
+                        lines = lines,
+                        synced = synced,
+                        currentLine = currentLine,
+                        hasTrack = hasTrack,
+                        listState = listState,
+                        onRetry = onRetry,
+                        activeSize = 22,
+                        idleSize = 17,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
             }
         }
         if (hintVisible) {
