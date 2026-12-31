@@ -37,7 +37,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,10 +99,9 @@ fun EffectsScreen(
             onBack = onBack,
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // 卡片宽度能放下「图标 + 可读文字」就尽量多列；窄屏或系统字体放大到放不下时才退回单列。
-            val fontScale = LocalDensity.current.fontScale
+            // 按卡片最小可读宽度 140dp 自动算列数：360dp 手机双列、320dp 及更窄单列、平板/电视 3–4 列。
             val gap = 10.dp
-            val minCardWidth = 140.dp * fontScale
+            val minCardWidth = 140.dp
             val columns = ((maxWidth - 32.dp + gap) / (minCardWidth + gap)).toInt().coerceIn(1, 4)
             Column(
                 Modifier.fillMaxSize().verticalScroll(scrollState)
