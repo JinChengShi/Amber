@@ -99,7 +99,12 @@ fun EffectsScreen(
             onBack = onBack,
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val columns = if (maxWidth >= 720.dp) 3 else 2
+            // 手机竖屏用单列：两列时名称会被图标和「多声道」标签挤成「3…」「黑…」。
+            val columns = when {
+                maxWidth >= 720.dp -> 3
+                maxWidth >= 480.dp -> 2
+                else -> 1
+            }
             Column(
                 Modifier.fillMaxSize().verticalScroll(scrollState)
                     .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -113,7 +118,7 @@ fun EffectsScreen(
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "音效通过系统音频效果（均衡器 / 低音增强 / 环绕 / 混响）实时处理，部分车机系统可能不支持其中个别效果；切换不中断播放，选择后立即生效并记住。正在播放页的音效图标也能直接切换。",
+                    "音效由应用内 DSP 实时处理（与桌面版同一套信号链：EQ / 低音激励 / 声场展宽 / 环绕延迟 / 混响 / 压缩 / 限幅），不依赖系统音效组件，切换不中断播放、立即生效并记住。正在播放页的音效图标也能直接切换。",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -178,7 +183,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.26" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.27" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()

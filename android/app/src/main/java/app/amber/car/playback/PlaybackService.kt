@@ -4,11 +4,15 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.amber.car.MainActivity
@@ -20,37 +24,33 @@ import app.amber.car.MainActivity
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
-    private var soundFx: SoundEffectController? = null
     private var prefs: SharedPreferences? = null
+
+    /**
+     * Sound effects run as an in-app DSP [FxAudioProcessor] inserted into ExoPlayer's audio sink,
+     * so presets work identically on every device (no dependence on optional platform effects).
+     */
+    private val fxProcessor = FxAudioProcessor()
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
         if (key == SoundEffects.PREF_KEY) {
-            soundFx?.onPreferenceChanged(sp.getString(key, "off"))
+            fxProcessor.setEffect(sp.getString(key, SoundEffects.OFF.id))
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        val shared = getSharedPreferences(SoundEffects.PREFS, Context.MODE_PRIVATE).also { prefs = it }
+        fxProcessor.setEffect(shared.getString(SoundEffects.PREF_KEY, SoundEffects.OFF.id))
+        shared.registerOnSharedPreferenceChangeListener(prefListener)
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        val player = ExoPlayer.Builder(this)
+        val renderersFactory = FxRenderersFactory(this, fxProcessor)
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .build()
-
-        // Live sound effects: attach to the player's audio session as soon as it is created and
-        // follow later effect changes made in the settings screen.
-        val fx = SoundEffectController(this).also { soundFx = it }
-        player.addAnalyticsListener(object : AnalyticsListener {
-            override fun onAudioSessionIdChanged(
-                eventTime: AnalyticsListener.EventTime,
-                audioSessionId: Int,
-            ) {
-                fx.attachSession(audioSessionId)
-            }
-        })
-        val shared = getSharedPreferences(SoundEffects.PREFS, Context.MODE_PRIVATE).also { prefs = it }
-        shared.registerOnSharedPreferenceChangeListener(prefListener)
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -80,13 +80,30 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         prefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
         prefs = null
-        soundFx?.release()
-        soundFx = null
         mediaSession?.run {
             player.release()
             release()
             mediaSession = null
         }
         super.onDestroy()
+    }
+
+    /** Builds an ExoPlayer renderers factory whose audio sink runs decoded PCM through [fxProcessor]. */
+    @OptIn(UnstableApi::class)
+    private class FxRenderersFactory(
+        context: Context,
+        private val fxProcessor: FxAudioProcessor,
+    ) : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(
+            context: Context,
+            enableFloatOutput: Boolean,
+            enableAudioTrackPlaybackParams: Boolean,
+        ): AudioSink {
+            return DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(fxProcessor))
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .build()
+        }
     }
 }

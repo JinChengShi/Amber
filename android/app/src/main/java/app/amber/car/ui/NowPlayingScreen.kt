@@ -1972,7 +1972,7 @@ private fun EffectsDialog(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "音效通过系统均衡器 / 低音增强 / 环绕 / 混响实时处理，选择后立即生效。",
+                        "音效由应用内 DSP 实时处理（与桌面版同一套算法），不依赖系统音效组件，选择后立即生效。",
                         color = TextMain.copy(alpha = 0.45f),
                         fontSize = 11.sp,
                     )

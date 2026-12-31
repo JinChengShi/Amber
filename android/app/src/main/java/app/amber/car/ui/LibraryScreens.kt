@@ -333,8 +333,9 @@ internal fun LocalActionIcon(
 }
 
 /**
- * Amber 「播放全部」 pill. On wide screens (tablet / TV) it shows the label; on a phone it
- * collapses to a play icon so the search box on the same row keeps enough room.
+ * Amber 「播放全部」 pill shown on the compact 「本地音乐」 action row. It always keeps its label
+ * (also on phones) with compact padding and single-line text so the button never clips or turns
+ * into an unlabelled circle, while still leaving room for the search box on a 360dp-wide phone.
  */
 @Composable
 internal fun LocalPlayAllButton(
@@ -342,36 +343,33 @@ internal fun LocalPlayAllButton(
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    BoxWithConstraints(modifier) {
-        val wide = maxWidth >= 400.dp
-        Surface(
-            onClick = onClick,
-            enabled = enabled,
-            shape = shape,
-            color = if (enabled) Amber else Amber.copy(alpha = 0.42f),
-            modifier = Modifier.height(36.dp).focusRing(shape, color = TextMain),
+    val shape = RoundedCornerShape(18.dp)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = if (enabled) Amber else Amber.copy(alpha = 0.42f),
+        modifier = modifier.height(36.dp).focusRing(shape, color = TextMain),
+    ) {
+        Row(
+            Modifier.padding(start = 10.dp, end = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier.padding(horizontal = if (wide) 12.dp else 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    AppIcons.Play,
-                    contentDescription = if (wide) null else "播放全部",
-                    tint = OnAccent,
-                    modifier = Modifier.size(14.dp),
-                )
-                if (wide) {
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "播放全部",
-                        color = OnAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
+            Icon(
+                AppIcons.Play,
+                contentDescription = null,
+                tint = OnAccent,
+                modifier = Modifier.size(13.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "播放全部",
+                color = OnAccent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
