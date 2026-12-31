@@ -450,6 +450,32 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Exports every playlist (including 我喜欢) into the default Download/Amber folder. */
+    fun exportAllPlaylistsDirect(playlists: List<Playlist>) {
+        viewModelScope.launch {
+            val batch = withContext(Dispatchers.IO) { repo.exportPlaylistsToStorage(playlists) }
+            if (batch == null) {
+                _messages.tryEmit("导出歌单失败，请检查存储权限后重试")
+            } else {
+                _messages.tryEmit("已导出 ${batch.files.size} 个歌单 → ${batch.dirLabel}")
+            }
+        }
+    }
+
+    /** Exports every playlist (including 我喜欢) into a folder chosen in the in-app browser. */
+    fun exportAllPlaylistsToDir(dirPath: String, playlists: List<Playlist>) {
+        viewModelScope.launch {
+            val batch = withContext(Dispatchers.IO) {
+                repo.exportPlaylistsToDirectory(dirPath, playlists)
+            }
+            if (batch == null) {
+                _messages.tryEmit("导出歌单失败：该文件夹无法写入，请换一个 U 盘文件夹或检查存储权限")
+            } else {
+                _messages.tryEmit("已导出 ${batch.files.size} 个歌单 → ${batch.dirLabel}")
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ playback
 
     fun playPlaylist(playlist: Playlist, startIndex: Int = 0, shuffle: Boolean? = null) {

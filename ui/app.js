@@ -1742,11 +1742,12 @@ async function viewGenres() {
 
 function viewPlaylists() {
   if (!S.playlists.length) {
-    return `${emptyState({ ic: 'queue', title: '还没有自己的歌单', text: '把不同心情的歌收进不同的歌单——它们只是索引，不会复制或移动你的音频文件。也可以导入之前导出的 M3U8 / JSON / CSV 歌单列表。', actions: `<button class="btn primary lg" data-action="new-playlist">${icon('plus', 18)} 新建歌单</button><button class="btn soft lg" data-action="import-playlist">${icon('import', 18)} 导入歌单</button><button class="btn ghost lg" data-action="nav" data-nav="albums">去曲库逛逛</button>` })}`;
+    return `${emptyState({ ic: 'queue', title: '还没有自己的歌单', text: '把不同心情的歌收进不同的歌单——它们只是索引，不会复制或移动你的音频文件。也可以导入之前导出的 M3U8 / JSON / CSV 歌单列表，或把「已喜欢」等全部歌单一次导出。', actions: `<button class="btn primary lg" data-action="new-playlist">${icon('plus', 18)} 新建歌单</button><button class="btn soft lg" data-action="import-playlist">${icon('import', 18)} 导入歌单</button><button class="btn soft lg" data-action="export-all-playlists">${icon('export', 18)} 导出歌单</button><button class="btn ghost lg" data-action="nav" data-nav="albums">去曲库逛逛</button>` })}`;
   }
   return `<div class="toolbar"><div class="toolbar-left">
       <button class="btn primary sm" data-action="new-playlist">${icon('plus', 15)} 新建歌单</button>
       <button class="btn soft sm" data-action="import-playlist">${icon('import', 15)} 导入歌单</button>
+      <button class="btn soft sm" data-action="export-all-playlists" title="把「已喜欢」和全部歌单各导出为一个歌单列表文件">${icon('export', 15)} 导出歌单</button>
     </div><div class="toolbar-right" style="color:var(--text3);font-size:12px">${S.playlists.length} 个歌单 · 支持拖入 M3U8 / M3U / JSON / CSV 文件</div></div>
     <div class="pl-grid">${S.playlists
       .map(
@@ -4875,6 +4876,148 @@ function showExportResult(res) {
             await api.revealPath(res.path);
           } catch (e) {
             toast(e.message, 'err');
+          }
+        });
+      },
+    }
+  );
+}
+
+function showExportAllResult(res) {
+  const list = (res.exported || [])
+    .map(
+      (r) => `<div class="exp-result-path">${icon('fileText', 15)} <span>${esc(r.fileName)}</span><span style="margin-left:auto;color:var(--text3);font-size:12px">${r.entryCount} 首${r.missingCount ? ` · ${r.missingCount} 缺失` : ''}</span></div>`
+    )
+    .join('');
+  const skipped = (res.skipped || []).length
+    ? `<div class="exp-hint">已跳过 ${res.skipped.length} 个空歌单：${esc(res.skipped.join('、'))}</div>`
+    : '';
+  const warnings = (res.warnings || []).map((w) => `<div class="exp-warn">${icon('info', 15)} ${esc(w)}</div>`).join('');
+  const firstPath = res.exported?.[0]?.path || res.dir;
+  openModal(
+    `<h2>导出完成</h2>
+     <p class="modal-desc">已导出 <b>${res.exported?.length || 0}</b> 个歌单到文件夹（含「已喜欢」，每个歌单一个 ${esc((res.format || 'm3u8').toUpperCase())} 文件）：<br><b>${esc(res.dir)}</b></p>
+     <div style="max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:6px">${list}</div>
+     ${skipped}${warnings}
+     <div class="modal-foot">
+       <button class="btn ghost" data-role="done">完成</button>
+       ${firstPath ? `<button class="btn primary" data-role="open-folder">${icon('folder', 15)} 打开所在文件夹</button>` : ''}
+     </div>`,
+    {
+      onMount(modal, close) {
+        modal.querySelector('[data-role="done"]').addEventListener('click', close);
+        modal.querySelector('[data-role="open-folder"]')?.addEventListener('click', async () => {
+          try {
+            await api.revealPath(firstPath);
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+        });
+      },
+    }
+  );
+}
+
+async function openExportAllModal() {
+  if (!(await ensurePro('歌单导出'))) return;
+  let likedCount = 0;
+  try {
+    likedCount = (await api.liked()).length;
+  } catch {}
+  const playlistCount = S.playlists.length;
+  const total = playlistCount + (likedCount ? 1 : 0);
+  if (!total) {
+    toast('还没有可以导出的歌单', 'info');
+    return;
+  }
+  const formatCards = EXPORT_FORMATS.map(
+    (f) => `<label class="fmt-card">
+      <input type="radio" name="expAllFmt" value="${f.id}" ${f.id === 'm3u8' ? 'checked' : ''}>
+      <span class="fmt-body"><b>${f.label}</b><span>${f.desc}</span></span>
+    </label>`
+  ).join('');
+
+  openModal(
+    `<h2>导出全部歌单</h2>
+     <p class="modal-desc">将导出${likedCount ? `「已喜欢」（${likedCount} 首）和 ` : ''}${playlistCount} 个自建歌单，每个歌单保存为一个独立文件（文件名取歌单名，重名自动加序号）。只导出歌单列表，不复制音频文件；空歌单会自动跳过。</p>
+     <div class="exp-section">
+       <div class="exp-label">格式</div>
+       <div class="fmt-grid">${formatCards}</div>
+     </div>
+     <div class="exp-section">
+       <div class="exp-label">相对路径基准文件夹</div>
+       <div class="exp-row">
+         <input class="input" data-role="base" placeholder="留空则每个歌单自动使用曲目所在的公共目录" autocomplete="off" spellcheck="false">
+         <button class="btn soft" type="button" data-role="pick-base">选择…</button>
+       </div>
+       <div class="exp-hint" data-role="base-hint"></div>
+     </div>
+     <label class="exp-check" data-role="abs-wrap"><input type="checkbox" data-role="abs"> 使用绝对路径（仅 M3U8 / M3U；换机器后可能失效）</label>
+     <div class="modal-foot">
+       <button class="btn ghost" data-dismiss>取消</button>
+       <button class="btn primary" data-role="save">${icon('export', 15)} 选择文件夹并导出…</button>
+     </div>`,
+    {
+      className: 'modal-lg',
+      onMount(modal, close) {
+        const baseInput = modal.querySelector('[data-role="base"]');
+        baseInput.value = (
+          S.settings.playlist_base_dir !== undefined
+            ? S.settings.playlist_base_dir
+            : api.lastPickDir('baseDir') || ''
+        ).trim();
+        const saveBase = () => {
+          const val = baseInput.value.trim();
+          S.settings.playlist_base_dir = val;
+          api.setSetting('playlist_base_dir', val).catch(() => {});
+        };
+        const absWrap = modal.querySelector('[data-role="abs-wrap"]');
+        const absCheck = modal.querySelector('[data-role="abs"]');
+        const hint = modal.querySelector('[data-role="base-hint"]');
+        const currentFormat = () => modal.querySelector('input[name="expAllFmt"]:checked')?.value || 'm3u8';
+        const syncFormat = () => {
+          const f = currentFormat();
+          const allowAbs = f === 'm3u8' || f === 'm3u';
+          absWrap.hidden = !allowAbs;
+          if (!allowAbs) absCheck.checked = false;
+          hint.textContent =
+            f === 'json'
+              ? '相对路径会相对于这个文件夹写入 JSON 的 base 字段；留空则每个歌单自动取曲目公共目录。'
+              : f === 'csv'
+                ? 'CSV 的“相对路径”列相对于这个文件夹；留空则每个歌单自动取曲目公共目录。'
+                : f === 'txt'
+                  ? 'TXT 仅供阅读，路径按相对基准文件夹展示；留空则每个歌单自动取曲目公共目录。'
+                  : 'M3U8/M3U 里的相对路径相对于这个文件夹；留空则每个歌单自动取曲目公共目录。';
+        };
+        syncFormat();
+        modal.querySelectorAll('input[name="expAllFmt"]').forEach((r) => r.addEventListener('change', syncFormat));
+        modal.querySelector('[data-role="pick-base"]').addEventListener('click', async () => {
+          const dir = await api.pickFolder('选择音频根目录（相对路径基准）', 'baseDir');
+          if (dir) {
+            baseInput.value = dir;
+            saveBase();
+          }
+        });
+        baseInput.addEventListener('change', saveBase);
+        let busy = false;
+        modal.querySelector('[data-role="save"]').addEventListener('click', async () => {
+          if (busy) return;
+          const dir = await api.pickFolder('选择导出全部歌单的文件夹', 'exportAllDir');
+          if (!dir) return;
+          busy = true;
+          try {
+            const res = await api.exportAllPlaylists({
+              format: currentFormat(),
+              baseDir: baseInput.value.trim() || null,
+              absolutePaths: absCheck.checked,
+              targetDir: dir,
+            });
+            close();
+            showExportAllResult(res);
+          } catch (e) {
+            toast(e.message, 'err');
+          } finally {
+            busy = false;
           }
         });
       },
@@ -8214,6 +8357,9 @@ async function handleAction(action, el, e) {
         break;
       case 'import-playlist':
         await openImportFlow();
+        break;
+      case 'export-all-playlists':
+        await openExportAllModal();
         break;
       case 'export-audio-pl':
         await openAudioExportWizard({ playlistId: Number(d.id), name: d.name });

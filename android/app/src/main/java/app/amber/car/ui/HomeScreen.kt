@@ -168,7 +168,7 @@ fun HomeScreen(
         ),
         HomeCardSpec(
             title = "关于",
-            subtitle = "版本 ${versionName.ifBlank { "0.4.21" }} · Amber",
+            subtitle = "版本 ${versionName.ifBlank { "0.4.22" }} · Amber",
             icon = AppIcons.Info,
             tint = Color(0xFF4FB3D9),
             onClick = onOpenAbout,
@@ -489,8 +489,9 @@ internal fun HubPillButton(
 }
 
 /**
- * 歌单 second-level page: lists self-created and U-disk / imported playlists, with 新建歌单 and
- * 导入歌单 actions at the top and a per-playlist 导出 button. Tapping a row opens its song list.
+ * 歌单 second-level page: lists self-created and U-disk / imported playlists, with 新建歌单,
+ * 导入歌单 and 导出歌单 (exports every playlist plus 我喜欢) actions at the top and a per-playlist
+ * 导出 button. Tapping a row opens its song list.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -501,6 +502,7 @@ fun PlaylistHubScreen(
     onBack: () -> Unit,
     onCreate: () -> Unit,
     onImport: () -> Unit,
+    onExportAll: () -> Unit,
     onOpen: (String) -> Unit,
     onExport: (Playlist) -> Unit,
 ) {
@@ -549,6 +551,11 @@ fun PlaylistHubScreen(
                 label = if (proUnlocked) "导入歌单" else "导入歌单 · 专业版",
                 accent = if (proUnlocked) TextMain else Amber,
                 onClick = onImport,
+            )
+            HubPillButton(
+                label = if (proUnlocked) "导出歌单" else "导出歌单 · 专业版",
+                accent = if (proUnlocked) TextMain else Amber,
+                onClick = onExportAll,
             )
         }
         HorizontalDivider(color = Hairline)

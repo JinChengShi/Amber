@@ -53,6 +53,31 @@ pub struct ExportResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportAllRequest {
+    /// m3u8 | m3u | csv | json | txt (empty defaults to m3u8)
+    pub format: String,
+    /// Audio root used as the base for relative paths. Empty / None = common folder per playlist.
+    pub base_dir: Option<String>,
+    /// Write absolute paths instead of relative ones (M3U8 / M3U).
+    #[serde(default)]
+    pub absolute_paths: bool,
+    /// Folder that receives one file per playlist.
+    pub target_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportAllResult {
+    pub dir: String,
+    pub format: String,
+    pub exported: Vec<ExportResult>,
+    /// Playlists without any tracks / placeholders (nothing to export).
+    pub skipped: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportSample {
     pub title: String,
     pub artist: String,
@@ -724,6 +749,108 @@ pub fn export_playlist(db: &Db, req: &ExportRequest) -> Result<ExportResult> {
             None
         },
         bytes_written,
+        warnings,
+    })
+}
+
+// ---------------------------------------------------------------------------- export all playlists
+
+/// Exports 已喜欢 (liked tracks) plus every user playlist as one list file per playlist into
+/// `target_dir`. Empty playlists are skipped and reported in `skipped`; duplicate names get a
+/// ` (2)`, ` (3)`… suffix so nothing is overwritten.
+pub fn export_all_playlists(db: &Db, req: &ExportAllRequest) -> Result<ExportAllResult> {
+    let format = {
+        let f = req.format.trim().trim_start_matches('.').to_lowercase();
+        if f.is_empty() {
+            "m3u8".to_string()
+        } else {
+            match f.as_str() {
+                "m3u8" | "m3u" | "csv" | "json" | "txt" => f,
+                _ => return Err(anyhow!("不支持的导出格式：{}", req.format)),
+            }
+        }
+    };
+    let dir_raw = req.target_dir.trim();
+    if dir_raw.is_empty() {
+        return Err(anyhow!("没有选择导出文件夹"));
+    }
+    let dir = PathBuf::from(normalize_input_path(dir_raw));
+    std::fs::create_dir_all(&dir).map_err(|e| anyhow!("无法创建导出文件夹：{e}"))?;
+    if !dir.is_dir() {
+        return Err(anyhow!("导出位置不是文件夹"));
+    }
+
+    struct Job {
+        name: String,
+        playlist_id: Option<i64>,
+        track_ids: Option<Vec<i64>>,
+    }
+
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let liked = db.list_liked()?;
+    if liked.is_empty() {
+        skipped.push("已喜欢".into());
+    } else {
+        jobs.push(Job {
+            name: "已喜欢".into(),
+            playlist_id: None,
+            track_ids: Some(liked.iter().map(|t| t.id).collect()),
+        });
+    }
+    for p in db.list_playlists()? {
+        if p.track_count == 0 && p.pending_count == 0 {
+            skipped.push(p.name.clone());
+        } else {
+            jobs.push(Job {
+                name: p.name.clone(),
+                playlist_id: Some(p.id),
+                track_ids: None,
+            });
+        }
+    }
+
+    let ext = format_extension(&format);
+    let mut used: HashSet<String> = HashSet::new();
+    let mut exported: Vec<ExportResult> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for job in jobs {
+        // Pick a unique file name (by base stem) before calling export_playlist so the name inside
+        // the file and the file name stay in sync.
+        let stem = sanitize_file_name(&job.name);
+        let mut display = job.name.clone();
+        let mut n = 2usize;
+        let mut file_name = format!("{stem}.{ext}");
+        while used.contains(&file_name.to_lowercase()) {
+            display = format!("{} ({n})", job.name);
+            file_name = format!("{}.{ext}", sanitize_file_name(&display));
+            n += 1;
+        }
+        used.insert(file_name.to_lowercase());
+        let target = dir.join(&file_name).to_string_lossy().to_string();
+        let res = export_playlist(
+            db,
+            &ExportRequest {
+                playlist_id: job.playlist_id,
+                track_ids: job.track_ids,
+                name: Some(display),
+                format: format.clone(),
+                base_dir: req.base_dir.clone(),
+                absolute_paths: req.absolute_paths,
+                target_path: Some(target),
+            },
+        )?;
+        for w in &res.warnings {
+            warnings.push(format!("《{}》{}", res.name, w));
+        }
+        exported.push(res);
+    }
+
+    Ok(ExportAllResult {
+        dir: dir.to_string_lossy().to_string(),
+        format,
+        exported,
+        skipped,
         warnings,
     })
 }
@@ -2160,5 +2287,48 @@ mod tests {
         let content = abs.content.unwrap();
         assert!(content.contains("song.mp3"));
         assert!(content.lines().any(|l| l.ends_with("/music/甲/乙/song.mp3")));
+    }
+
+    #[test]
+    fn export_all_includes_liked_and_dedupes_names() {
+        let dir = tmp_dir("export-all");
+        let music = dir.join("music");
+        let db = Db::open(&dir.join("data")).unwrap();
+        let t1 = add_track(&db, &music, "a/one.flac", "One", "A", "Al", 100_000);
+        let t2 = add_track(&db, &music, "a/two.flac", "Two", "A", "Al", 120_000);
+        db.toggle_favorite(t1).unwrap();
+        let p1 = db.create_playlist("已喜欢").unwrap();
+        db.add_to_playlist(p1, &[t2]).unwrap();
+        let p2 = db.create_playlist("夜跑").unwrap();
+        db.add_to_playlist(p2, &[t1, t2]).unwrap();
+        let _empty = db.create_playlist("空歌单").unwrap();
+
+        let out = dir.join("out");
+        let res = export_all_playlists(
+            &db,
+            &ExportAllRequest {
+                format: "m3u8".into(),
+                base_dir: Some(music.to_string_lossy().to_string()),
+                absolute_paths: false,
+                target_dir: out.to_string_lossy().to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(res.exported.len(), 3, "liked + 2 non-empty playlists");
+        let names: Vec<String> = res.exported.iter().map(|r| r.file_name.clone()).collect();
+        assert!(names.contains(&"已喜欢.m3u8".to_string()), "{names:?}");
+        assert!(names.contains(&"已喜欢 (2).m3u8".to_string()), "{names:?}");
+        assert!(names.contains(&"夜跑.m3u8".to_string()), "{names:?}");
+        assert_eq!(res.skipped, vec!["空歌单".to_string()]);
+        for r in &res.exported {
+            let path = r.path.clone().unwrap();
+            assert!(Path::new(&path).exists(), "{path}");
+            let parsed = read_parsed_playlist(&path).unwrap();
+            assert_eq!(parsed.entries.len(), r.entry_count);
+        }
+        let liked_file = out.join("已喜欢.m3u8");
+        let parsed = read_parsed_playlist(&liked_file.to_string_lossy()).unwrap();
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].title, "One");
     }
 }

@@ -19,6 +19,9 @@ import java.io.File
 /** Outcome of a direct playlist export (no system file picker involved). */
 data class ExportResult(val path: String, val label: String)
 
+/** Result of exporting several playlists into one folder: the folder label and the file names written. */
+data class PlaylistExportBatch(val dirLabel: String, val files: List<String>)
+
 /**
  * Owns the scanned library, M3U imports and user playlists. All public methods may block on
  * file IO / SQLite, so callers invoke them on Dispatchers.IO and observe [state].
@@ -309,6 +312,93 @@ class LibraryRepository(context: Context) {
         }.onFailure { Log.w(TAG, "dir export failed: ${it.message}") }.getOrNull()
     }
 
+    /**
+     * Exports every non-empty playlist in [playlists] as its own `<name>.m3u8` into the default
+     * `Download/Amber/` folder (public dir → MediaStore → app-specific dir). Duplicate names get a
+     * ` (2)` suffix so nothing is overwritten.
+     */
+    @Synchronized
+    fun exportPlaylistsToStorage(playlists: List<Playlist>): PlaylistExportBatch? {
+        val exportable = playlists.filter { it.tracks.isNotEmpty() }
+        if (exportable.isEmpty()) return null
+        val relative = "${Environment.DIRECTORY_DOWNLOADS}/$EXPORT_DIR"
+        val used = HashSet<String>()
+        val names = exportable.map { uniqueExportName(it.name, used) }
+        val payloads = exportable.mapIndexed { i, p ->
+            names[i] to M3u.format(p.name, p.tracks).toByteArray(Charsets.UTF_8)
+        }
+        // 1) Plain files into the public Download/Amber folder (legacy storage + storage permission).
+        val publicDir = File(
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+                ?: File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOWNLOADS),
+            EXPORT_DIR,
+        )
+        val publicBatch = runCatching {
+            if (!publicDir.exists()) publicDir.mkdirs()
+            val files = ArrayList<String>()
+            for ((name, bytes) in payloads) {
+                val target = File(publicDir, name)
+                target.writeBytes(bytes)
+                runCatching { target.setReadable(true, false) }
+                files.add(name)
+            }
+            PlaylistExportBatch("内部存储/$relative", files)
+        }.onFailure { Log.w(TAG, "public batch export failed: ${it.message}") }.getOrNull()
+        if (publicBatch != null) return publicBatch
+        // 2) MediaStore Downloads (API 29+, works on some devices without write permission).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val viaStore = runCatching {
+                val files = ArrayList<String>()
+                for ((name, bytes) in payloads) {
+                    exportViaMediaStore(name, bytes) ?: error("mediastore failed for $name")
+                    files.add(name)
+                }
+                PlaylistExportBatch("内部存储/$relative", files)
+            }.onFailure { Log.w(TAG, "MediaStore batch export failed: ${it.message}") }.getOrNull()
+            if (viaStore != null) return viaStore
+        }
+        // 3) App-specific external directory, always writable without any permission.
+        val appDir = File(
+            appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir,
+            EXPORT_DIR,
+        )
+        return runCatching {
+            if (!appDir.exists()) appDir.mkdirs()
+            val files = ArrayList<String>()
+            for ((name, bytes) in payloads) {
+                val target = File(appDir, name)
+                target.writeBytes(bytes)
+                files.add(name)
+            }
+            PlaylistExportBatch(appDir.absolutePath, files)
+        }.onFailure { Log.w(TAG, "app dir batch export failed: ${it.message}") }.getOrNull()
+    }
+
+    /**
+     * Exports every non-empty playlist in [playlists] as its own `<name>.m3u8` into the folder
+     * picked in the in-app browser (internal storage or a USB drive root / sub folder).
+     */
+    @Synchronized
+    fun exportPlaylistsToDirectory(dirPath: String, playlists: List<Playlist>): PlaylistExportBatch? {
+        val exportable = playlists.filter { it.tracks.isNotEmpty() }
+        if (exportable.isEmpty()) return null
+        val dir = File(dirPath)
+        return runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            require(dir.isDirectory) { "not a directory" }
+            val used = HashSet<String>()
+            val files = ArrayList<String>()
+            for (p in exportable) {
+                val baseName = uniqueExportName(p.name, used)
+                val target = File(dir, baseName)
+                target.writeBytes(M3u.format(p.name, p.tracks).toByteArray(Charsets.UTF_8))
+                runCatching { target.setReadable(true, false) }
+                files.add(baseName)
+            }
+            PlaylistExportBatch(exportDirLabel(dir, "").trimEnd('/'), files)
+        }.onFailure { Log.w(TAG, "batch dir export failed: ${it.message}") }.getOrNull()
+    }
+
     private fun exportDirLabel(dir: File, baseName: String): String {
         val primary = runCatching { Environment.getExternalStorageDirectory()?.absolutePath }
             .getOrNull().orEmpty().trimEnd('/')
@@ -366,9 +456,18 @@ class LibraryRepository(context: Context) {
         return ExportResult("/storage/emulated/0/$relativeWithSlash$baseName", "内部存储/$relativeWithSlash$baseName")
     }
 
-    private fun exportFileName(raw: String): String {
-        val safe = raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(60).ifBlank { "歌单" }
-        return "$safe.m3u8"
+    private fun exportFileName(raw: String): String = uniqueExportName(raw, HashSet())
+
+    /** Turns [raw] into a safe `<stem>.m3u8` file name, appending ` (2)`, ` (3)`… on collisions. */
+    private fun uniqueExportName(raw: String, used: MutableSet<String>): String {
+        val stem = raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(60).ifBlank { "歌单" }
+        var candidate = "$stem.m3u8"
+        var n = 2
+        while (!used.add(candidate.lowercase())) {
+            candidate = "$stem ($n).m3u8"
+            n++
+        }
+        return candidate
     }
 
     @Synchronized

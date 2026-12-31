@@ -484,6 +484,16 @@ async fn export_playlist(
 }
 
 #[tauri::command]
+async fn export_all_playlists(
+    state: State<'_, AppState>,
+    req: amber_core::playlist_io::ExportAllRequest,
+) -> CmdResult<amber_core::playlist_io::ExportAllResult> {
+    require_pro(&state, amber_core::license::Feature::PlaylistIo)?;
+    let db = state.amber.db.lock().unwrap();
+    amber_core::playlist_io::export_all_playlists(&db, &req).map_err(e2s)
+}
+
+#[tauri::command]
 async fn preview_playlist_import(
     state: State<'_, AppState>,
     paths: Vec<String>,
@@ -1998,6 +2008,7 @@ pub fn run() {
             remove_tracks_from_playlist,
             reorder_playlist,
             export_playlist,
+            export_all_playlists,
             preview_playlist_import,
             import_playlist_files,
             relink_playlist_preview,

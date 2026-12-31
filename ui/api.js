@@ -118,6 +118,7 @@ export const api = {
 
   // playlist export / import
   exportPlaylist: (req) => call('export_playlist', { req }),
+  exportAllPlaylists: (req) => call('export_all_playlists', { req }),
   previewPlaylistImport: (paths) => call('preview_playlist_import', { paths }),
   importPlaylistFiles: (items) => call('import_playlist_files', { req: { items } }),
   relinkPreview: (playlistId, rootDir) => call('relink_playlist_preview', { playlistId, rootDir }),
