@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">琥珀 Amber</string>
+    <string name="screen_off_service_label">Amber 息屏服务</string>
+    <string name="screen_off_service_desc">用于「息屏播放」：让电视 / 投影真正进入息屏（关闭投影光源）而音乐继续播放。只响应本应用的息屏请求，不读取屏幕内容，不拦截按键。</string>
 </resources>

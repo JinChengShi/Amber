@@ -50,6 +50,9 @@ class PlaybackService : MediaSessionService() {
         val renderersFactory = FxRenderersFactory(this, fxProcessor)
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            // Hold a partial wake lock while playing so audio keeps going when the display really
+            // sleeps (real 息屏播放 on TVs / projectors) instead of being suspended with the CPU.
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
         val sessionActivity = PendingIntent.getActivity(

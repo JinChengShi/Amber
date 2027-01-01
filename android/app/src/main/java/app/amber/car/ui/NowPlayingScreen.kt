@@ -1,8 +1,13 @@
 package app.amber.car.ui
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -90,8 +95,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import app.amber.car.ScreenOffService
 import app.amber.car.data.CoverArt
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
@@ -172,6 +179,11 @@ fun NowPlayingScreen(
     // cancels it. Once the screen goes black, any key or tap wakes it again. Playback never pauses.
     var screenOffCountdown by remember { mutableStateOf(0) }
     var screenOff by remember { mutableStateOf(false) }
+    // True when the system itself was put to sleep (real screen-off via [ScreenOffService]):
+    // the projector lamp goes out, so the window must NOT be kept awake / dimmed by hand.
+    var screenOffSleep by remember { mutableStateOf(false) }
+    // Shown when the helper accessibility service is not enabled yet.
+    var showScreenOffGuide by remember { mutableStateOf(false) }
     var swallowKeyUp by remember { mutableStateOf(false) }
     val screenGuardFocus = remember { FocusRequester() }
     val activity = remember(context) { context.findActivity() }
@@ -182,6 +194,11 @@ fun NowPlayingScreen(
         delay(SCREEN_OFF_COUNTDOWN_MS)
         if (screenOffCountdown == remaining) {
             if (remaining <= 1) {
+                // Ask the accessibility helper to put the display to sleep: on TVs / projectors
+                // that turns the light engine off (a black window alone still emits light). When
+                // the service is unavailable or refused, fall back to the old dimmed-black window.
+                val slept = ScreenOffService.lockScreen()
+                screenOffSleep = slept
                 screenOff = true
                 screenOffCountdown = 0
             } else {
@@ -189,10 +206,11 @@ fun NowPlayingScreen(
             }
         }
     }
-    // Dim the window itself to zero and keep it awake: audio keeps playing while the panel is dark.
-    DisposableEffect(screenOff, activity) {
+    // Fallback only (real display sleep does not need it): dim the window to zero and keep it
+    // awake so audio keeps playing while the panel stays black.
+    DisposableEffect(screenOff, screenOffSleep, activity) {
         val window = activity?.window
-        if (screenOff && window != null) {
+        if (screenOff && !screenOffSleep && window != null) {
             val previous = window.attributes.screenBrightness
             val attrs = window.attributes
             attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
@@ -335,10 +353,10 @@ fun NowPlayingScreen(
     var idleTick by remember { mutableStateOf(0) }
     LaunchedEffect(
         idleTick, immersive, hasTrack, showQueue, addTargets, createFor, showEffects, autoImmersive,
-        screenOff, screenOffCountdown > 0,
+        screenOff, screenOffCountdown > 0, showScreenOffGuide,
     ) {
         if (!autoImmersive || immersive || !hasTrack) return@LaunchedEffect
-        if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
+        if (showQueue || addTargets != null || createFor != null || showEffects || showScreenOffGuide) return@LaunchedEffect
         if (screenOff || screenOffCountdown > 0) return@LaunchedEffect
         delay(AUTO_IMMERSIVE_MS)
         immersive = true
@@ -358,19 +376,72 @@ fun NowPlayingScreen(
     val startScreenOff: () -> Unit = {
         if (!screenOff && screenOffCountdown == 0) {
             focusReturn.save(inputModeManager.inputMode)
-            screenOffCountdown = SCREEN_OFF_SECONDS
+            // API 28+ can really sleep the display through the accessibility helper; without it
+            // only a black page is possible, so ask the user first (one-time setup).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !ScreenOffService.isConnected) {
+                showScreenOffGuide = true
+            } else {
+                screenOffCountdown = SCREEN_OFF_SECONDS
+            }
         }
     }
     val cancelScreenOffCountdown: () -> Unit = {
         if (screenOffCountdown > 0) {
             screenOffCountdown = 0
+            screenOffSleep = false
             restoreOverlayFocus()
         }
     }
     val wakeFromScreenOff: () -> Unit = {
         if (screenOff) {
             screenOff = false
+            screenOffSleep = false
             restoreOverlayFocus()
+        }
+    }
+    // With real display sleep the wake key is consumed by the system, so learn about the wake
+    // from ACTION_SCREEN_ON instead of the in-page key handler.
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_ON && screenOff && screenOffSleep) {
+                    screenOff = false
+                    screenOffSleep = false
+                    restoreOverlayFocus()
+                }
+            }
+        }
+        val registered = runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(Intent.ACTION_SCREEN_ON),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }.isSuccess
+        onDispose { if (registered) runCatching { context.unregisterReceiver(receiver) } }
+    }
+    // Once the user turns the accessibility service on in system settings and returns here, skip
+    // the guide and go straight into the countdown instead of asking them to tap again.
+    LaunchedEffect(showScreenOffGuide) {
+        if (!showScreenOffGuide) return@LaunchedEffect
+        while (showScreenOffGuide && !ScreenOffService.isConnected) {
+            delay(300)
+        }
+        if (showScreenOffGuide && ScreenOffService.isConnected) {
+            showScreenOffGuide = false
+            screenOffCountdown = SCREEN_OFF_SECONDS
+        }
+    }
+    val openAccessibilitySettings: () -> Unit = {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isFailure) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
         }
     }
     val openQueue: () -> Unit = {
@@ -399,6 +470,10 @@ fun NowPlayingScreen(
     // Back cancels the countdown / stops screen-off instead of leaving the player page.
     BackHandler(enabled = screenOff || screenOffCountdown > 0) {
         if (screenOff) wakeFromScreenOff() else cancelScreenOffCountdown()
+    }
+    BackHandler(enabled = showScreenOffGuide) {
+        showScreenOffGuide = false
+        restoreOverlayFocus()
     }
     // Retry briefly: the first frames after switching layouts may still be laying out on a slow
     // TV, so the focus target might not be attached yet on the first attempt. Reset the stale
@@ -431,9 +506,9 @@ fun NowPlayingScreen(
     LaunchedEffect(
         immersive, controlsFocused, immersiveFocused, lyrics, hasTrack,
         showQueue, addTargets, createFor, showEffects, inputMode,
-        screenOff, screenOffCountdown > 0,
+        screenOff, screenOffCountdown > 0, showScreenOffGuide,
     ) {
-        if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
+        if (showQueue || addTargets != null || createFor != null || showEffects || showScreenOffGuide) return@LaunchedEffect
         if (screenOff || screenOffCountdown > 0) return@LaunchedEffect
         if (inputMode == InputMode.Touch) return@LaunchedEffect
         delay(180)
@@ -782,6 +857,24 @@ fun NowPlayingScreen(
             },
         )
     }
+
+    if (showScreenOffGuide) {
+        ScreenOffGuideDialog(
+            onOpenSettings = {
+                showScreenOffGuide = false
+                restoreOverlayFocus()
+                openAccessibilitySettings()
+            },
+            onFallback = {
+                showScreenOffGuide = false
+                screenOffCountdown = SCREEN_OFF_SECONDS
+            },
+            onDismiss = {
+                showScreenOffGuide = false
+                restoreOverlayFocus()
+            },
+        )
+    }
 }
 
 @Composable
@@ -1007,7 +1100,7 @@ private fun PlayerTopBar(
             )
         }
         Spacer(Modifier.weight(1f))
-        // 息屏播放 is a TV / projector-only action: dim the panel while music keeps playing.
+        // 息屏播放 is a TV / projector-only action: sleep the device so the projector lamp turns off while music keeps playing.
         if (tv) {
             CircleButton(AppIcons.ScreenOff, "息屏播放", 46.dp, onStartScreenOff)
             Spacer(Modifier.width(10.dp))
@@ -2529,4 +2622,95 @@ private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
         else -> Triple(c, 0f, x)
     }
     return Color((r1 + m).coerceIn(0f, 1f), (g1 + m).coerceIn(0f, 1f), (b1 + m).coerceIn(0f, 1f), 1f)
+}
+
+/**
+ * One-time setup hint shown on TVs / projectors the first time 「息屏播放」 is used before the
+ * helper accessibility service is enabled: a black page alone does not turn the projector lamp
+ * off. Offers jumping to system accessibility settings, or continuing with the old black-only mode.
+ */
+@Composable
+private fun ScreenOffGuideDialog(
+    onOpenSettings: () -> Unit,
+    onFallback: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val inputMode = LocalInputModeManager.current.inputMode
+    val primaryFocus = remember { FocusRequester() }
+    LaunchedEffect(inputMode) {
+        if (inputMode != InputMode.Keyboard) return@LaunchedEffect
+        delay(160)
+        runCatching { primaryFocus.requestFocus() }
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.66f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Surface1,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+            modifier = Modifier.fillMaxWidth(0.86f).widthIn(max = 700.dp),
+        ) {
+            Column(Modifier.padding(horizontal = 26.dp, vertical = 22.dp)) {
+                Text("让投影真正息屏", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "只显示黑屏时，投影光源还在继续发光。开启系统「无障碍」里的「Amber 息屏服务」后，息屏播放会让设备真正休眠：投影关闭光源，音乐继续播放，按任意键即可唤醒回到播放页。",
+                    color = TextMain.copy(alpha = 0.82f),
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "只需开启一次；本服务不读取屏幕内容，也不拦截按键。\n找不到开关时：系统设置 → 无障碍 → 已下载的应用 →「Amber 息屏服务」。",
+                    color = TextDim,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消", color = TextDim, fontSize = 14.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        onClick = onFallback,
+                        shape = RoundedCornerShape(12.dp),
+                        color = Surface2,
+                        border = BorderStroke(1.dp, Hairline),
+                        modifier = Modifier.focusRing(RoundedCornerShape(12.dp), color = Amber),
+                    ) {
+                        Text(
+                            "仅黑屏播放",
+                            color = TextMain,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        color = Amber,
+                        modifier = Modifier.focusRequester(primaryFocus)
+                            .focusRing(RoundedCornerShape(12.dp), color = AmberBright),
+                    ) {
+                        Text(
+                            "去开启",
+                            color = OnAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

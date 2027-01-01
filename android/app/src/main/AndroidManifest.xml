@@ -69,6 +69,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Enables real display sleep for 「息屏播放」 on TVs / projectors once the user turns
+             this accessibility service on. Only performs GLOBAL_ACTION_LOCK_SCREEN on request. -->
+        <service
+            android:name=".ScreenOffService"
+            android:exported="true"
+            android:label="@string/screen_off_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/screen_off_accessibility" />
+        </service>
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
