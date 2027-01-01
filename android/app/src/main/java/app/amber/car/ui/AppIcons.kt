@@ -446,6 +446,16 @@ object AppIcons {
         }
     }
 
+    /** 息屏播放: a display with a diagonal slash (screen off while playback continues). */
+    val ScreenOff: ImageVector by lazy {
+        strokeIcon("ScreenOff", width = 2f) {
+            moveTo(4f, 5f); horizontalLineTo(20f); verticalLineTo(16f); horizontalLineTo(4f); close()
+            moveTo(12f, 16f); verticalLineTo(19.5f)
+            moveTo(8.5f, 19.5f); horizontalLineTo(15.5f)
+            moveTo(4.5f, 20f); lineTo(19.5f, 4f)
+        }
+    }
+
     /** 搜索: magnifier. */
     val Search: ImageVector by lazy {
         strokeIcon("Search", width = 2f) {

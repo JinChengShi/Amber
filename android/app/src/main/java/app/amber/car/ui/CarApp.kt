@@ -31,6 +31,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -193,12 +195,21 @@ private fun LibraryContent(vm: PlayerViewModel) {
         effectId = id
         prefs.edit().putString(SoundEffects.PREF_KEY, id).apply()
     }
+    val scope = rememberCoroutineScope()
+    val focusReturn = LocalFocusReturn.current
+    val focusManager = LocalFocusManager.current
+    val inputModeManager = LocalInputModeManager.current
+    // In-page overlays (create / rename / delete / add-to-playlist) and full-screen pages remember
+    // the control that opened them and hand focus back to it when they close; touch taps simply
+    // clear focus instead of showing a ring.
+    val saveFocus: () -> Unit = { focusReturn.save(inputModeManager.inputMode) }
+    val restoreFocus: () -> Unit = { focusReturn.restore(inputModeManager.inputMode, focusManager) }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) vm.importPlaylist(uri)
+        restoreFocus()
     }
-    val scope = rememberCoroutineScope()
     var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
     // Tracks waiting to be added to a user playlist (row ＋ button or 「全选」 batch selection).
     var addToPlaylistTracks by remember { mutableStateOf<List<Track>?>(null) }
@@ -238,13 +249,18 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
     val onPickUsbFolder: () -> Unit = onPick@{
         if (canPickTree) {
-            runCatching { treeLauncher.launch(null) }.onFailure { showFolderPicker = true }
+            runCatching { treeLauncher.launch(null) }.onFailure {
+                saveFocus()
+                showFolderPicker = true
+            }
         } else {
             // Projector / TV without DocumentsUI: browse the storage roots in-app and pick a folder.
+            saveFocus()
             showFolderPicker = true
         }
     }
     val openStorage: () -> Unit = {
+        saveFocus()
         showStorage = true
         vm.scanLibrary()
     }
@@ -266,6 +282,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
         license = licenseStore.status()
         licenseNotice = "「$feature」是专业版功能。当前 7 天免费试用已结束，输入激活码即可继续使用；" +
             "本地播放、自建歌单、音效与皮肤等免费功能不受影响。"
+        saveFocus()
         showLicense = true
     }
     val onImport: () -> Unit = onImport@{
@@ -274,7 +291,8 @@ private fun LibraryContent(vm: PlayerViewModel) {
             return@onImport
         }
         if (canPickDocument) {
-            importLauncher.launch(arrayOf("*/*"))
+            saveFocus()
+            runCatching { importLauncher.launch(arrayOf("*/*")) }.onFailure { restoreFocus() }
         } else {
             scope.launch {
                 snackbar.showSnackbar("此系统没有文件选择器，无法导入 M3U 歌单")
@@ -322,6 +340,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
         }
         // Always let the user pick where to save: the in-app browser lists internal storage and
         // every mounted USB drive (TVs / projectors usually have no usable system save picker).
+        saveFocus()
         exportPlaylistId = playlist.id
     }
 
@@ -340,6 +359,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
             scope.launch { snackbar.showSnackbar("还没有可导出的歌单") }
             return@onExportAll
         }
+        saveFocus()
         exportAllRequested = true
     }
     val detailPlaylist = detailPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
@@ -405,13 +425,18 @@ private fun LibraryContent(vm: PlayerViewModel) {
         dirQuery = ""
     }
     val openLocalTab: (String) -> Unit = { tab ->
-        groupKey = null
-        dirKey = null
-        localTab = tab
+        if (tab != localTab || groupKey != null || dirKey != null) {
+            groupKey = null
+            dirKey = null
+            localTab = tab
+            // The tab row belongs to each screen, so it is rebuilt: keep focus on the chosen tab.
+            focusReturn.keepFocusAfterRebuild(inputModeManager.inputMode, focusManager)
+        }
     }
     val localBack: () -> Unit = {
         page = PAGE_HOME
         resetLocal()
+        restoreFocus()
     }
     val localPlaylists = remember(playlists) {
         playlists.filter { it.kind == PlaylistKind.USER || it.kind == PlaylistKind.M3U }
@@ -436,13 +461,20 @@ private fun LibraryContent(vm: PlayerViewModel) {
 
     val exportPlaylist = exportPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
     if (exportPlaylistId != null && exportPlaylist != null) {
-        BackHandler { exportPlaylistId = null }
+        BackHandler {
+            exportPlaylistId = null
+            restoreFocus()
+        }
         FolderPickerScreen(
             onPick = { path ->
                 exportPlaylistId = null
                 startExport(exportPlaylist, path)
+                restoreFocus()
             },
-            onBack = { exportPlaylistId = null },
+            onBack = {
+                exportPlaylistId = null
+                restoreFocus()
+            },
             title = "选择导出位置",
             hint = "进入 U 盘或本机文件夹，点「导出到当前文件夹」把《${exportPlaylist.name}》保存为 .m3u8 歌单文件（桌面版、车机、电视都能导入）；也可以直接导出到默认目录。",
             actionLabel = "导出到当前文件夹",
@@ -452,20 +484,28 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onExtraAction = {
                 exportPlaylistId = null
                 startExport(exportPlaylist, null)
+                restoreFocus()
             },
         )
         return
     }
 
     if (exportAllRequested) {
-        BackHandler { exportAllRequested = false }
+        BackHandler {
+            exportAllRequested = false
+            restoreFocus()
+        }
         val count = allExportPlaylists.count { it.tracks.isNotEmpty() }
         FolderPickerScreen(
             onPick = { path ->
                 exportAllRequested = false
                 startExportBatch(allExportPlaylists, path, true)
+                restoreFocus()
             },
-            onBack = { exportAllRequested = false },
+            onBack = {
+                exportAllRequested = false
+                restoreFocus()
+            },
             title = "选择导出位置",
             hint = "进入 U 盘或本机文件夹，点「导出到当前文件夹」把全部 $count 个歌单（含「我喜欢」）各保存为一个 .m3u8 文件（桌面版、车机、电视都能导入）；也可以直接导出到默认目录。",
             actionLabel = "导出到当前文件夹",
@@ -475,6 +515,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onExtraAction = {
                 exportAllRequested = false
                 startExportBatch(allExportPlaylists, null, true)
+                restoreFocus()
             },
         )
         return
@@ -484,6 +525,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
         BackHandler {
             showLicense = false
             licenseNotice = null
+            restoreFocus()
         }
         LicenseScreen(
             state = license,
@@ -501,19 +543,26 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onBack = {
                 showLicense = false
                 licenseNotice = null
+                restoreFocus()
             },
         )
         return
     }
 
     if (showNowPlaying) {
-        BackHandler { showNowPlaying = false }
+        BackHandler {
+            showNowPlaying = false
+            restoreFocus()
+        }
         NowPlayingScreen(
             player = player,
             vm = vm,
             effectId = effectId,
             onSelectEffect = selectEffect,
-            onBack = { showNowPlaying = false },
+            onBack = {
+                showNowPlaying = false
+                restoreFocus()
+            },
         )
         return
     }
@@ -523,14 +572,21 @@ private fun LibraryContent(vm: PlayerViewModel) {
             onPick = { path ->
                 showFolderPicker = false
                 vm.addManualDir(path)
+                restoreFocus()
             },
-            onBack = { showFolderPicker = false },
+            onBack = {
+                showFolderPicker = false
+                restoreFocus()
+            },
         )
         return
     }
 
     if (showStorage) {
-        BackHandler { showStorage = false }
+        BackHandler {
+            showStorage = false
+            restoreFocus()
+        }
         StorageScreen(
             state = lib,
             canPickTree = canPickTree,
@@ -549,18 +605,27 @@ private fun LibraryContent(vm: PlayerViewModel) {
                     vm.scanLibrary()
                 }
             },
-            onBack = { showStorage = false },
+            onBack = {
+                showStorage = false
+                restoreFocus()
+            },
         )
         return
     }
 
     if (settingsPage != null) {
-        BackHandler { settingsPage = null }
+        BackHandler {
+            settingsPage = null
+            restoreFocus()
+        }
         when (settingsPage) {
             PAGE_EFFECTS -> EffectsScreen(
                 effectId = effectId,
                 onSelectEffect = selectEffect,
-                onBack = { settingsPage = null },
+                onBack = {
+                    settingsPage = null
+                    restoreFocus()
+                },
             )
             PAGE_SKIN -> SkinScreen(
                 skinId = skinId,
@@ -569,9 +634,15 @@ private fun LibraryContent(vm: PlayerViewModel) {
                     applySkin(id)
                     prefs.edit().putString(KEY_SKIN, id).apply()
                 },
-                onBack = { settingsPage = null },
+                onBack = {
+                    settingsPage = null
+                    restoreFocus()
+                },
             )
-            else -> AboutScreen(onBack = { settingsPage = null })
+            else -> AboutScreen(onBack = {
+                settingsPage = null
+                restoreFocus()
+            })
         }
         return
     }
@@ -581,14 +652,21 @@ private fun LibraryContent(vm: PlayerViewModel) {
         playlists.firstOrNull { it.id == id && it.kind == PlaylistKind.USER }
     }
     if (pickerPlaylist != null) {
-        BackHandler { showPickerId = null }
+        BackHandler {
+            showPickerId = null
+            restoreFocus()
+        }
         TrackPickerScreen(
             playlist = pickerPlaylist,
             allTracks = lib.allTracks,
-            onBack = { showPickerId = null },
+            onBack = {
+                showPickerId = null
+                restoreFocus()
+            },
             onSave = { tracks ->
                 vm.setPlaylistTracks(pickerPlaylist.id, tracks)
                 showPickerId = null
+                restoreFocus()
             },
         )
         return
@@ -609,6 +687,7 @@ private fun LibraryContent(vm: PlayerViewModel) {
                 resetLocal()
             }
         }
+        restoreFocus()
     }
 
     Scaffold(
@@ -638,13 +717,19 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             playlist = dirPlaylist,
                             player = player,
                             showBack = true,
-                            onBack = { dirKey = null },
+                            onBack = {
+                                dirKey = null
+                                restoreFocus()
+                            },
                             onPlayAll = { vm.playPlaylist(dirPlaylist, 0) },
                             onPlayIndex = { index -> vm.playPlaylist(dirPlaylist, index) },
                             onRescan = { vm.scanLibrary() },
                             likedPaths = likedPaths,
                             onToggleLike = { vm.toggleLike(it) },
-                            onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                            onAddToPlaylist = { track ->
+                                    saveFocus()
+                                    addToPlaylistTracks = listOf(track)
+                                },
                             onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -653,13 +738,19 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             playlist = groupPlaylist,
                             player = player,
                             showBack = true,
-                            onBack = { groupKey = null },
+                            onBack = {
+                                groupKey = null
+                                restoreFocus()
+                            },
                             onPlayAll = { vm.playPlaylist(groupPlaylist, 0) },
                             onPlayIndex = { index -> vm.playPlaylist(groupPlaylist, index) },
                             onRescan = { vm.scanLibrary() },
                             likedPaths = likedPaths,
                             onToggleLike = { vm.toggleLike(it) },
-                            onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                            onAddToPlaylist = { track ->
+                                    saveFocus()
+                                    addToPlaylistTracks = listOf(track)
+                                },
                             onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -668,18 +759,30 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             playlist = detailPlaylist,
                             player = player,
                             showBack = true,
-                            onBack = { detailPlaylistId = null },
+                            onBack = {
+                                detailPlaylistId = null
+                                restoreFocus()
+                            },
                             onPlayAll = { vm.playPlaylist(detailPlaylist, 0) },
                             onPlayIndex = { index -> vm.playPlaylist(detailPlaylist, index) },
                             onRescan = { vm.scanLibrary() },
                             onEditTracks = if (detailPlaylist.kind == PlaylistKind.USER) {
-                                { showPickerId = detailPlaylist.id }
+                                {
+                                    saveFocus()
+                                    showPickerId = detailPlaylist.id
+                                }
                             } else null,
                             onRename = if (detailPlaylist.kind == PlaylistKind.USER) {
-                                { renameId = detailPlaylist.id }
+                                {
+                                    saveFocus()
+                                    renameId = detailPlaylist.id
+                                }
                             } else null,
                             onDelete = if (detailPlaylist.kind == PlaylistKind.USER || detailPlaylist.imported) {
-                                { deleteId = detailPlaylist.id }
+                                {
+                                    saveFocus()
+                                    deleteId = detailPlaylist.id
+                                }
                             } else null,
                             onExport = { onExport(detailPlaylist) },
                             proUnlocked = license.pro,
@@ -690,7 +793,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                             onOpenStorage = openStorage,
                             likedPaths = likedPaths,
                             onToggleLike = { vm.toggleLike(it) },
-                            onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                            onAddToPlaylist = { track ->
+                                    saveFocus()
+                                    addToPlaylistTracks = listOf(track)
+                                },
                             onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -706,7 +812,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onRescan = { vm.scanLibrary() },
                                 likedPaths = likedPaths,
                                 onToggleLike = { vm.toggleLike(it) },
-                                onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                                onAddToPlaylist = { track ->
+                                    saveFocus()
+                                    addToPlaylistTracks = listOf(track)
+                                },
                                 onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -720,7 +829,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 onRescan = { vm.scanLibrary() },
                                 likedPaths = likedPaths,
                                 onToggleLike = { vm.toggleLike(it) },
-                                onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                                onAddToPlaylist = { track ->
+                                    saveFocus()
+                                    addToPlaylistTracks = listOf(track)
+                                },
                                 onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                                 onClearRecent = { vm.clearRecent() },
                                 modifier = Modifier.fillMaxSize(),
@@ -731,7 +843,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     query = playlistQuery,
                                     onQueryChange = { playlistQuery = it },
                                     onBack = localBack,
-                                    onOpen = { playlist -> detailPlaylistId = playlist.id },
+                                    onOpen = { playlist ->
+                                        saveFocus()
+                                        detailPlaylistId = playlist.id
+                                    },
                                     onRescan = { vm.scanLibrary() },
                                     mode = localTab,
                                     counts = localCounts,
@@ -743,7 +858,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     query = artistQuery,
                                     onQueryChange = { artistQuery = it },
                                     onBack = localBack,
-                                    onOpen = { groupKey = LibraryGroups.ARTIST_ID_PREFIX + it.key },
+                                    onOpen = {
+                                        saveFocus()
+                                        groupKey = LibraryGroups.ARTIST_ID_PREFIX + it.key
+                                    },
                                     onRescan = { vm.scanLibrary() },
                                     mode = localTab,
                                     counts = localCounts,
@@ -755,7 +873,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     query = albumQuery,
                                     onQueryChange = { albumQuery = it },
                                     onBack = localBack,
-                                    onOpen = { groupKey = LibraryGroups.ALBUM_ID_PREFIX + it.key },
+                                    onOpen = {
+                                        saveFocus()
+                                        groupKey = LibraryGroups.ALBUM_ID_PREFIX + it.key
+                                    },
                                     onRescan = { vm.scanLibrary() },
                                     mode = localTab,
                                     counts = localCounts,
@@ -767,7 +888,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     query = dirQuery,
                                     onQueryChange = { dirQuery = it },
                                     onBack = localBack,
-                                    onOpen = { group -> dirKey = group.path },
+                                    onOpen = { group ->
+                                        saveFocus()
+                                        dirKey = group.path
+                                    },
                                     onRescan = { vm.scanLibrary() },
                                     mode = localTab,
                                     counts = localCounts,
@@ -788,7 +912,10 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                     onOpenStorage = openStorage,
                                     likedPaths = likedPaths,
                                     onToggleLike = { vm.toggleLike(it) },
-                                    onAddToPlaylist = { track -> addToPlaylistTracks = listOf(track) },
+                                    onAddToPlaylist = { track ->
+                                    saveFocus()
+                                    addToPlaylistTracks = listOf(track)
+                                },
                                     onBatchAddToPlaylist = { tracks -> addToPlaylistTracks = tracks },
                                     tabBar = localHeader,
                                     modifier = Modifier.fillMaxSize(),
@@ -799,10 +926,16 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 player = player,
                                 proUnlocked = license.pro,
                                 onBack = { page = PAGE_HOME },
-                                onCreate = { showCreate = true },
+                                onCreate = {
+                                    saveFocus()
+                                    showCreate = true
+                                },
                                 onImport = onImport,
                                 onExportAll = onExportAll,
-                                onOpen = { detailPlaylistId = it },
+                                onOpen = {
+                                    saveFocus()
+                                    detailPlaylistId = it
+                                },
                                 onExport = onExport,
                             )
                             else -> HomeScreen(
@@ -812,27 +945,41 @@ private fun LibraryContent(vm: PlayerViewModel) {
                                 skinName = (AmberSkins.firstOrNull { it.id == skinId } ?: AmberSkins[0]).name,
                                 effectName = (SoundEffects.find(effectId) ?: SoundEffects.OFF).name,
                                 onOpenLiked = {
+                                    saveFocus()
                                     resetLocal()
                                     page = PAGE_LIKED
                                 },
                                 onOpenRecent = {
+                                    saveFocus()
                                     resetLocal()
                                     page = PAGE_RECENT
                                 },
                                 onOpenPlaylists = {
+                                    saveFocus()
                                     resetLocal()
                                     page = PAGE_PLAYLISTS
                                 },
                                 onOpenLocal = {
+                                    saveFocus()
                                     resetLocal()
                                     page = PAGE_LOCAL
                                 },
-                                onOpenEffects = { settingsPage = PAGE_EFFECTS },
-                                onOpenSkin = { settingsPage = PAGE_SKIN },
-                                onOpenAbout = { settingsPage = PAGE_ABOUT },
+                                onOpenEffects = {
+                                    saveFocus()
+                                    settingsPage = PAGE_EFFECTS
+                                },
+                                onOpenSkin = {
+                                    saveFocus()
+                                    settingsPage = PAGE_SKIN
+                                },
+                                onOpenAbout = {
+                                    saveFocus()
+                                    settingsPage = PAGE_ABOUT
+                                },
                                 onOpenLicense = {
                                     licenseNotice = null
                                     license = licenseStore.status()
+                                    saveFocus()
                                     showLicense = true
                                 },
                                 modifier = Modifier.fillMaxSize(),
@@ -840,16 +987,27 @@ private fun LibraryContent(vm: PlayerViewModel) {
                         }
                     }
                 }
-                PlayerBar(player, vm, onExpand = { showNowPlaying = true })
+                PlayerBar(
+                    player,
+                    vm,
+                    onExpand = {
+                        saveFocus()
+                        showNowPlaying = true
+                    },
+                )
             }
         }
     }
 
     if (showCreate) {
         CreatePlaylistDialog(
-            onDismiss = { showCreate = false },
+            onDismiss = {
+                showCreate = false
+                restoreFocus()
+            },
             onCreate = { name ->
                 showCreate = false
+                restoreFocus()
                 vm.createPlaylist(name) { id ->
                     page = PAGE_PLAYLISTS
                     detailPlaylistId = id
@@ -865,10 +1023,14 @@ private fun LibraryContent(vm: PlayerViewModel) {
     if (renameTarget != null) {
         RenamePlaylistDialog(
             initial = renameTarget.name,
-            onDismiss = { renameId = null },
+            onDismiss = {
+                renameId = null
+                restoreFocus()
+            },
             onRename = { name ->
                 vm.renamePlaylist(renameTarget.id, name)
                 renameId = null
+                restoreFocus()
             },
         )
     }
@@ -879,27 +1041,38 @@ private fun LibraryContent(vm: PlayerViewModel) {
     if (deleteTarget != null) {
         DeletePlaylistDialog(
             name = deleteTarget.name,
-            onDismiss = { deleteId = null },
+            onDismiss = {
+                deleteId = null
+                restoreFocus()
+            },
             onDelete = {
                 vm.deletePlaylist(deleteTarget.id)
                 if (detailPlaylistId == deleteTarget.id) {
                     detailPlaylistId = null
                 }
                 deleteId = null
+                restoreFocus()
             },
         )
     }
 
     addToPlaylistTracks?.let { tracks ->
-        BackHandler { addToPlaylistTracks = null }
+        BackHandler {
+            addToPlaylistTracks = null
+            restoreFocus()
+        }
         AddToPlaylistDialog(
             tracks = tracks,
             liked = lib.liked,
             playlists = userPlaylists,
-            onDismiss = { addToPlaylistTracks = null },
+            onDismiss = {
+                addToPlaylistTracks = null
+                restoreFocus()
+            },
             onPick = { playlist ->
                 vm.addTracksToPlaylist(playlist.id, tracks)
                 addToPlaylistTracks = null
+                restoreFocus()
             },
             onCreateNew = {
                 addToPlaylistTracks = null
@@ -909,9 +1082,13 @@ private fun LibraryContent(vm: PlayerViewModel) {
     }
     createThenAddTracks?.let { tracks ->
         CreatePlaylistDialog(
-            onDismiss = { createThenAddTracks = null },
+            onDismiss = {
+                createThenAddTracks = null
+                restoreFocus()
+            },
             onCreate = { name ->
                 createThenAddTracks = null
+                restoreFocus()
                 vm.createPlaylist(name) { id ->
                     vm.addTracksToPlaylist(id, tracks)
                 }

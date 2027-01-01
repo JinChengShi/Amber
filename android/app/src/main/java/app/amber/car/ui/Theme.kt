@@ -7,6 +7,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 /** A selectable colour scheme. Mirrors the desktop skins (see ui/app.js SKINS). */
 data class AmberSkin(
@@ -125,9 +127,22 @@ fun AmberCarTheme(content: @Composable () -> Unit) {
     val density = remember(tv, baseDensity) {
         if (tv) Density(baseDensity.density, baseDensity.fontScale * TV_FONT_SCALE) else baseDensity
     }
+    val focusReturn = remember { FocusReturn() }
+    // Focus anchors may be rebuilt by the same state change that asks for focus back (page / tab
+    // switches); retry briefly until the rebuilt control is attached, then give up.
+    LaunchedEffect(focusReturn.pendingKey) {
+        val key = focusReturn.pendingKey ?: return@LaunchedEffect
+        repeat(8) {
+            delay(50)
+            if (focusReturn.pendingKey != key) return@LaunchedEffect
+            if (focusReturn.applyPending()) return@LaunchedEffect
+        }
+        focusReturn.clearPending()
+    }
     CompositionLocalProvider(
         LocalTvMode provides tv,
         LocalDensity provides density,
+        LocalFocusReturn provides focusReturn,
     ) {
         MaterialTheme(
             colorScheme = amberColorScheme(),

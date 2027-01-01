@@ -168,7 +168,7 @@ fun HomeScreen(
         ),
         HomeCardSpec(
             title = "关于",
-            subtitle = "版本 ${versionName.ifBlank { "0.4.39" }} · Amber",
+            subtitle = "版本 ${versionName.ifBlank { "0.4.40" }} · Amber",
             icon = AppIcons.Info,
             tint = Color(0xFF4FB3D9),
             onClick = onOpenAbout,
@@ -321,6 +321,7 @@ private fun HomeMusicCard(
                 shape = shape,
             )
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn("home:$title")
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick),
     ) {
@@ -408,6 +409,7 @@ private fun HomeActionCard(
                 color = if (focused) Amber else Hairline,
                 shape = shape,
             )
+            .focusReturn("home:$title")
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = 10.dp),
@@ -456,6 +458,7 @@ internal fun HubBackButton(onBack: () -> Unit, focusRequester: FocusRequester? =
         modifier = Modifier
             .size(48.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn()
             .focusRing(CircleShape),
     ) {
         Text("←", color = TextMain, fontSize = 26.sp)
@@ -480,6 +483,7 @@ internal fun HubPillButton(
         modifier = modifier
             .height(48.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn()
             .onFocusChanged { focused = it.isFocused },
     ) {
         Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
@@ -507,7 +511,7 @@ private fun HubIconButton(
             else -> Surface2
         },
         border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Amber else Hairline),
-        modifier = Modifier.size(48.dp).onFocusChanged { focused = it.isFocused },
+        modifier = Modifier.size(48.dp).focusReturn().onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -660,6 +664,7 @@ private fun PlaylistHubRow(
                 if (focused) Amber else Color.Transparent,
                 shape,
             )
+            .focusReturn("hub:${playlist.id}")
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onOpen)
             .padding(horizontal = 12.dp),

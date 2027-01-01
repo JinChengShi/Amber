@@ -197,16 +197,22 @@ internal fun LocalModeTabs(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LocalTabItem("单曲", counts.songs, mode == LOCAL_TAB_SONGS) { onSelect(LOCAL_TAB_SONGS) }
-        LocalTabItem("歌单", counts.playlists, mode == LOCAL_TAB_PLAYLISTS) { onSelect(LOCAL_TAB_PLAYLISTS) }
-        LocalTabItem("歌手", counts.artists, mode == LOCAL_TAB_ARTISTS) { onSelect(LOCAL_TAB_ARTISTS) }
-        LocalTabItem("专辑", counts.albums, mode == LOCAL_TAB_ALBUMS) { onSelect(LOCAL_TAB_ALBUMS) }
-        LocalTabItem("目录", counts.dirs, mode == LOCAL_TAB_DIRS) { onSelect(LOCAL_TAB_DIRS) }
+        LocalTabItem("单曲", counts.songs, mode == LOCAL_TAB_SONGS, LOCAL_TAB_SONGS) { onSelect(LOCAL_TAB_SONGS) }
+        LocalTabItem("歌单", counts.playlists, mode == LOCAL_TAB_PLAYLISTS, LOCAL_TAB_PLAYLISTS) { onSelect(LOCAL_TAB_PLAYLISTS) }
+        LocalTabItem("歌手", counts.artists, mode == LOCAL_TAB_ARTISTS, LOCAL_TAB_ARTISTS) { onSelect(LOCAL_TAB_ARTISTS) }
+        LocalTabItem("专辑", counts.albums, mode == LOCAL_TAB_ALBUMS, LOCAL_TAB_ALBUMS) { onSelect(LOCAL_TAB_ALBUMS) }
+        LocalTabItem("目录", counts.dirs, mode == LOCAL_TAB_DIRS, LOCAL_TAB_DIRS) { onSelect(LOCAL_TAB_DIRS) }
     }
 }
 
 @Composable
-private fun LocalTabItem(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+private fun LocalTabItem(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    tabKey: String,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -215,6 +221,7 @@ private fun LocalTabItem(label: String, count: Int, selected: Boolean, onClick: 
             .clip(shape)
             .background(if (focused) FocusBg else Color.Transparent)
             .then(if (focused) Modifier.border(2.dp, Amber, shape) else Modifier)
+            .focusReturn("local-tab:$tabKey")
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -319,7 +326,7 @@ internal fun LocalActionIcon(
         shape = CircleShape,
         color = if (focused) FocusBg else Color.Transparent,
         border = if (focused) BorderStroke(2.dp, Amber) else null,
-        modifier = modifier.size(38.dp).onFocusChanged { focused = it.isFocused },
+        modifier = modifier.size(38.dp).focusReturn().onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -349,7 +356,7 @@ internal fun LocalPlayAllButton(
         enabled = enabled,
         shape = shape,
         color = if (enabled) Amber else Amber.copy(alpha = 0.42f),
-        modifier = modifier.height(36.dp).focusRing(shape, color = TextMain),
+        modifier = modifier.height(36.dp).focusReturn().focusRing(shape, color = TextMain),
     ) {
         Row(
             Modifier.padding(start = 10.dp, end = 11.dp),
@@ -380,6 +387,7 @@ internal fun CompactChip(
     label: String,
     enabled: Boolean = true,
     primary: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(12.dp)
@@ -393,7 +401,7 @@ internal fun CompactChip(
             else -> Surface2
         },
         border = if (enabled && primary) null else BorderStroke(1.dp, Hairline),
-        modifier = Modifier.height(36.dp).focusRing(shape, color = TextMain),
+        modifier = modifier.height(36.dp).focusReturn().focusRing(shape, color = TextMain),
     ) {
         Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -522,6 +530,7 @@ private fun DirectoryRow(
         modifier = Modifier.fillMaxWidth()
             .padding(vertical = 4.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn("dir:${group.path}")
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)
             .background(if (focused) FocusBg else Surface1)
@@ -655,6 +664,7 @@ private fun LocalPlaylistRow(
         modifier = Modifier.fillMaxWidth()
             .padding(vertical = 4.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn("local-playlist:${playlist.id}")
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)
             .background(if (focused) FocusBg else Surface1)
@@ -876,6 +886,7 @@ private fun ArtistCard(
     Column(
         modifier = Modifier.fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn("artist:${artist.key}")
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)
             .background(if (focused) FocusBg else Color.Transparent)
@@ -936,6 +947,7 @@ private fun AlbumCard(
     Column(
         modifier = Modifier.fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .focusReturn("album:${album.key}")
             .onFocusChanged { focused = it.isFocused }
             .clip(shape)
             .background(if (focused) FocusBg else Color.Transparent)

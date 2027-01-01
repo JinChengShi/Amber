@@ -1,12 +1,17 @@
 package app.amber.car.ui
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -65,6 +71,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -75,6 +82,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,6 +168,54 @@ fun NowPlayingScreen(
     var autoImmersive by remember { mutableStateOf(prefs.getBoolean(PREF_AUTO_IMMERSIVE, true)) }
     var showEffects by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // 息屏播放 (TV / projector only): a 5 s countdown with a visible prompt; any key or tap
+    // cancels it. Once the screen goes black, any key or tap wakes it again. Playback never pauses.
+    var screenOffCountdown by remember { mutableStateOf(0) }
+    var screenOff by remember { mutableStateOf(false) }
+    var swallowKeyUp by remember { mutableStateOf(false) }
+    val screenGuardFocus = remember { FocusRequester() }
+    val activity = remember(context) { context.findActivity() }
+    // Countdown ticks once per second and turns into screen-off when it reaches zero.
+    LaunchedEffect(screenOffCountdown) {
+        val remaining = screenOffCountdown
+        if (remaining <= 0) return@LaunchedEffect
+        delay(SCREEN_OFF_COUNTDOWN_MS)
+        if (screenOffCountdown == remaining) {
+            if (remaining <= 1) {
+                screenOff = true
+                screenOffCountdown = 0
+            } else {
+                screenOffCountdown = remaining - 1
+            }
+        }
+    }
+    // Dim the window itself to zero and keep it awake: audio keeps playing while the panel is dark.
+    DisposableEffect(screenOff, activity) {
+        val window = activity?.window
+        if (screenOff && window != null) {
+            val previous = window.attributes.screenBrightness
+            val attrs = window.attributes
+            attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+            window.attributes = attrs
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            onDispose {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val restore = window.attributes
+                restore.screenBrightness = previous
+                window.attributes = restore
+            }
+        } else {
+            onDispose { }
+        }
+    }
+    // The guard overlay takes focus so every remote key lands on it (and is swallowed) instead
+    // of activating whatever control sits underneath; it persists across countdown → screen-off.
+    LaunchedEffect(screenOff, screenOffCountdown > 0) {
+        if (screenOff || screenOffCountdown > 0) {
+            delay(60)
+            runCatching { screenGuardFocus.requestFocus() }
+        }
+    }
     LaunchedEffect(notice) {
         if (notice != null) {
             delay(2200)
@@ -276,9 +333,13 @@ fun NowPlayingScreen(
     // Idle auto full-screen: any remote key / touch restarts the countdown; when the page sits
     // untouched for [AUTO_IMMERSIVE_MS] it enters the Kugou-style full-screen lyrics mode.
     var idleTick by remember { mutableStateOf(0) }
-    LaunchedEffect(idleTick, immersive, hasTrack, showQueue, addTargets, createFor, showEffects, autoImmersive) {
+    LaunchedEffect(
+        idleTick, immersive, hasTrack, showQueue, addTargets, createFor, showEffects, autoImmersive,
+        screenOff, screenOffCountdown > 0,
+    ) {
         if (!autoImmersive || immersive || !hasTrack) return@LaunchedEffect
         if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
+        if (screenOff || screenOffCountdown > 0) return@LaunchedEffect
         delay(AUTO_IMMERSIVE_MS)
         immersive = true
     }
@@ -288,10 +349,63 @@ fun NowPlayingScreen(
 
     val playFocus = remember { FocusRequester() }
     val immersiveFocus = remember { FocusRequester() }
+    val focusReturn = LocalFocusReturn.current
+    val focusManager = LocalFocusManager.current
+    val inputModeManager = LocalInputModeManager.current
+    val inputMode = inputModeManager.inputMode
+    // Overlays remember the control that opened them and hand focus back when they close.
+    val restoreOverlayFocus = { focusReturn.restore(inputModeManager.inputMode, focusManager) }
+    val startScreenOff: () -> Unit = {
+        if (!screenOff && screenOffCountdown == 0) {
+            focusReturn.save(inputModeManager.inputMode)
+            screenOffCountdown = SCREEN_OFF_SECONDS
+        }
+    }
+    val cancelScreenOffCountdown: () -> Unit = {
+        if (screenOffCountdown > 0) {
+            screenOffCountdown = 0
+            restoreOverlayFocus()
+        }
+    }
+    val wakeFromScreenOff: () -> Unit = {
+        if (screenOff) {
+            screenOff = false
+            restoreOverlayFocus()
+        }
+    }
+    val openQueue: () -> Unit = {
+        focusReturn.save(inputModeManager.inputMode)
+        showQueue = true
+    }
+    val openEffects: () -> Unit = {
+        focusReturn.save(inputModeManager.inputMode)
+        showEffects = true
+    }
+    val openAddToPlaylist: () -> Unit = {
+        currentTrack?.let {
+            focusReturn.save(inputModeManager.inputMode)
+            addTargets = listOf(it)
+        }
+    }
+    // Back closes the top-most in-page sheet instead of leaving the whole player page.
+    BackHandler(enabled = addTargets != null || showEffects || showQueue) {
+        when {
+            addTargets != null -> addTargets = null
+            showEffects -> showEffects = false
+            showQueue -> showQueue = false
+        }
+        restoreOverlayFocus()
+    }
+    // Back cancels the countdown / stops screen-off instead of leaving the player page.
+    BackHandler(enabled = screenOff || screenOffCountdown > 0) {
+        if (screenOff) wakeFromScreenOff() else cancelScreenOffCountdown()
+    }
     // Retry briefly: the first frames after switching layouts may still be laying out on a slow
     // TV, so the focus target might not be attached yet on the first attempt. Reset the stale
     // "still focused" flag before requesting so switching layouts always re-acquires focus.
-    LaunchedEffect(immersive) {
+    // Touch users never get a focus box: only keyboard / D-pad input may take focus here.
+    LaunchedEffect(immersive, inputMode) {
+        if (inputMode == InputMode.Touch) return@LaunchedEffect
         if (immersive) {
             immersiveFocused = false
             delay(150)
@@ -312,8 +426,16 @@ fun NowPlayingScreen(
     }
     // If the focused control disappears (e.g. 「重新搜索歌词」 while lyrics finish loading), pull
     // focus back to a stable control so the remote keeps driving the page and the idle timer works.
-    LaunchedEffect(immersive, controlsFocused, immersiveFocused, lyrics, hasTrack, showQueue, addTargets, createFor, showEffects) {
+    // Skipped while an overlay is open (it owns focus) and in touch mode, where the page must not
+    // pop a focus box onto the play button after an overlay closes.
+    LaunchedEffect(
+        immersive, controlsFocused, immersiveFocused, lyrics, hasTrack,
+        showQueue, addTargets, createFor, showEffects, inputMode,
+        screenOff, screenOffCountdown > 0,
+    ) {
         if (showQueue || addTargets != null || createFor != null || showEffects) return@LaunchedEffect
+        if (screenOff || screenOffCountdown > 0) return@LaunchedEffect
+        if (inputMode == InputMode.Touch) return@LaunchedEffect
         delay(180)
         if (immersive) {
             if (!immersiveFocused) runCatching { immersiveFocus.requestFocus() }
@@ -361,6 +483,19 @@ fun NowPlayingScreen(
                 }
             }
             .onPreviewKeyEvent { ev ->
+                // 息屏播放: any key cancels the countdown / wakes the screen, and is swallowed so it
+                // does not also activate whatever control sits underneath (including its key-up).
+                if (screenOff || screenOffCountdown > 0) {
+                    if (ev.type == KeyEventType.KeyDown) {
+                        swallowKeyUp = true
+                        if (screenOff) wakeFromScreenOff() else cancelScreenOffCountdown()
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                if (swallowKeyUp) {
+                    if (ev.type == KeyEventType.KeyUp) swallowKeyUp = false
+                    return@onPreviewKeyEvent true
+                }
                 if (ev.type == KeyEventType.KeyDown) idleTick++
                 // Extra fallback for remotes: even if the full-screen surface lost focus, OK / Enter
                 // anywhere on the page brings the controls back.
@@ -434,16 +569,17 @@ fun NowPlayingScreen(
                     listState = listState,
                     playFocus = playFocus,
                     onBack = onBack,
-                    onOpenQueue = { showQueue = true },
+                    onOpenQueue = openQueue,
                     onCycleMode = onCycleMode,
-                    onOpenEffects = { showEffects = true },
+                    onOpenEffects = openEffects,
                     effect = SoundEffects.find(effectId) ?: SoundEffects.OFF,
-                    onAddToPlaylist = { currentTrack?.let { addTargets = listOf(it) } },
+                    onAddToPlaylist = openAddToPlaylist,
                     liked = liked,
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
                     autoImmersive = autoImmersive,
                     onToggleAutoImmersive = onToggleAutoImmersive,
+                    onStartScreenOff = startScreenOff,
                     onRetry = { retry++ },
                     onSwitchLyrics = { lyricsShift++ },
                     vm = vm,
@@ -460,16 +596,17 @@ fun NowPlayingScreen(
                     listState = listState,
                     playFocus = playFocus,
                     onBack = onBack,
-                    onOpenQueue = { showQueue = true },
+                    onOpenQueue = openQueue,
                     onCycleMode = onCycleMode,
-                    onOpenEffects = { showEffects = true },
+                    onOpenEffects = openEffects,
                     effect = SoundEffects.find(effectId) ?: SoundEffects.OFF,
-                    onAddToPlaylist = { currentTrack?.let { addTargets = listOf(it) } },
+                    onAddToPlaylist = openAddToPlaylist,
                     liked = liked,
                     onToggleLike = onToggleLike,
                     onEnterImmersive = { immersive = true },
                     autoImmersive = autoImmersive,
                     onToggleAutoImmersive = onToggleAutoImmersive,
+                    onStartScreenOff = startScreenOff,
                     onRetry = { retry++ },
                     onSwitchLyrics = { lyricsShift++ },
                     vm = vm,
@@ -480,12 +617,19 @@ fun NowPlayingScreen(
         if (showQueue) {
             QueueSheet(
                 player = player,
-                onClose = { showQueue = false },
+                onClose = {
+                    showQueue = false
+                    restoreOverlayFocus()
+                },
                 onPlayIndex = { index ->
                     vm.playQueueIndex(index)
                     showQueue = false
+                    restoreOverlayFocus()
                 },
-                onAdd = { addTargets = listOf(it) },
+                onAdd = { track ->
+                    focusReturn.save(inputModeManager.inputMode)
+                    addTargets = listOf(track)
+                },
             )
         }
 
@@ -494,7 +638,10 @@ fun NowPlayingScreen(
                 tracks = targets,
                 liked = library.liked,
                 playlists = userPlaylists,
-                onDismiss = { addTargets = null },
+                onDismiss = {
+                    addTargets = null
+                    restoreOverlayFocus()
+                },
                 onPick = { playlist ->
                     val single = targets.singleOrNull()
                     if (single != null) {
@@ -514,6 +661,7 @@ fun NowPlayingScreen(
                         vm.addTracksToPlaylist(playlist.id, targets)
                     }
                     addTargets = null
+                    restoreOverlayFocus()
                 },
                 onCreateNew = {
                     addTargets = null
@@ -537,13 +685,75 @@ fun NowPlayingScreen(
                 )
             }
         }
+        // 息屏播放 countdown prompt + black-screen guard: drawn last so it covers the page, and it
+        // takes focus so remote keys land here. Any key / tap cancels the countdown or wakes up.
+        if (screenOff || screenOffCountdown > 0) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(if (screenOff) Color.Black else Color.Black.copy(alpha = 0.74f))
+                    .focusRequester(screenGuardFocus)
+                    // Plain focusable() (unlike clickable) also takes focus in touch mode, so a
+                    // remote / keyboard key always has a focused target to wake the screen.
+                    .focusable()
+                    .pointerInput(screenOff) {
+                        detectTapGestures {
+                            if (screenOff) wakeFromScreenOff() else cancelScreenOffCountdown()
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (screenOffCountdown > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Surface1.copy(alpha = 0.98f),
+                        border = BorderStroke(1.5.dp, Amber.copy(alpha = 0.85f)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 34.dp, vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "$screenOffCountdown",
+                                color = Amber,
+                                fontSize = 64.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 72.sp,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "秒后息屏播放",
+                                color = TextMain,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "音乐继续播放 · 按任意键或点击屏幕取消",
+                                color = TextDim,
+                                fontSize = 14.sp,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "息屏后按任意键即可退出息屏",
+                                color = TextDim,
+                                fontSize = 14.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     createFor?.let { targets ->
         CreatePlaylistDialog(
-            onDismiss = { createFor = null },
+            onDismiss = {
+                createFor = null
+                restoreOverlayFocus()
+            },
             onCreate = { name ->
                 createFor = null
+                restoreOverlayFocus()
                 val single = targets.singleOrNull()
                 vm.createPlaylist(name) { id ->
                     if (single != null) {
@@ -560,10 +770,14 @@ fun NowPlayingScreen(
     if (showEffects) {
         EffectsDialog(
             currentId = effectId,
-            onDismiss = { showEffects = false },
+            onDismiss = {
+                showEffects = false
+                restoreOverlayFocus()
+            },
             onPick = { id ->
                 onSelectEffect(id)
                 showEffects = false
+                restoreOverlayFocus()
                 notice = "音效：${SoundEffects.find(id)?.name ?: "原声"}"
             },
         )
@@ -592,6 +806,7 @@ private fun WidePlayer(
     onEnterImmersive: () -> Unit,
     autoImmersive: Boolean,
     onToggleAutoImmersive: () -> Unit,
+    onStartScreenOff: () -> Unit,
     onRetry: () -> Unit,
     onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
@@ -608,6 +823,7 @@ private fun WidePlayer(
             onEnterImmersive = onEnterImmersive,
             autoImmersive = autoImmersive,
             onToggleAutoImmersive = onToggleAutoImmersive,
+            onStartScreenOff = onStartScreenOff,
             onBack = onBack,
             onOpenQueue = onOpenQueue,
         )
@@ -690,6 +906,7 @@ private fun CompactPlayer(
     onEnterImmersive: () -> Unit,
     autoImmersive: Boolean,
     onToggleAutoImmersive: () -> Unit,
+    onStartScreenOff: () -> Unit,
     onRetry: () -> Unit,
     onSwitchLyrics: () -> Unit,
     vm: PlayerViewModel,
@@ -719,6 +936,7 @@ private fun CompactPlayer(
                 onEnterImmersive = onEnterImmersive,
                 autoImmersive = autoImmersive,
                 onToggleAutoImmersive = onToggleAutoImmersive,
+                onStartScreenOff = onStartScreenOff,
                 onBack = onBack,
                 onOpenQueue = onOpenQueue,
                 compact = true,
@@ -771,10 +989,12 @@ private fun PlayerTopBar(
     onEnterImmersive: () -> Unit,
     autoImmersive: Boolean,
     onToggleAutoImmersive: () -> Unit,
+    onStartScreenOff: () -> Unit,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
     compact: Boolean = false,
 ) {
+    val tv = LocalTvMode.current
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         CircleButton(AppIcons.ChevronDown, "收起播放页", 46.dp, onBack)
         if (!compact) {
@@ -787,6 +1007,11 @@ private fun PlayerTopBar(
             )
         }
         Spacer(Modifier.weight(1f))
+        // 息屏播放 is a TV / projector-only action: dim the panel while music keeps playing.
+        if (tv) {
+            CircleButton(AppIcons.ScreenOff, "息屏播放", 46.dp, onStartScreenOff)
+            Spacer(Modifier.width(10.dp))
+        }
         AutoImmersiveSwitch(checked = autoImmersive, onToggle = onToggleAutoImmersive)
         Spacer(Modifier.width(10.dp))
         CircleButton(AppIcons.Fullscreen, "全屏歌词", 46.dp, onEnterImmersive)
@@ -1247,7 +1472,7 @@ private fun CircleButton(
         shape = CircleShape,
         color = if (focused) FocusBg else Color.Black.copy(alpha = 0.25f),
         border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) Amber else Color.White.copy(alpha = 0.14f)),
-        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
+        modifier = Modifier.size(size).focusReturn().onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -1367,7 +1592,7 @@ private fun EffectsPill(
                 else -> Color.White.copy(alpha = 0.14f)
             },
         ),
-        modifier = modifier.height(height).onFocusChanged { focused = it.isFocused },
+        modifier = modifier.height(height).focusReturn().onFocusChanged { focused = it.isFocused },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = if (compact) 7.dp else 12.dp),
@@ -1449,7 +1674,7 @@ private fun AddToPlaylistIconButton(enabled: Boolean, size: Dp, onClick: () -> U
             if (focused) 2.dp else 1.dp,
             if (focused) Amber else Color.White.copy(alpha = 0.14f),
         ),
-        modifier = Modifier.size(size).onFocusChanged { focused = it.isFocused },
+        modifier = Modifier.size(size).focusReturn().onFocusChanged { focused = it.isFocused },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -1666,10 +1891,15 @@ private fun QueueSheet(
     val queue = player.queue
     val listState = rememberLazyListState()
     val closeFocus = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current.inputMode
     LaunchedEffect(Unit) {
         if (queue.isNotEmpty() && player.currentIndex >= 0) {
             runCatching { listState.scrollToItem((player.currentIndex - 2).coerceAtLeast(0)) }
         }
+    }
+    // Only keyboard / remote input takes focus: a touch tap must not leave a focus box behind.
+    LaunchedEffect(inputMode) {
+        if (inputMode != InputMode.Keyboard) return@LaunchedEffect
         delay(140)
         runCatching { closeFocus.requestFocus() }
     }
@@ -1801,7 +2031,7 @@ private fun QueueRow(
                 if (addFocused) 2.dp else 1.dp,
                 if (addFocused) Amber else Color.White.copy(alpha = 0.20f),
             ),
-            modifier = Modifier.size(36.dp).onFocusChanged { addFocused = it.isFocused },
+            modifier = Modifier.size(36.dp).focusReturn().onFocusChanged { addFocused = it.isFocused },
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text("+", color = TextMain, fontSize = 20.sp, lineHeight = 20.sp)
@@ -1823,7 +2053,9 @@ internal fun AddToPlaylistDialog(
 ) {
     val firstFocus = remember { FocusRequester() }
     val entries = remember(liked, playlists) { listOf(liked) + playlists }
-    LaunchedEffect(entries.size) {
+    val inputMode = LocalInputModeManager.current.inputMode
+    LaunchedEffect(entries.size, inputMode) {
+        if (inputMode != InputMode.Keyboard) return@LaunchedEffect
         delay(140)
         runCatching { firstFocus.requestFocus() }
     }
@@ -1976,7 +2208,9 @@ private fun EffectsDialog(
     val current = SoundEffects.find(currentId) ?: SoundEffects.OFF
     val scrollState = rememberScrollState()
     val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
+    val inputMode = LocalInputModeManager.current.inputMode
+    LaunchedEffect(inputMode) {
+        if (inputMode != InputMode.Keyboard) return@LaunchedEffect
         delay(160)
         runCatching { firstFocus.requestFocus() }
     }
@@ -2141,6 +2375,17 @@ private const val AUTO_IMMERSIVE_MS = 15_000L
 
 /** Shared-preferences flag for the 「自动全屏」 switch on the now-playing page (default on). */
 private const val PREF_AUTO_IMMERSIVE = "auto_immersive_fullscreen"
+
+/** 息屏播放 countdown length (seconds) and the tick between two countdown numbers. */
+private const val SCREEN_OFF_SECONDS = 5
+private const val SCREEN_OFF_COUNTDOWN_MS = 1_000L
+
+/** Finds the hosting Activity from a possibly-wrapped Compose context. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 /** The playing lyric line is anchored at this fraction of the lyrics viewport's height. */
 private const val LYRICS_ANCHOR_FRACTION = 0.36f

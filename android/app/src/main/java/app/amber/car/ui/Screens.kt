@@ -1,5 +1,6 @@
 package app.amber.car.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -60,11 +61,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -285,11 +288,38 @@ fun DetailPane(
     }
     val allFilteredSelected =
         filtered.isNotEmpty() && filtered.all { it.value.path in selectedPaths }
+    // Focus hand-off for the multi-select mode switch: entering it replaces the 「全选」 button
+    // with the batch action bar, so keyboard / remote focus moves onto the new 「取消全选」 chip and
+    // returns to 「全选」 when the mode is left (touch input never shows a focus box).
+    val inputModeManager = LocalInputModeManager.current
+    val focusReturn = LocalFocusReturn.current
+    val selectAllEntry = remember { FocusRequester() }
+    val selectFirstChip = remember { FocusRequester() }
+    var selectWasActive by remember(playlist.id) { mutableStateOf(false) }
+    LaunchedEffect(selecting, playlist.id) {
+        val keyboard = inputModeManager.inputMode == InputMode.Keyboard
+        if (selecting) {
+            selectWasActive = true
+            if (keyboard) {
+                delay(80)
+                runCatching { selectFirstChip.requestFocus() }
+            }
+        } else if (selectWasActive) {
+            selectWasActive = false
+            if (keyboard) {
+                delay(80)
+                runCatching { selectAllEntry.requestFocus() }
+            }
+        }
+    }
 
-    fun leaveSelecting() {
+    fun leaveSelecting(refocus: Boolean = true) {
+        if (!refocus) selectWasActive = false
         selecting = false
         selectedPaths = emptySet()
     }
+    // Back leaves multi-select first instead of closing the whole detail page.
+    BackHandler(enabled = selecting) { leaveSelecting() }
     LaunchedEffect(playlist.id, playlist.kind, showBack, tv) {
         if (tv && showBack && tabBar == null) {
             delay(180)
@@ -308,7 +338,10 @@ fun DetailPane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CompactChip(if (allFilteredSelected) "取消全选" else "全选") {
+                        CompactChip(
+                            label = if (allFilteredSelected) "取消全选" else "全选",
+                            modifier = Modifier.focusRequester(selectFirstChip),
+                        ) {
                             val paths = filtered.map { it.value.path }.toSet()
                             selectedPaths = if (allFilteredSelected) selectedPaths - paths else selectedPaths + paths
                         }
@@ -318,8 +351,11 @@ fun DetailPane(
                             primary = true,
                         ) {
                             if (selectedTracks.isNotEmpty()) {
+                                // The batch chip disappears with the mode; hand focus back to the
+                                // 「全选」 entry button when the playlist sheet closes.
+                                focusReturn.save(selectAllEntry)
                                 onBatchAddToPlaylist?.invoke(selectedTracks)
-                                leaveSelecting()
+                                leaveSelecting(refocus = false)
                             }
                         }
                         CompactChip("取消") { leaveSelecting() }
@@ -348,6 +384,7 @@ fun DetailPane(
                                         selecting = true
                                         selectedPaths = filtered.map { it.value.path }.toSet()
                                     },
+                                    modifier = Modifier.focusRequester(selectAllEntry),
                                 )
                             }
                             LocalActionIcon(AppIcons.Refresh, "重新扫描", onRescan)
@@ -429,6 +466,7 @@ fun DetailPane(
                                 selecting = true
                                 selectedPaths = filtered.map { it.value.path }.toSet()
                             },
+                            modifier = Modifier.focusRequester(selectAllEntry),
                         )
                     } else {
                         SoftButton(
@@ -437,14 +475,18 @@ fun DetailPane(
                                 val paths = filtered.map { it.value.path }.toSet()
                                 selectedPaths = if (allFilteredSelected) selectedPaths - paths else selectedPaths + paths
                             },
+                            modifier = Modifier.focusRequester(selectFirstChip),
                         )
                         SoftButton(
                             "添加到歌单 (${selectedTracks.size})",
                             enabled = selectedTracks.isNotEmpty(),
                             onClick = {
                                 if (selectedTracks.isNotEmpty()) {
+                                    // The batch chip disappears with the mode; hand focus back to the
+                                    // 「全选」 entry button when the playlist sheet closes.
+                                    focusReturn.save(selectAllEntry)
                                     onBatchAddToPlaylist(selectedTracks)
-                                    leaveSelecting()
+                                    leaveSelecting(refocus = false)
                                 }
                             },
                         )
@@ -660,6 +702,7 @@ private fun SoftButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     danger: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
@@ -676,7 +719,7 @@ private fun SoftButton(
                 else -> Hairline
             },
         ),
-        modifier = Modifier.height(50.dp).onFocusChanged { focused = it.isFocused },
+        modifier = modifier.height(50.dp).focusReturn().onFocusChanged { focused = it.isFocused },
     ) {
         Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -771,7 +814,10 @@ private fun TrackRow(
                 fontSize = 13.sp,
             )
             if (onAddToPlaylist != null) {
-                IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(44.dp).focusRing(CircleShape)) {
+                IconButton(
+                    onClick = onAddToPlaylist,
+                    modifier = Modifier.size(44.dp).focusReturn().focusRing(CircleShape),
+                ) {
                     Icon(
                         imageVector = AppIcons.Plus,
                         contentDescription = "添加到歌单",

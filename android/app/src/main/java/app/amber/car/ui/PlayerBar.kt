@@ -130,6 +130,7 @@ fun PlayerBar(player: PlayerUiState, vm: PlayerViewModel, onExpand: () -> Unit =
                             shape = RoundedCornerShape(14.dp),
                             color = Color.Transparent,
                             modifier = Modifier.weight(1f).height(infoHeight)
+                                .focusReturn("player-bar")
                                 .focusRing(RoundedCornerShape(14.dp)),
                         ) {
                             Row(
