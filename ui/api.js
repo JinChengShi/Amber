@@ -164,6 +164,7 @@ export const api = {
   unlockCacheInfo: () => call('unlock_cache_info'),
   clearUnlockCache: () => call('clear_unlock_cache'),
   unlockStatus: () => call('unlock_status'),
+  setKugouDb: (path) => call('set_kugou_db', { path: path || null }),
   unlockCollect: (paths) => call('unlock_collect', { paths }),
   unlockExport: (req) => call('unlock_export', { req }),
   unlockImport: (paths, ekey) => call('unlock_import', { paths, ekey: ekey || null }),
@@ -314,6 +315,30 @@ export const api = {
       return r;
     } catch (e) {
       console.error('savePlaylistFile failed', e);
+      return null;
+    }
+  },
+  pickKugouDbFile: async () => {
+    try {
+      const r = await window.__TAURI__.dialog.open(
+        withDefaultPath(
+          {
+            directory: false,
+            multiple: false,
+            title: '选择酷狗数据库 KGMusicV3.db',
+            filters: [
+              { name: '酷狗数据库（KGMusicV3.db）', extensions: ['db', 'sqlite', 'sqlite3', 'dat'] },
+              { name: '所有文件', extensions: ['*'] },
+            ],
+          },
+          'kugouDb',
+        ),
+      );
+      const file = typeof r === 'string' ? r : Array.isArray(r) ? r[0] : null;
+      if (file) rememberPick('kugouDb', file, false);
+      return file;
+    } catch (e) {
+      console.error('pickKugouDbFile failed', e);
       return null;
     }
   },

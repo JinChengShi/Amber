@@ -1351,17 +1351,46 @@ struct UnlockStatus {
     cache: amber_core::unlock::UnlockCacheInfo,
     qqmusic: amber_core::unlock::qqmusic::QqMusicStatus,
     kugou_db: bool,
+    kugou_db_path: Option<String>,
+}
+
+fn unlock_status_now(data_dir: &std::path::Path) -> UnlockStatus {
+    let db_path = amber_core::unlock::kugou_db::default_db_path();
+    UnlockStatus {
+        cache: amber_core::unlock::cache_info(data_dir),
+        qqmusic: amber_core::unlock::qqmusic::status(),
+        kugou_db: db_path.is_some(),
+        kugou_db_path: db_path.map(|p| p.to_string_lossy().to_string()),
+    }
 }
 
 /// Status shown at the top of the "encrypted audio unlock / export" page.
 #[tauri::command]
 async fn unlock_status(state: State<'_, AppState>) -> CmdResult<UnlockStatus> {
     let data_dir = state.amber.db.lock().unwrap().data_dir.clone();
-    Ok(UnlockStatus {
-        cache: amber_core::unlock::cache_info(&data_dir),
-        qqmusic: amber_core::unlock::qqmusic::status(),
-        kugou_db: amber_core::unlock::kugou_db::default_db_path().is_some(),
-    })
+    Ok(unlock_status_now(&data_dir))
+}
+
+/// Sets (or clears, with an empty path) the Kugou database file used to decode KGG tracks. Needed
+/// on systems without the Windows default location (macOS), where the path is picked in the UI.
+#[tauri::command]
+async fn set_kugou_db(state: State<'_, AppState>, path: Option<String>) -> CmdResult<UnlockStatus> {
+    let db = state.amber.db.lock().unwrap();
+    let raw = path.unwrap_or_default();
+    let trimmed = raw.trim().trim_matches('"').to_string();
+    if trimmed.is_empty() {
+        amber_core::unlock::kugou_db::set_user_db_path(None);
+        db.set_setting("kugou_db_path", "").map_err(e2s)?;
+    } else {
+        let p = PathBuf::from(&trimmed);
+        if !p.is_file() {
+            return Err(format!("找不到数据库文件：{trimmed}"));
+        }
+        amber_core::unlock::kugou_db::check_database_file(&p)?;
+        amber_core::unlock::kugou_db::set_user_db_path(Some(p.clone()));
+        db.set_setting("kugou_db_path", &p.to_string_lossy()).map_err(e2s)?;
+    }
+    Ok(unlock_status_now(&db.data_dir))
 }
 
 /// Expands files / folders into supported candidates and reports their container type and cache state.
@@ -2053,6 +2082,18 @@ pub fn run() {
                 e
             })?);
             startup_log("setup: core opened");
+            // Restore the Kugou database chosen in the unlock page (survives restarts even when
+            // the app is launched from Finder / the desktop, where shell env vars are absent).
+            let saved_kugou = amber.db.lock().unwrap().get_setting("kugou_db_path").ok().flatten();
+            if let Some(raw) = saved_kugou {
+                let trimmed = raw.trim();
+                let p = PathBuf::from(trimmed);
+                if trimmed.is_empty() || !p.is_file() {
+                    let _ = amber.db.lock().unwrap().set_setting("kugou_db_path", "");
+                } else {
+                    amber_core::unlock::kugou_db::set_user_db_path(Some(p));
+                }
+            }
             if let Ok(mut slot) = session_cell_setup.lock() {
                 *slot = Some(amber.clone());
             }
@@ -2200,6 +2241,7 @@ pub fn run() {
             unlock_cache_info,
             clear_unlock_cache,
             unlock_status,
+            set_kugou_db,
             unlock_collect,
             unlock_export,
             unlock_import,

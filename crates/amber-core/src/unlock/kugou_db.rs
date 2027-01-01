@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use md5::{Digest, Md5};
 use rusqlite::Connection;
@@ -21,13 +21,43 @@ const MASTER_KEY: [u8; 16] = [
 ];
 const MASTER_TRAILER: &[u8; 4] = b"sAlT";
 
-/// Default location of the Kugou PC database on Windows (`%APPDATA%\KuGou8\KGMusicV3.db`).
+/// User-chosen database path (picked in the unlock page and persisted in app settings). This is
+/// what makes KGG decoding usable on systems without `%APPDATA%`, e.g. macOS.
+static USER_DB_PATH: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn user_db_path() -> Option<PathBuf> {
+    USER_DB_PATH
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+/// Sets (or clears) the user-chosen Kugou database path. Non-existent files are ignored.
+pub fn set_user_db_path(path: Option<PathBuf>) {
+    let clean = path.filter(|p| p.is_file());
+    let lock = USER_DB_PATH.get_or_init(|| RwLock::new(None));
+    if let Ok(mut g) = lock.write() {
+        *g = clean;
+    }
+}
+
+/// Effective location of the Kugou PC database.
+///
+/// Order: `AMBER_KUGOU_DB` env var → path chosen in the UI → Windows default
+/// (`%APPDATA%\KuGou8\KGMusicV3.db`). Only existing files are returned.
 pub fn default_db_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("AMBER_KUGOU_DB") {
         let p = p.trim().trim_matches('"');
         if !p.is_empty() {
-            return Some(PathBuf::from(p));
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
         }
+    }
+    if let Some(p) = user_db_path() {
+        return Some(p);
     }
     let appdata = std::env::var("APPDATA").ok()?;
     let p = PathBuf::from(appdata).join("KuGou8").join("KGMusicV3.db");
@@ -56,6 +86,30 @@ fn derive_page_iv(page: u32) -> [u8; 16] {
     let mut out = [0u8; 16];
     out.copy_from_slice(&digest);
     out
+}
+
+/// Quick validation for a user-picked database file, using the same rules as `decrypt_database`
+/// (plain SQLite, or whole 1 KiB pages with a valid first page).
+pub fn check_database_file(path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("无法读取数据库文件：{e}"))?;
+    if !meta.is_file() {
+        return Err("所选路径不是文件".into());
+    }
+    let len = meta.len() as usize;
+    if len == 0 {
+        return Err("数据库文件为空".into());
+    }
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("无法打开数据库文件：{e}"))?;
+    let mut head = vec![0u8; len.min(PAGE)];
+    f.read_exact(&mut head).map_err(|e| format!("读取数据库文件失败：{e}"))?;
+    if head.len() >= 16 && &head[..16] == SQLITE_HEADER {
+        return Ok(());
+    }
+    if len % PAGE != 0 || head.len() < PAGE || !validate_first_page_header(&head) {
+        return Err("不是有效的酷狗数据库；请选择酷狗安装目录 KuGou8 下的 KGMusicV3.db".into());
+    }
+    Ok(())
 }
 
 fn derive_page_key(page: u32) -> [u8; 16] {
@@ -400,6 +454,40 @@ mod tests {
             iv,
             [0x05, 0x5a, 0x67, 0x35, 0x93, 0x89, 0x2d, 0xdf, 0x3a, 0xb3, 0xb3, 0xc6, 0x21, 0xc3, 0x48, 0x02]
         );
+    }
+
+    #[test]
+    fn check_database_file_rejects_wrong_files() {
+        let dir = std::env::temp_dir().join(format!("amber-kugou-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("notes.db");
+        std::fs::write(&bad, b"hello").unwrap();
+        assert!(check_database_file(&bad).is_err());
+        let plain = dir.join("plain.db");
+        let mut buf = vec![0u8; 64];
+        buf[..16].copy_from_slice(SQLITE_HEADER);
+        std::fs::write(&plain, &buf).unwrap();
+        assert!(check_database_file(&plain).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_chosen_path_is_used_and_rejects_missing_files() {
+        let dir = std::env::temp_dir().join(format!("amber-kugou-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("KGMusicV3.db");
+        std::fs::write(&db, b"x").unwrap();
+
+        set_user_db_path(Some(dir.join("missing.db")));
+        assert_eq!(user_db_path(), None, "missing files must be ignored");
+        set_user_db_path(Some(db.clone()));
+        assert_eq!(user_db_path().as_deref(), Some(db.as_path()));
+        assert_eq!(default_db_path().as_deref(), Some(db.as_path()));
+        set_user_db_path(None);
+        assert_eq!(user_db_path(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

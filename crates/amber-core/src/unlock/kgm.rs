@@ -115,7 +115,11 @@ pub fn open(path: &Path, opts: &UnlockOptions) -> Result<KgmPlan, String> {
                 .clone()
                 .or_else(kugou_db::default_db_path)
                 .ok_or_else(|| {
-                    "未找到酷狗密钥数据库（%APPDATA%\\KuGou8\\KGMusicV3.db），无法解码 KGG；请确认本机酷狗已下载或缓存过该歌曲".to_string()
+                    if cfg!(windows) {
+                        "未找到酷狗密钥数据库（%APPDATA%\\KuGou8\\KGMusicV3.db），无法解码 KGG；请确认本机酷狗已下载或缓存过该歌曲，或在「加密音乐解锁」页点击「选择 KGMusicV3.db…」指定数据库文件".to_string()
+                    } else {
+                        "未找到酷狗密钥数据库，无法解码 KGG；请到「加密音乐解锁」页点击「选择 KGMusicV3.db…」指定酷狗客户端的数据库文件（或设置环境变量 AMBER_KUGOU_DB 后重启琥珀）。KGM / KGMA / VPR 不需要数据库".to_string()
+                    }
                 })?;
             let entry = kugou_db::lookup_kgg(&db_path, &hash)?.ok_or_else(|| {
                 format!("酷狗密钥数据库中找不到该歌曲的密钥（audio_hash={hash}）；请用本机酷狗下载或播放一次后再试")

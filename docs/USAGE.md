@@ -1,6 +1,6 @@
 # 琥珀 Amber 使用说明
 
-> 版本 0.2.2 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2026-12-30
+> 版本 0.3.11 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2027-01-01
 
 > Windows 与 macOS 版界面和操作一致，差异只有系统相关部分：数据目录（`%APPDATA%` 与 `~/Library/Application Support`）、独占输出（仅 Windows WASAPI）、内置 FFmpeg（Windows 与 macOS 均内嵌，macOS 按架构各带一份）与「打开方式」自动注册（Windows）。
 
@@ -329,10 +329,10 @@ macOS    ~/Library/Application Support/app.amber.player/
 | --- | --- | --- |
 | 网易云 NCM | `.ncm` | 容器内置 |
 | 酷狗 KGM v3 | `.kgm` `.kgma` `.vpr` | 文件头内置 |
-| 酷狗 KGG v5 | `.kgg` | 本机酷狗数据库 `%APPDATA%\KuGou8\KGMusicV3.db`（`AMBER_KUGOU_DB` 可覆盖） |
+| 酷狗 KGG v5 | `.kgg` | 酷狗数据库 `KGMusicV3.db`：Windows 自动查找 `%APPDATA%\KuGou8\KGMusicV3.db`，其他位置 / macOS 在解锁页点「选择 KGMusicV3.db…」指定（也可用 `AMBER_KUGOU_DB`） |
 | 酷我 KWM | `.kwm` | 文件头内置 |
 | QQ 音乐 QMC | `.qmc*` `.qflac` `.tkm` `.bkc*` `.mmp4` `.mflac*` `.mgg*` 等 | 内置 / 尾包 / STag / 本机客户端 |
-| QQ 音乐 musicex | 新版 `.mflac*` `.mgg*` `.mmp4` 等 | 自动读取已登录的 QQ 音乐客户端换取 eKey（Windows），也可手动填写 |
+| QQ 音乐 musicex | 新版 `.mflac*` `.mgg*` `.mmp4` 等 | Windows 自动读取已登录的 QQ 音乐客户端换取 eKey；macOS 在解锁页手动填写该文件的 eKey |
 
 ### 10.2 使用步骤
 
@@ -347,12 +347,17 @@ macOS    ~/Library/Application Support/app.amber.player/
 4. 选择输出目录（默认与源文件相同，也可另选）；**同名文件不覆盖**，自动追加 ` (1)` 等序号；
 5. 勾选或逐个点「解锁并导出」/「导入曲库」，结果逐条列出成功 / 失败原因；导入成功后可一键「播放刚导入的 N 首歌」。
 
-### 10.3 关于 eKey（QQ 音乐 musicex，Windows）
+> **酷狗 KGG / QQ 音乐 musicex 需要用户配合的地方**：解锁页顶部的状态卡片会直接提示——
+> - **酷狗数据库（KGG）**：显示「未找到」时点击下方「选择 KGMusicV3.db…」，选中酷狗客户端目录（`KuGou8`）里的 `KGMusicV3.db` 即可（选择后重启仍保留）；`KGM / KGMA / VPR` 不需要数据库。
+> - **QQ 音乐密钥（musicex / STag）**：Windows 正常显示「可用 / 未登录 / 未运行」；macOS 显示「手动」并在「导出设置 → 手动 eKey（可选）」提示填写要解密那个文件的 eKey（每首歌的 eKey 不同，一次解密一首）。
+
+### 10.3 关于 eKey（QQ 音乐 musicex；自动获取仅 Windows）
 
 - 前提：安装并登录 QQ 音乐桌面版，解锁时保持 `QQMusic.exe` 运行且权限级别与琥珀相同；
 - 琥珀在本机读取账号配置与短期登录票据，向 QQ 音乐自己的接口换取该文件的 eKey；票据只在内存中，不写日志、不写数据库，音频不上传；
 - 成功的 eKey 缓存约 22 小时，过期自动清理；也可用环境变量 `AMBER_QQ_EKEY` 或解锁页下方的手动 eKey 输入框指定；
-- 页面顶部会显示本机 QQ 音乐密钥状态、酷狗数据库状态与解码缓存占用，可打开缓存目录或一键清空缓存（不删除源文件，也不删除曲库记录）。
+- 页面顶部会显示本机 QQ 音乐密钥状态、酷狗数据库状态与解码缓存占用，可打开缓存目录或一键清空缓存（不删除源文件，也不删除曲库记录）；
+- **macOS**：无法自动读取 QQ 音乐登录态，页面会显示「手动」并提示在「手动 eKey（可选）」填写要解密那个文件的 eKey（每首歌的 eKey 不同，一次解密一首）；酷狗 KGG 需点击「选择 KGMusicV3.db…」指定酷狗客户端的数据库文件（`KGM / KGMA / VPR` 与带内嵌 eKey 的 QMC / QTag 文件不需要）。
 
 **源文件只读、永不修改、永不上传。**
 

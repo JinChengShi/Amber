@@ -2343,6 +2343,16 @@ async function viewUnlock() {
   const cache = st?.cache || S.unlockCache || { files: 0, bytes: 0, dir: '', kugouDb: false };
   const qqInfo = qqMusicStatusInfo();
   const kugou = !!(st ? st.kugouDb : cache.kugouDb);
+  const kugouPath = (st && st.kugouDbPath) || '';
+  const mac = isMacDesktop();
+  const kugouHint = kugou
+    ? `已找到酷狗数据库${kugouPath ? `：<span class="ul-dir" title="${esc(kugouPath)}">${esc(kugouPath)}</span>` : ''}，KGG 可直接解码。`
+    : mac
+      ? 'macOS 没有默认数据库路径。KGM / KGMA / VPR 不需要数据库；要解码 KGG，请点击下方「选择 KGMusicV3.db…」指定酷狗客户端的数据库文件。'
+      : '未检测到本机酷狗客户端数据库；KGG 需要它来解密，请安装并登录酷狗客户端后重试，或点击下方「选择 KGMusicV3.db…」手动指定。';
+  const ekeyDesc = mac
+    ? '仅新版 QQ 音乐 musicex / STag 容器需要。macOS 无法自动读取 QQ 音乐登录态，请填写要解密那个文件的 eKey（每首歌的 eKey 不同，一次解密一首）；留空时只能解密文件内自带 eKey 的 QMC / QTag 文件。只在本机使用，不会写入曲库。'
+    : '仅新版 QQ 音乐 musicex / STag 容器需要。留空时自动从本机 QQ 音乐客户端获取；自动获取失败（例如客户端未运行）时可把通过其他方式取得的 eKey 填在这里，只在本机使用，不会写入曲库。';
   const busy = u.busy;
 
   const encCount = u.files.filter((f) => f.isEncrypted).length;
@@ -2391,10 +2401,15 @@ async function viewUnlock() {
         <div class="stat-card">
           <div class="num ${kugou ? 'good' : 'warn'}">${kugou ? '已就绪' : '未找到'}</div>
           <div class="label">酷狗数据库（KGG）</div>
-          <div class="hint">${kugou ? '已检测到本机酷狗客户端的解密数据库，KGG 可直接自动解码。' : '未检测到本机酷狗客户端数据库；KGG 需要它来解密，请安装并登录酷狗客户端后重试。'}</div>
+          <div class="hint">${kugouHint}</div>
         </div>
       </div>
-      <div class="hero-actions" style="margin-top:16px">
+      <div class="hero-actions" style="margin-top:14px">
+        <button class="btn soft sm" data-action="unlock-pick-kugou-db"${busy ? ' disabled' : ''}>${icon('folder', 15)} 选择 KGMusicV3.db…</button>
+        ${kugouPath ? `<button class="btn ghost sm" data-action="unlock-clear-kugou-db"${busy ? ' disabled' : ''}>清除已选数据库</button>` : ''}
+        <span class="hero-meta" style="margin:0 0 0 4px"><span>KGM / KGMA / VPR 无需数据库</span></span>
+      </div>
+      <div class="hero-actions" style="margin-top:10px">
         ${cache.files ? `<button class="btn soft sm" data-action="reveal-unlock-cache">${icon('folder', 15)} 打开解码缓存目录</button>` : ''}
         <button class="btn soft sm" data-action="clear-unlock-cache"${cache.files && !busy ? '' : ' disabled'}>${icon('trash', 15)} 清空解码缓存</button>
       </div>
@@ -2444,9 +2459,9 @@ async function viewUnlock() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">手动 eKey（可选）</div>
-          <div class="sr-desc">仅新版 QQ 音乐 musicex / STag 容器需要。留空时自动从本机 QQ 音乐客户端获取；自动获取失败（例如客户端未运行）时可把通过其他方式取得的 eKey 填在这里，只在本机使用，不会写入曲库。</div>
+          <div class="sr-desc">${ekeyDesc}</div>
         </div>
-        <div class="sr-side"><input id="unlockEkeyInput" class="input ul-ekey" type="text" placeholder="留空自动获取" value="${esc(u.ekey)}" autocomplete="off" spellcheck="false"${busy ? ' disabled' : ''} /></div>
+        <div class="sr-side"><input id="unlockEkeyInput" class="input ul-ekey" type="text" placeholder="${mac ? 'macOS 请填写 eKey' : '留空自动获取'}" value="${esc(u.ekey)}" autocomplete="off" spellcheck="false"${busy ? ' disabled' : ''} /></div>
       </div>
       <div class="note" style="margin-top:4px">${icon('info', 17)}<div>解锁不会改动或删除源文件；输出文件与源文件同名（扩展名换成真实明文格式），重名时自动追加 “ (1)”。清空解码缓存不会影响已经导出的文件。</div></div>
     </div>
@@ -2535,6 +2550,13 @@ function viewPro() {
   </div>`;
 }
 
+// 粗略判断是否 macOS（WebView 的 UA）：macOS 缺少 Windows 专属的 QQ 音乐登录态读取，
+// 也没有酷狗数据库的默认路径，界面文案据此给出对应说明。
+function isMacDesktop() {
+  const ua = (typeof navigator !== 'undefined' && (navigator.userAgent || navigator.platform)) || '';
+  return /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+}
+
 // 本机 QQ 音乐客户端状态（musicex / STag 自动获取 eKey 的前提），供设置页与解锁页共用。
 function qqMusicStatusInfo() {
   const qq = S.unlockStatus?.qqmusic;
@@ -2550,7 +2572,9 @@ function qqMusicStatusInfo() {
     return {
       num: '手动',
       cls: '',
-      hint: '自动读取本机 QQ 音乐登录态目前仅支持 Windows；可在下方手动填写 eKey。',
+      hint: isMacDesktop()
+        ? 'macOS 无法自动读取 QQ 音乐登录态。新版 QQ 音乐 musicex / STag 文件请在下方手动填写该文件的 eKey（每首歌的 eKey 不同，一次解密一首）。'
+        : '自动读取本机 QQ 音乐登录态目前仅支持 Windows；可在下方手动填写 eKey。',
       short: '自动读取仅支持 Windows，可手动填写 eKey',
     };
   }
@@ -2763,6 +2787,13 @@ function generalTabHTML() {
   const assoc = S.assoc;
   const unlockCache = S.unlockCache;
   const unlockQqHint = `本机 QQ 音乐状态：${qqMusicStatusInfo().short}。`;
+  const macDesk = isMacDesktop();
+  const kugouSupportText = macDesk
+    ? `KGG 需要酷狗客户端的数据库：macOS 没有默认路径${unlockCache?.kugouDb ? '（已指定）' : '（未指定）'}，请到解锁页点击「选择 KGMusicV3.db…」指定；KGM / KGMA / VPR 不需要数据库。`
+    : `KGG 需要本机酷狗客户端的数据库（${unlockCache?.kugouDb ? '已检测到' : '未检测到'}），可在解锁页点击「选择 KGMusicV3.db…」手动指定。`;
+  const qqSupportText = macDesk
+    ? '新版 QQ 音乐 musicex / STag 容器不含密钥：macOS 无法自动读取 QQ 音乐登录态，需在解锁页手动填写要解密文件的 eKey（每首歌的 eKey 不同，一次解密一首）。'
+    : '新版 QQ 音乐 musicex / STag 容器不含密钥：琥珀会在本机自动读取已登录的 QQ 音乐客户端登录态，向 QQ 音乐换取该文件的 eKey 后解码（需 QQ 音乐桌面版保持运行并已登录；也可在解锁页手动填写 eKey）。';
   const assocSupported = !!(assoc && assoc.supported);
   const assocRegistered = assocSupported && assoc.registered;
   const assocState = !assoc
@@ -2855,7 +2886,7 @@ function generalTabHTML() {
       <div class="setting-row">
         <div class="sr-main">
           <div class="sr-title">支持说明</div>
-          <div class="sr-desc">KGG 需要本机酷狗客户端的数据库（${unlockCache?.kugouDb ? '已检测到' : '未检测到'}）。新版 QQ 音乐 musicex / STag 容器不含密钥：琥珀会在本机自动读取已登录的 QQ 音乐客户端登录态，向 QQ 音乐换取该文件的 eKey 后解码（需 QQ 音乐桌面版保持运行并已登录；也可在解锁页手动填写 eKey）。${unlockQqHint}</div>
+          <div class="sr-desc">${kugouSupportText}${qqSupportText}${unlockQqHint}</div>
         </div>
       </div>
       <div class="setting-row">
@@ -8394,6 +8425,34 @@ async function handleAction(action, el, e) {
             S.unlock.files = S.unlock.files.map((f) => (f.isEncrypted ? { ...f, cached: false, cachedExt: null } : f));
             if (S.route.view === 'settings') await render();
           }
+        } catch (err) {
+          toast(err?.message || String(err), 'err');
+        }
+        break;
+      }
+      case 'unlock-pick-kugou-db': {
+        const file = await api.pickKugouDbFile();
+        if (!file) break;
+        try {
+          const st = await api.setKugouDb(file);
+          S.unlockStatus = st;
+          if (st && st.cache) S.unlockCache = st.cache;
+          S.settings.kugou_db_path = file;
+          toast('已指定酷狗数据库，KGG 现在可以直接解码', 'ok');
+          if (S.route.view === 'unlock' || S.route.view === 'settings') await renderKeepScroll();
+        } catch (err) {
+          toast(err?.message || String(err), 'err', 6000);
+        }
+        break;
+      }
+      case 'unlock-clear-kugou-db': {
+        try {
+          const st = await api.setKugouDb('');
+          S.unlockStatus = st;
+          if (st && st.cache) S.unlockCache = st.cache;
+          S.settings.kugou_db_path = '';
+          toast('已清除指定的酷狗数据库', 'ok');
+          if (S.route.view === 'unlock' || S.route.view === 'settings') await renderKeepScroll();
         } catch (err) {
           toast(err?.message || String(err), 'err');
         }

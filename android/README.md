@@ -3,7 +3,7 @@
 面向车载横屏、智能电视与投影的轻量播放器：**只做歌单播放**。曲库扫描、歌单导入导出、自建歌单、后台播放、熄火恢复会话、音效与皮肤、正在播放（封面 + 在线歌词）；**免费版 / 专业版 / 7 天试用与 Windows 桌面版对齐**，使用同一套 `AMBER-…` 激活码。不包含桌面版的标签编辑、转码导出、10 段图形均衡器、可视化和加密格式解锁。
 
 - 应用 ID：`app.amber.car`
-- 最低系统：Android 8.0（API 26），目标 API 29（旧版存储兼容 `requestLegacyExternalStorage`，见下文；当前版本 0.4.38）
+- 最低系统：Android 8.0（API 26），目标 API 29（旧版存储兼容 `requestLegacyExternalStorage`，见下文；当前版本 0.4.39）
 - 技术栈：Kotlin + Jetpack Compose（Material 3）+ AndroidX Media3（ExoPlayer + MediaSession）
 - 适配设备：安卓手机、平板、车机、Android TV（海信电视、投影仪、Google TV 等）；首页与关于页副标题为「手机 · 平板 · 车机 · 电视 · 投影」
 
