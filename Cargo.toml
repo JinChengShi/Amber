@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/amber-core", "src-tauri", "tools/amber-keygen"]
 
 [workspace.package]
-version = "0.3.13"
+version = "0.3.14"
 edition = "2021"
 license = "MIT"
 

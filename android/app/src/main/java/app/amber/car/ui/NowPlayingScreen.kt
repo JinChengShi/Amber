@@ -6,8 +6,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Build
-import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -98,7 +96,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
-import app.amber.car.ScreenOffService
+import app.amber.car.ScreenOff
 import app.amber.car.data.CoverArt
 import app.amber.car.data.Playlist
 import app.amber.car.data.PlaylistKind
@@ -194,10 +192,11 @@ fun NowPlayingScreen(
         delay(SCREEN_OFF_COUNTDOWN_MS)
         if (screenOffCountdown == remaining) {
             if (remaining <= 1) {
-                // Ask the accessibility helper to put the display to sleep: on TVs / projectors
-                // that turns the light engine off (a black window alone still emits light). When
-                // the service is unavailable or refused, fall back to the old dimmed-black window.
-                val slept = ScreenOffService.lockScreen()
+                // Ask the system to put the display to sleep: on TVs / projectors that turns the
+                // light engine off (a black window alone still emits light). Accessibility helper
+                // first, device admin lockNow() as fallback; when neither is available or both are
+                // refused, fall back to the old dimmed-black window.
+                val slept = ScreenOff.sleep(context)
                 screenOffSleep = slept
                 screenOff = true
                 screenOffCountdown = 0
@@ -376,9 +375,9 @@ fun NowPlayingScreen(
     val startScreenOff: () -> Unit = {
         if (!screenOff && screenOffCountdown == 0) {
             focusReturn.save(inputModeManager.inputMode)
-            // API 28+ can really sleep the display through the accessibility helper; without it
-            // only a black page is possible, so ask the user first (one-time setup).
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !ScreenOffService.isConnected) {
+            // Real display sleep needs one of the two helpers (accessibility service or device
+            // admin). Without either only a black page is possible, so ask the user first.
+            if (!ScreenOff.ready(context)) {
                 showScreenOffGuide = true
             } else {
                 screenOffCountdown = SCREEN_OFF_SECONDS
@@ -421,28 +420,21 @@ fun NowPlayingScreen(
         }.isSuccess
         onDispose { if (registered) runCatching { context.unregisterReceiver(receiver) } }
     }
-    // Once the user turns the accessibility service on in system settings and returns here, skip
-    // the guide and go straight into the countdown instead of asking them to tap again.
+    // Once the user accepts the device-admin dialog (or turns the accessibility service on in
+    // system settings) and returns here, skip the guide and go straight into the countdown
+    // instead of asking them to tap again.
     LaunchedEffect(showScreenOffGuide) {
         if (!showScreenOffGuide) return@LaunchedEffect
-        while (showScreenOffGuide && !ScreenOffService.isConnected) {
+        while (showScreenOffGuide && !ScreenOff.ready(context)) {
             delay(300)
         }
-        if (showScreenOffGuide && ScreenOffService.isConnected) {
+        if (showScreenOffGuide && ScreenOff.ready(context)) {
             showScreenOffGuide = false
             screenOffCountdown = SCREEN_OFF_SECONDS
         }
     }
     val openAccessibilitySettings: () -> Unit = {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { context.startActivity(intent) }.isFailure) {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-        }
+        ScreenOff.openAccessibilitySettings(context)
     }
     val openQueue: () -> Unit = {
         focusReturn.save(inputModeManager.inputMode)
@@ -860,6 +852,14 @@ fun NowPlayingScreen(
 
     if (showScreenOffGuide) {
         ScreenOffGuideDialog(
+            onActivateAdmin = {
+                // Keep the guide open while the system confirmation dialog is up: if the user
+                // accepts, the polling effect closes it and starts the countdown; if they cancel,
+                // the guide is still here with the other options.
+                if (!ScreenOff.requestAdmin(context)) {
+                    notice = "这台设备没有设备管理授权页，请试试「去开无障碍」或「仅黑屏播放」"
+                }
+            },
             onOpenSettings = {
                 showScreenOffGuide = false
                 restoreOverlayFocus()
@@ -2631,6 +2631,7 @@ private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
  */
 @Composable
 private fun ScreenOffGuideDialog(
+    onActivateAdmin: () -> Unit,
     onOpenSettings: () -> Unit,
     onFallback: () -> Unit,
     onDismiss: () -> Unit,
@@ -2656,14 +2657,14 @@ private fun ScreenOffGuideDialog(
                 Text("让投影真正息屏", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "只显示黑屏时，投影光源还在继续发光。开启系统「无障碍」里的「Amber 息屏服务」后，息屏播放会让设备真正休眠：投影关闭光源，音乐继续播放，按任意键即可唤醒回到播放页。",
+                    "只显示黑屏时，投影光源还会继续发光。授权「设备管理」后，息屏播放会让设备真正休眠：投影关闭光源，音乐继续播放，按任意键即可唤醒回到播放页。",
                     color = TextMain.copy(alpha = 0.82f),
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "只需开启一次；本服务不读取屏幕内容，也不拦截按键。\n找不到开关时：系统设置 → 无障碍 → 已下载的应用 →「Amber 息屏服务」。",
+                    "只需授权一次，本应用仅使用「强制锁屏」权限，不改密码、不抹除数据。\n系统里找不到无障碍入口时，用「激活并息屏」即可；能找到时也可以走「去开无障碍」。",
                     color = TextDim,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
@@ -2677,16 +2678,19 @@ private fun ScreenOffGuideDialog(
                     TextButton(onClick = onDismiss) {
                         Text("取消", color = TextDim, fontSize = 14.sp)
                     }
-                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = onFallback) {
+                        Text("仅黑屏播放", color = TextDim, fontSize = 14.sp)
+                    }
+                    Spacer(Modifier.width(4.dp))
                     Surface(
-                        onClick = onFallback,
+                        onClick = onOpenSettings,
                         shape = RoundedCornerShape(12.dp),
                         color = Surface2,
                         border = BorderStroke(1.dp, Hairline),
                         modifier = Modifier.focusRing(RoundedCornerShape(12.dp), color = Amber),
                     ) {
                         Text(
-                            "仅黑屏播放",
+                            "去开无障碍",
                             color = TextMain,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
@@ -2695,14 +2699,14 @@ private fun ScreenOffGuideDialog(
                     }
                     Spacer(Modifier.width(10.dp))
                     Surface(
-                        onClick = onOpenSettings,
+                        onClick = onActivateAdmin,
                         shape = RoundedCornerShape(12.dp),
                         color = Amber,
                         modifier = Modifier.focusRequester(primaryFocus)
                             .focusRing(RoundedCornerShape(12.dp), color = AmberBright),
                     ) {
                         Text(
-                            "去开启",
+                            "激活并息屏",
                             color = OnAccent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,

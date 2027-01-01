@@ -1,6 +1,6 @@
 # 琥珀 Amber 使用说明
 
-> 版本 0.3.13 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2027-01-01
+> 版本 0.3.14 ｜ 适用平台：Windows 10 / 11、macOS 11+ ｜ 文档更新：2027-01-01
 
 > Windows 与 macOS 版界面和操作一致，差异只有系统相关部分：数据目录（`%APPDATA%` 与 `~/Library/Application Support`）、独占输出（仅 Windows WASAPI）、内置 FFmpeg（Windows 与 macOS 均内嵌，macOS 按架构各带一份）与「打开方式」自动注册（Windows）。
 

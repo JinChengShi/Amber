@@ -33,7 +33,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.amber.car.R
+import app.amber.car.ScreenOff
+import app.amber.car.ScreenOffService
 import app.amber.car.playback.SoundEffectPreset
 import app.amber.car.playback.SoundEffects
 import kotlinx.coroutines.delay
@@ -189,7 +194,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val versionName = remember(context) {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty().ifBlank { "0.4.41" }
+        }.getOrNull().orEmpty().ifBlank { "0.4.42" }
     }
     val backFocus = remember { FocusRequester() }
     val scrollState = rememberScrollState()
@@ -227,6 +232,7 @@ fun AboutScreen(onBack: () -> Unit) {
                         Text("版本 $versionName", color = TextDim, fontSize = 13.sp)
                     }
                 }
+                ScreenOffPermissionCard()
                 AboutInfoCard(
                     rows = listOf(
                         "适用设备" to "Android 8.0 及以上的安卓手机、平板、车机、电视与投影仪",
@@ -243,6 +249,76 @@ fun AboutScreen(onBack: () -> Unit) {
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+/**
+ * 「投影息屏服务」授权卡片: lets the user grant / revoke the device-admin force-lock policy
+ * (works even on ROMs that hide the accessibility settings page) and shows whether the
+ * accessibility helper is also enabled.
+ */
+@Composable
+private fun ScreenOffPermissionCard() {
+    val context = LocalContext.current
+    var adminActive by remember { mutableStateOf(ScreenOff.isAdminActive(context)) }
+    var accessOn by remember { mutableStateOf(ScreenOffService.isConnected) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            adminActive = ScreenOff.isAdminActive(context)
+            accessOn = ScreenOffService.isConnected
+            delay(700)
+        }
+    }
+    val status = when {
+        adminActive && accessOn ->
+            "设备管理与无障碍服务均已开启。息屏播放会让投影真正休眠、关闭光源，音乐继续播放。"
+        adminActive ->
+            "已授权设备管理（仅「强制锁屏」）。息屏播放会让投影真正休眠、关闭光源，音乐继续播放；无需再开启无障碍服务。"
+        accessOn ->
+            "已开启无障碍服务「Amber 息屏服务」。息屏播放会让投影真正休眠、关闭光源，音乐继续播放。"
+        else ->
+            "未授权。点右侧按钮并在系统弹窗里确认一次即可（仅使用「强制锁屏」权限，不改密码、不抹除数据）；系统没有无障碍入口也能用这一条。"
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Surface1,
+        border = BorderStroke(1.dp, Hairline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("投影息屏服务", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Spacer(Modifier.height(4.dp))
+                Text(status, fontSize = 13.sp, color = TextDim, lineHeight = 19.sp)
+            }
+            Spacer(Modifier.width(14.dp))
+            Surface(
+                onClick = {
+                    if (adminActive) {
+                        ScreenOff.deactivateAdmin(context)
+                    } else {
+                        ScreenOff.requestAdmin(context)
+                    }
+                    adminActive = ScreenOff.isAdminActive(context)
+                    accessOn = ScreenOffService.isConnected
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = if (adminActive) Surface2 else Amber,
+                border = if (adminActive) BorderStroke(1.dp, Hairline) else null,
+                modifier = Modifier.focusRing(RoundedCornerShape(12.dp), color = if (adminActive) Amber else AmberBright),
+            ) {
+                Text(
+                    if (adminActive) "取消授权" else "激活授权",
+                    color = if (adminActive) TextMain else OnAccent,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
             }
         }
     }

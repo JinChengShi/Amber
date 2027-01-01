@@ -84,6 +84,22 @@
                 android:resource="@xml/screen_off_accessibility" />
         </service>
 
+        <!-- Fallback for 「息屏播放」 on ROMs that hide the accessibility settings page: activating
+             this device admin once allows lockNow() (force-lock policy only) to sleep the display. -->
+        <receiver
+            android:name=".ScreenOffAdminReceiver"
+            android:exported="true"
+            android:label="@string/screen_off_admin_label"
+            android:description="@string/screen_off_admin_desc"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/screen_off_device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
